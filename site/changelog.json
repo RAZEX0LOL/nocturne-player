@@ -2,6 +2,44 @@
   "$comment": "Что нового в каждой версии. Пишется при выпуске: без записи скрипты выпуска версию не опубликуют. Версия = 1.1.<число коммитов>, как номер сборки. kind: new | better | fix. platforms: mac, windows, linux, android, ios; у пункта — если он не для всех платформ версии.",
   "releases": [
     {
+      "version": "1.1.114",
+      "date": "2026-11-30",
+      "platforms": [
+        "ios",
+        "mac",
+        "windows",
+        "linux",
+        "android"
+      ],
+      "summary": "Альбомы открываются по обложке, а медиатека, поиск и настройки получили новый дизайн",
+      "summary_en": "Open albums from their artwork and browse the redesigned library, search and settings",
+      "changes": [
+        {
+          "kind": "new",
+          "text": "Нажми на обложку альбома на главном экране или на пластинку в плеере, чтобы открыть список треков. Так можно перейти и в альбом музыки, сохранённой на устройстве.",
+          "text_en": "Tap a featured album’s artwork or the record in the player to open its track list. You can also open albums from music stored on your device."
+        },
+        {
+          "kind": "new",
+          "text": "Потяни плеер вниз за верхнюю панель, чтобы свернуть его. Трек продолжит играть, очередь и позиция сохранятся.",
+          "text_en": "Pull down from the top of the player to collapse it. Playback continues and your queue and position are preserved."
+        },
+        {
+          "kind": "better",
+          "text": "В медиатеке альбомы проще узнавать по обложкам. В поиске результаты сгруппированы по типу, а в настройках быстрее перейти к нужной группе параметров.",
+          "text_en": "Recognize albums by their covers in the library, browse search results by type and jump to the group you need in settings."
+        },
+        {
+          "kind": "fix",
+          "platforms": [
+            "android"
+          ],
+          "text": "При крупном системном шрифте на узком экране нижняя панель показывает короткие подписи. TalkBack по-прежнему озвучивает полные названия действий.",
+          "text_en": "At large text sizes on a narrow screen, the player uses shorter button labels. TalkBack still announces each action in full."
+        }
+      ]
+    },
+    {
       "version": "1.1.109",
       "date": "2026-11-30",
       "platforms": [
