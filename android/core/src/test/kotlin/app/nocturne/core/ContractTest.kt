@@ -21,6 +21,16 @@ class ContractTest {
     private fun JsonObject.int(key: String) = this[key]?.jsonPrimitive?.intOrNull
     private fun JsonObject.map(key: String) = (this[key] as? JsonObject)?.mapValues { it.value.jsonPrimitive.content } ?: emptyMap()
 
+    @Test fun measuredDurationBelongsToTheDownloadedRecording() {
+        val catalog = load("measured-duration.json").getValue("catalog").jsonObject
+        for (item in cases("measured-duration.json")) {
+            val song = NavidromeClient.song(JsonObject(catalog + (item["changed"]?.jsonObject ?: emptyMap())))
+            val saved = if (item.bool("absent") == true) null else NavidromeClient.song(catalog)
+                .copy(measuredCopySeconds = item["seconds"]?.jsonPrimitive?.doubleOrNull)
+            assertEquals(item.getValue("expected").jsonPrimitive.double, song.displayDuration(saved), item.str("name"))
+        }
+    }
+
     @Test fun trackToolsKeepMetadataAndPlaybackOrder() {
         val songs = listOf(
             Song("old", "Écho", duration = 100.0, created = "2026-01-01T00:00:00Z"),

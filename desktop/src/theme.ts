@@ -1,7 +1,7 @@
 import { isMac, isWindows } from './native'
 import { isDesktop } from './platform'
 import { store, type AccentMode, type CoverPalette } from './state/store'
-import { customAccent, resolveTheme, type Accent, type ResolvedTheme } from './core/colors'
+import { customAccent, presetAccent, resolveTheme, type Accent, type ResolvedTheme } from './core/colors'
 
 /**
  * Тема и цвет акцента окна.
@@ -10,7 +10,7 @@ import { customAccent, resolveTheme, type Accent, type ResolvedTheme } from './c
  * без перезапуска. Вместе с темой переключается и сама рамка окна: заголовок Windows, Mica и
  * стекло Mac (setTheme), иначе светлое окно было бы с тёмным заголовком.
  *
- * Акцент: системный (Windows, Mac), из обложки играющего трека, фирменный фиолетовый или свой.
+ * Акцент: системный (Windows, Mac), из обложки играющего трека, готовая палитра или свой.
  * В светлой теме акцент темнее — светлая пастель на белом не читается.
  */
 
@@ -38,6 +38,7 @@ export function setSystemAccent(colors: { fill: string; text: string; fillLight?
 
 function resolveAccent(mode: AccentMode, palette: CoverPalette | undefined, custom: string, theme: ResolvedTheme): Accent | 'mac-system' {
   const light = theme === 'light'
+  if (mode === 'indigo' || mode === 'cobalt' || mode === 'iris') return presetAccent(mode, theme)
   if (mode === 'custom') return customAccent(custom, theme)
   if (mode === 'cover' && palette) {
     // Из обложки приходит светлая пастель: в светлой теме она темнеет, чтобы не теряться на белом.
@@ -45,13 +46,14 @@ function resolveAccent(mode: AccentMode, palette: CoverPalette | undefined, cust
       ? { fill: `color-mix(in srgb, ${palette.accent} 55%, black)`, text: `color-mix(in srgb, ${palette.accent} 45%, black)`, onFill: '#ffffff' }
       : { fill: palette.accent, text: palette.accent, onFill: '#000000' }
   }
+  if (mode === 'cover') return presetAccent('indigo', theme)
   if (mode === 'brand') return light ? BRAND_LIGHT : BRAND_DARK
   if (isWindows && systemAccent) return light ? systemAccent.light : systemAccent.dark
   // На Mac системный акцент знает только сам WebKit: цвет задаётся в CSS, а не отсюда.
   // Где WebKit этого не умеет (превью в Chrome), остаётся системный синий из CSS.
   if (isMac && macAccentSupported) return 'mac-system'
   if (isMac) return light ? { fill: '#007aff', text: '#0066d6', onFill: '#ffffff' } : { fill: '#0a84ff', text: '#409cff', onFill: '#ffffff' }
-  return light ? BRAND_LIGHT : BRAND_DARK
+  return presetAccent('indigo', theme)
 }
 
 /** «Острые» и «круглые» углы; «как в системе» — токены платформы из styles.css без изменений. */
@@ -109,6 +111,13 @@ function apply() {
   root.style.setProperty('--on-accent', accent.onFill)
 }
 
+/** Мини-плеер рисует управление поверх затемнённой обложки при любой теме основного окна. */
+export function miniAccent(): string {
+  const { settings, palette } = store.snapshot()
+  const accent = resolveAccent(settings.accent, palette, settings.accentColor, 'dark')
+  return accent === 'mac-system' ? '-apple-system-control-accent' : accent.fill
+}
+
 export function startTheme() {
   store.subscribe(apply)
   // «Как в системе»: переключили тему в системе — окно следует сразу.
@@ -116,8 +125,8 @@ export function startTheme() {
   apply()
 }
 
-/** Подписи вариантов: на Linux системного акцента нет — там это просто фирменный цвет. */
-export const accentModes: AccentMode[] = isWindows || isMac ? ['system', 'cover', 'brand', 'custom'] : ['cover', 'brand', 'custom']
+/** Подписи вариантов: на Linux системного акцента нет — выбор системы предлагается на Mac и Windows. */
+export const accentModes: AccentMode[] = ['indigo', 'cobalt', 'iris', ...(isWindows || isMac ? ['system' as const] : []), 'cover', 'custom', 'brand']
 
 /** Готовые цвета для «своего» акцента — как палитра в «Параметрах» Windows и «Настройках» Mac. */
 export const ACCENT_SWATCHES = ['#f472b6', '#fb7185', '#f97316', '#facc15', '#4ade80', '#2dd4bf', '#38bdf8', '#818cf8', '#c084fc', '#e2e8f0']

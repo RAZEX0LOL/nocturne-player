@@ -17,9 +17,10 @@ import okhttp3.Request
 
 /** Задания сохраняются до запуска сервиса; URL с подписью создаётся только перед запросом. */
 class DownloadStore private constructor(private val context: Context) {
-    data class Job(val song: Song, val quality: StreamQuality, val automatic: Boolean = false)
+    data class Job(val song: Song, val quality: StreamQuality, val automatic: Boolean = false, val pinOnly: Boolean = false)
     private val root = File(context.filesDir, "downloads").apply { mkdirs() }
     private val http = OkHttpClient.Builder().callTimeout(java.time.Duration.ofMinutes(10)).build()
+    private val measurements = context.getSharedPreferences("download-file-durations", Context.MODE_PRIVATE)
     private val worker = Mutex()
     @Volatile private var account: String? = null
     @Volatile private var initialized = false
@@ -28,11 +29,13 @@ class DownloadStore private constructor(private val context: Context) {
     @Volatile private var covers: Map<String, String> = emptyMap()
     @Volatile private var legacyPaths: Map<String, String> = emptyMap()
     val changes = MutableStateFlow(0L)
+    @Volatile var failed: Set<String> = emptySet(); private set
+    @Volatile var outOfSpace = false; private set
 
     @Synchronized fun use(owner: String?) {
         initialized = true
         if (account == owner) return
-        account = owner; paths = emptyMap(); covers = emptyMap(); automaticIds = emptySet()
+        account = owner; failed = emptySet(); outOfSpace = false; paths = emptyMap(); covers = emptyMap(); automaticIds = emptySet()
         changed()
     }
     @Synchronized fun restoreOwner(owner: String) { if (!initialized) use(owner) }
@@ -53,7 +56,8 @@ class DownloadStore private constructor(private val context: Context) {
             val id = "local:legacy:${accountHash(audio.absolutePath)}"
             found[id] = audio.absolutePath
             val cover = File(root, "${meta.nameWithoutExtension}.cover")
-            song.copy(id = id, coverArt = if (cover.exists()) android.net.Uri.fromFile(cover).toString() else null)
+            song.copy(id = id, duration = measuredSeconds(audio) ?: song.duration,
+                coverArt = if (cover.exists()) android.net.Uri.fromFile(cover).toString() else null)
         }
         legacyPaths = found
         songs
@@ -78,10 +82,29 @@ class DownloadStore private constructor(private val context: Context) {
             if (raw["_automatic"]?.jsonPrimitive?.booleanOrNull == true) automatic += song.id
             val cover = File(folder, "${meta.nameWithoutExtension}.cover")
             if (cover.exists()) song.coverArt?.let { art[it] = cover.absolutePath }
-            song
+            song.copy(measuredCopySeconds = measuredSeconds(audio))
         }
         if (account == owner) { paths = found; covers = art; automaticIds = automatic }
         songs.sortedWith(compareBy({ it.album }, { it.track ?: 0 }, { it.title }))
+    }
+
+    private fun measuredSeconds(audio: File): Double? {
+        // Путь включает владельца. Размер и время записи меняются при замене скачанной копии.
+        val key = audio.absolutePath
+        val version = "${audio.length()}:${audio.lastModified()}:"
+        val cached = measurements.getString(key, null)
+        val millis = if (cached != null && cached.startsWith(version)) cached.removePrefix(version).toLongOrNull()
+        else {
+            val value = runCatching {
+                android.media.MediaMetadataRetriever().use { reader ->
+                    reader.setDataSource(key)
+                    reader.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
+                }
+            }.getOrNull()
+            measurements.edit().putString(key, version + (value ?: 0)).apply()
+            value
+        }
+        return millis?.takeIf { it > 0 }?.div(1000.0)
     }
 
     @Synchronized fun jobs(owner: String? = account): List<Job> {
@@ -89,34 +112,46 @@ class DownloadStore private constructor(private val context: Context) {
         return runCatching {
             Json.parseToJsonElement(AtomicFile(File(folder(owner), "queue.json")).readFully().toString(Charsets.UTF_8)).jsonArray.map { raw ->
                 val item = raw.jsonObject
-                Job(NavidromeClient.song(item.getValue("song").jsonObject), StreamQuality.valueOf(item.getValue("quality").jsonPrimitive.content), item["automatic"]?.jsonPrimitive?.booleanOrNull ?: false)
+                Job(NavidromeClient.song(item.getValue("song").jsonObject), StreamQuality.valueOf(item.getValue("quality").jsonPrimitive.content), item["automatic"]?.jsonPrimitive?.booleanOrNull ?: false, item["pinOnly"]?.jsonPrimitive?.booleanOrNull ?: false)
             }
         }.getOrDefault(emptyList())
     }
 
     @Synchronized private fun saveJobs(owner: String, jobs: List<Job>) {
         atomic(File(folder(owner), "queue.json"), buildJsonArray { jobs.forEach { job -> add(buildJsonObject {
-            put("song", NavidromeClient.describe(job.song)); put("quality", job.quality.name); put("automatic", job.automatic)
+            put("song", NavidromeClient.describe(job.song)); put("quality", job.quality.name); put("automatic", job.automatic); put("pinOnly", job.pinOnly)
         }) } }.toString())
         changed()
     }
 
-    @Synchronized fun enqueue(owner: String, songs: List<Song>, quality: StreamQuality, automatic: Boolean = false) {
+    @Synchronized fun enqueue(owner: String, songs: List<Song>, quality: StreamQuality, automatic: Boolean = false, pinOnly: Boolean = false) {
         val pending = jobs(owner).toMutableList()
         for (song in songs.filterNot { isLocalId(it.id) }) {
             val existing = pending.indexOfFirst { it.song.id == song.id }
-            if (existing >= 0) { if (!automatic) pending[existing] = pending[existing].copy(automatic = false); continue }
+            if (existing >= 0) {
+                val previous = pending[existing]
+                if (!automatic) pending[existing] = previous.copy(automatic = false, pinOnly = pinOnly && (previous.pinOnly || previous.automatic))
+                continue
+            }
             val meta = File(folder(owner), "${accountHash(song.id)}.json")
-            if (meta.exists()) {
+            if (meta.exists() && (isDownloaded(song.id) || folder(owner).listFiles().orEmpty().any {
+                    it.nameWithoutExtension == meta.nameWithoutExtension && it.extension !in setOf("json", "cover", "part", "repair-part", "bak")
+                })) {
                 if (!automatic) runCatching {
                     val raw = Json.parseToJsonElement(meta.readText()).jsonObject
                     atomic(meta, JsonObject(raw + ("_automatic" to JsonPrimitive(false))).toString())
                 }
                 continue
             }
-            pending += Job(song, quality, automatic)
+            pending += Job(song, quality, automatic, pinOnly)
         }
         saveJobs(owner, pending)
+    }
+
+    @Synchronized fun cancelUnusedPins(owner: String, keep: Set<String>) {
+        val pending = jobs(owner)
+        val remaining = pending.filter { !it.pinOnly || it.song.id in keep }
+        if (remaining.size != pending.size) saveJobs(owner, remaining)
     }
 
     /** Отмена удаляет и задание: оно не вернётся после перезапуска. */
@@ -137,7 +172,7 @@ class DownloadStore private constructor(private val context: Context) {
             val partial = File(folder, "$stem.repair-part")
             try {
                 http.newCall(Request.Builder().url(api.stream(song.id, quality)).build()).execute().use { response ->
-                    check(response.isSuccessful)
+                    check(response.code == 200)
                     val mime = response.header("Content-Type").orEmpty()
                     check(!mime.startsWith("text/") && !mime.contains("json"))
                     val body = checkNotNull(response.body)
@@ -182,8 +217,9 @@ class DownloadStore private constructor(private val context: Context) {
 
     suspend fun run(api: NavidromeClient, settings: Settings) = worker.withLock {
         val owner = api.credentials.account
+        val attempted = mutableSetOf<String>()
         while (account == owner) {
-            val pending = jobs(owner)
+            val pending = jobs(owner).filterNot { it.song.id in attempted }
             val job = pending.firstOrNull { !it.automatic } ?: pending.firstOrNull() ?: break
             if (!allowedNetwork(settings, job.automatic)) break
             val folder = folder(owner)
@@ -193,14 +229,15 @@ class DownloadStore private constructor(private val context: Context) {
                 if (automatic) folder.listFiles().orEmpty().filter { it.nameWithoutExtension == meta.nameWithoutExtension }.sumOf { it.length() } else 0L
             }
             val available = if (job.automatic) minOf(256L * 1024 * 1024 - cacheBytes, if (settings.downloadLimitMB > 0) settings.downloadLimitMB.toLong() * 1024 * 1024 - total else Long.MAX_VALUE) else if (settings.downloadLimitMB > 0) settings.downloadLimitMB.toLong() * 1024 * 1024 - total else Long.MAX_VALUE
+            if (outOfSpace != (available <= 0)) { outOfSpace = available <= 0; changed() }
             if (available <= 0) break
             val stem = accountHash(job.song.id)
             val partial = File(folder, "$stem.part")
             try {
                 http.newCall(Request.Builder().url(api.stream(job.song.id, job.quality)).build()).execute().use { response ->
-                    check(response.isSuccessful)
+                    check(response.code == 200)
                     val body = checkNotNull(response.body)
-                    check(body.contentLength() < 0 || body.contentLength() <= available)
+                    if (body.contentLength() > available) { outOfSpace = true; changed(); return@withLock }
                     var copied = 0L
                     partial.outputStream().use { output -> body.byteStream().use { input ->
                         val buffer = ByteArray(64 * 1024)
@@ -214,20 +251,32 @@ class DownloadStore private constructor(private val context: Context) {
                             output.write(buffer, 0, count)
                         }
                     } }
-                    check(body.contentLength() < 0 || copied == body.contentLength())
-                    check(partial.renameTo(File(folder, "$stem.${extensionFor(response.header("Content-Type"))}")))
-                    atomic(File(folder, "$stem.json"), JsonObject(NavidromeClient.describe(job.song) + ("_automatic" to JsonPrimitive(job.automatic))).toString())
+                    check(copied > 0 && (body.contentLength() < 0 || copied == body.contentLength()))
+                    synchronized(this@DownloadStore) {
+                        val latest = jobs(owner).firstOrNull { it.song.id == job.song.id }
+                        check(account == owner && latest != null)
+                        check(partial.renameTo(File(folder, "$stem.${extensionFor(response.header("Content-Type"))}")))
+                        atomic(File(folder, "$stem.json"), JsonObject(NavidromeClient.describe(job.song) + ("_automatic" to JsonPrimitive(latest.automatic))).toString())
+                    }
                 }
                 job.song.coverArt?.let { cover -> runCatching {
                     http.newCall(Request.Builder().url(checkNotNull(api.cover(cover))).build()).execute().use { response ->
                         if (response.isSuccessful) response.body?.let { body -> File(folder, "$stem.cover").outputStream().use { body.byteStream().use { input -> input.copyTo(it) } } }
                     }
                 } }
-                synchronized(this@DownloadStore) { saveJobs(owner, jobs(owner).filterNot { it.song.id == job.song.id }) }
+                synchronized(this@DownloadStore) {
+                    if (account == owner) failed = failed - job.song.id
+                    saveJobs(owner, jobs(owner).filterNot { it.song.id == job.song.id })
+                }
                 load(); changed()
             } catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: Exception) { break }
-            finally { partial.delete() }
+            catch (_: Exception) {
+                attempted += job.song.id
+                if (account == owner && jobs(owner).any { it.song.id == job.song.id }) {
+                    failed = failed + job.song.id
+                    changed()
+                }
+            } finally { partial.delete() }
         }
     }
 
@@ -239,7 +288,10 @@ class DownloadStore private constructor(private val context: Context) {
         val folder = folder(owner)
         for (meta in folder.listFiles().orEmpty().filter { it.extension == "json" && it.name != "queue.json" }) {
             val raw = runCatching { Json.parseToJsonElement(meta.readText()).jsonObject }.getOrNull() ?: continue
-            if (raw["_automatic"]?.jsonPrimitive?.booleanOrNull == true && raw["id"]?.jsonPrimitive?.content !in keep) removeFiles(folder, meta.nameWithoutExtension)
+            if (raw["_automatic"]?.jsonPrimitive?.booleanOrNull == true && raw["id"]?.jsonPrimitive?.content !in keep) synchronized(this@DownloadStore) {
+                val latest = runCatching { Json.parseToJsonElement(meta.readText()).jsonObject }.getOrNull()
+                if (latest?.get("_automatic")?.jsonPrimitive?.booleanOrNull == true) removeFiles(folder, meta.nameWithoutExtension)
+            }
         }
         synchronized(this@DownloadStore) {
             saveJobs(owner, jobs(owner).filter { !it.automatic || it.song.id in keep })

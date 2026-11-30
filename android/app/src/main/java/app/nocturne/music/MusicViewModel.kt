@@ -21,10 +21,17 @@ import kotlinx.coroutines.*
 
 internal data class Detail(
     val title: String,
-    val cover: String? = null,
+    val cover: String?,
+    val kind: String,
+    val artist: String? = null,
     val songs: List<Song> = emptyList(),
     val albums: List<Album> = emptyList(),
     val loading: Boolean = true,
+    val id: String,
+    val available: Boolean = true,
+    val checkedAt: Long? = null,
+    val cached: Boolean = false,
+    val addedIds: Set<String> = emptySet(),
 )
 
 internal data class Playback(
@@ -54,11 +61,26 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
     var playlists by mutableStateOf(emptyList<Playlist>()); private set
     var local by mutableStateOf(emptyList<Song>()); private set
     var downloaded by mutableStateOf(emptyList<Song>()); private set
+    private val localIds by androidx.compose.runtime.derivedStateOf { local.mapTo(hashSetOf()) { it.id } }
+    private val downloadedByID by androidx.compose.runtime.derivedStateOf { downloaded.associateBy { it.id } }
+    fun displayDuration(song: Song) = song.displayDuration(downloadedByID[song.id])
     var downloading by mutableStateOf(emptySet<String>()); private set
     var importing by mutableStateOf(false); private set
+    private val detailHistory = mutableListOf<Detail>()
+    private var pinStore: PinnedPlaylists? = null
+    private var pinSync: Job? = null
+    private val pinRevision = mutableMapOf<String, Long>()
+    private fun nextPinRevision(id: String): Long = ((pinRevision[id] ?: 0L) + 1).also { pinRevision[id] = it }
+    var failedDownloads by mutableStateOf(emptySet<String>()); private set
+    var downloadsFull by mutableStateOf(false); private set
+    var pinnedIds by mutableStateOf(emptySet<String>()); private set
+    var recentSongs by mutableStateOf(emptyList<Song>()); private set
+    var importFailures by mutableStateOf(emptyList<Uri>()); private set
+    var searchFailed by mutableStateOf(false); private set
     var detail by mutableStateOf<Detail?>(null); private set
     var search by mutableStateOf(SearchResult()); private set
     var searchLoading by mutableStateOf(false); private set
+    private var refreshPending = false
     var loading by mutableStateOf(false); private set
     var connecting by mutableStateOf(false); private set
     var hasMore by mutableStateOf(false); private set
@@ -78,7 +100,6 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
     var updateProgress by mutableStateOf<Float?>(null); private set
 
     val settings = Settings(application)
-    val musicFolder: String get() = localLibrary.folderPath
 
     private val vault = CredentialVault(application)
     private val localLibrary = LocalLibrary(application)
@@ -117,10 +138,13 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
         catch (_: Exception) { error = tr("Не удалось прочитать сохранённый вход. Подключи сервер заново.") }
         onDeviceOnly = client == null && vault.prefersOnDevice()
         downloads.use(client?.credentials?.account)
+        client?.let(::openPins)
         viewModelScope.launch {
             downloads.changes.collect {
                 val api = client
                 downloading = downloads.jobs(api?.credentials?.account).map { it.song.id }.toSet()
+                failedDownloads = downloads.failed
+                downloadsFull = downloads.outOfSpace
                 val songs = downloads.load()
                 if (client === api) { downloaded = songs; coverFiles = downloads.coverFiles() }
             }
@@ -285,6 +309,7 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
                 withContext(Dispatchers.IO) { vault.save(credentials); vault.rememberOnDevice(false) }
                 resetSession(); client = candidate; demo = false; offline = false; onDeviceOnly = false
                 downloads.use(candidate.credentials.account)
+                openPins(candidate)
                 reloadOnDisk()
                 refresh(); onSuccess()
                 // Только что вошли — может, на этом сервере уже играло что-то на компьютере.
@@ -348,6 +373,9 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
     private fun resetSession() {
         syncJob?.cancel(); remoteQueue = null; listening = null; restored = false
         downloads.use(null)
+        pinSync?.cancel(); pinRevision.clear(); pinStore = null; pinnedIds = emptySet(); detailHistory.clear()
+        recentSongs = emptyList(); downloaded = emptyList(); coverFiles = emptyMap(); downloading = emptySet()
+        searchFailed = false; refreshPending = false
         sessionVersion++; detailJob?.cancel(); searchJob?.cancel(); controller?.stop(); controller?.clearMediaItems()
         queue = null
         albums = emptyList(); favorites = emptyList(); starred = emptyList(); artists = emptyList(); playlists = emptyList()
@@ -358,7 +386,11 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
 
     fun refresh(more: Boolean = false) {
         val api = client ?: return
-        if (loading) return
+        if (loading) {
+            if (!more) refreshPending = true
+            return
+        }
+        val wasCacheOnly = api.cacheOnly
         val version = sessionVersion
         loading = true; error = null
         viewModelScope.launch {
@@ -377,64 +409,199 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
                     }
                     if (version == sessionVersion) {
                         albums = results.albums; favorites = results.favorites; artists = results.artists
-                        playlists = results.playlists; starred = results.starred
+                        playlists = (results.playlists + pinnedIds.mapNotNull { pinStore?.read(it)?.playlist }).distinctBy { it.id }
+                        starred = results.starred
+                        if (!api.cacheOnly) syncPins(api)
+                        recentSongs = emptyList()
+                        if (albums.size == 1) {
+                            val tracks = runCatching { api.songs(albums.single().id) }.getOrDefault(emptyList())
+                            if (version != sessionVersion) return@launch
+                            recentSongs = SongOrder.newest.apply(tracks, "").take(4)
+                        }
                         hasMore = albums.size == 40
                         if (settings.downloadFavorites) download(results.starred.filter { !downloads.isDownloaded(it.id) })
                     }
                 }
             } catch (error: Exception) {
-                if (version == sessionVersion) {
+                if (version == sessionVersion && wasCacheOnly == api.cacheOnly) {
                     if (error is MusicException && error.kind == MusicException.Kind.network) offline = true else report(error)
                 }
+            } finally {
+                if (version == sessionVersion) {
+                    loading = false
+                    if (refreshPending) { refreshPending = false; refresh() }
+                }
             }
-            finally { if (version == sessionVersion) loading = false }
         }
     }
 
-    fun openAlbum(album: Album) = loadDetail(album.name, album.coverArt) {
-        Detail(album.name, album.coverArt, songs = if (demo) DemoLibrary.songs(album) else client?.songs(album.id).orEmpty(), loading = false)
-    }
-    fun openArtist(artist: Artist) = loadDetail(artist.name, artist.coverArt) {
-        Detail(artist.name, artist.coverArt, albums = if (demo) albums.filter { it.artist == artist.name } else client?.artistAlbums(artist.id).orEmpty(), loading = false)
-    }
-    fun openPlaylist(playlist: Playlist) = loadDetail(playlist.name, playlist.coverArt) {
-        Detail(playlist.name, playlist.coverArt, songs = client?.playlistSongs(playlist.id).orEmpty(), loading = false)
+    fun openAlbum(album: Album) {
+        val api = client
+        val old = api?.cachedSongs(album.id)
+        val key = "album-check:" + accountHash("${api?.credentials?.account}:${album.id}")
+        val previousIds = syncPrefs.getStringSet("$key-tracks", null)
+        val initial = Detail(album.name, album.coverArt, "Альбом", artist = album.artist, id = album.id,
+            songs = old.orEmpty(), checkedAt = syncPrefs.getLong(key, 0L).takeIf { it > 0 }, cached = old != null)
+        loadDetail(initial) {
+            if (demo || api == null) return@loadDetail copy(songs = DemoLibrary.songs(album), loading = false)
+            if (api.cacheOnly && old != null) return@loadDetail copy(loading = false)
+            try {
+                val fresh = api.songs(album.id, allowCachedFallback = false)
+                val now = System.currentTimeMillis().takeUnless { api.cacheOnly }
+                val ids = fresh.mapTo(mutableSetOf()) { it.id }
+                if (now != null) syncPrefs.edit().putLong(key, now).putStringSet("$key-tracks", ids).apply()
+                val added = if (previousIds == null || now == null) emptySet() else ids - previousIds
+                copy(songs = fresh, loading = false, checkedAt = now ?: checkedAt, cached = now == null, addedIds = added)
+            } catch (failure: Exception) {
+                if (old == null || failure is CancellationException) throw failure
+                copy(loading = false, cached = true)
+            }
+        }
     }
 
-    private fun loadDetail(title: String, cover: String?, block: suspend () -> Detail) {
-        detailJob?.cancel(); detail = Detail(title, cover)
+    fun openArtist(artist: Artist) = loadDetail(Detail(artist.name, artist.coverArt, "Исполнитель", id = artist.id)) {
+        copy(albums = if (demo) albums.filter { it.artist == artist.name } else client?.artistAlbums(artist.id).orEmpty(), loading = false)
+    }
+
+    fun openPlaylist(playlist: Playlist) {
+        val store = pinStore
+        val saved = store?.read(playlist.id)
+        val revision = nextPinRevision(playlist.id)
+        loadDetail(Detail(playlist.name, playlist.coverArt, "Плейлист", id = playlist.id, songs = saved?.songs.orEmpty())) {
+            val api = client ?: return@loadDetail copy(loading = false)
+            if (saved != null && (offline || api.cacheOnly)) return@loadDetail copy(loading = false)
+            try {
+                val entries = api.playlistSongs(playlist.id, allowCachedFallback = saved == null)
+                if (playlist.id in pinnedIds && pinRevision[playlist.id] != revision)
+                    return@loadDetail copy(songs = store?.read(playlist.id)?.songs ?: entries, loading = false)
+                if (store != null && pinStore === store && playlist.id in pinnedIds && !api.cacheOnly) {
+                    store.save(playlist, entries)
+                    queuePinned(entries)
+                }
+                copy(songs = entries, loading = false)
+            } catch (failure: Exception) {
+                if (saved == null || failure is CancellationException) throw failure
+                copy(loading = false, cached = true)
+            }
+        }
+    }
+
+    fun checkAlbum() { detail?.takeIf { it.kind == "Альбом" }?.let { openAlbum(Album(it.id, it.title, it.artist.orEmpty(), coverArt = it.cover)) } }
+
+    private fun openPins(api: NavidromeClient) {
+        val store = PinnedPlaylists(getApplication(), api.credentials.account)
+        pinStore = store
+        pinnedIds = store.ids
+        playlists = pinnedIds.mapNotNull { store.read(it)?.playlist }
+    }
+
+    fun togglePin() {
+        val current = detail?.takeIf { it.kind == "Плейлист" && !it.loading } ?: return
+        val store = pinStore ?: return
+        nextPinRevision(current.id)
+        if (current.id in pinnedIds) {
+            store.remove(current.id)
+            val keep = store.ids.flatMap { store.read(it)?.songs.orEmpty() }.mapTo(mutableSetOf()) { it.id }
+            client?.let { downloads.cancelUnusedPins(it.credentials.account, keep) }
+        } else {
+            store.save(Playlist(current.id, current.title, current.songs.size, current.cover), current.songs)
+            queuePinned(current.songs)
+        }
+        pinnedIds = store.ids
+    }
+
+    private fun queuePinned(songs: List<Song>) {
+        val pending = songs.distinctBy { it.id }.filter { !downloads.isDownloaded(it.id) || downloads.isAutomatic(it.id) }
+        val api = client ?: return
+        if (pending.isNotEmpty() && !offline) {
+            downloads.enqueue(api.credentials.account, pending, settings.quality(onWifi), pinOnly = true)
+            DownloadService.resume(getApplication())
+        }
+    }
+
+    fun pinStatus(): String = when {
+        downloadsFull -> tr("Достигнут лимит места")
+        offline -> tr("Нет связи с сервером") + " · " + tr("Повторить")
+        settings.downloadOverWifiOnly && !onWifi -> tr("Ожидает Wi-Fi")
+        detail?.songs?.any { it.id in failedDownloads } == true -> tr("Ошибка загрузки · Повторить")
+        detail?.songs?.any { it.id in downloading } == true -> tr("Загрузка музыки")
+        else -> tr("Повторить загрузку")
+    }
+
+    fun retryPin() {
+        val item = detail?.takeIf { it.id in pinnedIds && it.kind == "Плейлист" } ?: return
+        if (offline) retry() else queuePinned(item.songs)
+    }
+
+    fun checkPinnedPlaylists() {
+        val api = client ?: return
+        if (pinnedIds.isEmpty() || offline || api.cacheOnly || pinSync?.isActive == true) return
+        syncPins(api)
+    }
+
+    private fun syncPins(api: NavidromeClient) {
+        val store = pinStore ?: return
+        pinSync?.cancel()
+        pinSync = viewModelScope.launch {
+            for (id in store.ids) {
+                val saved = store.read(id) ?: continue
+                val summary = playlists.firstOrNull { it.id == id } ?: saved.playlist
+                try { refreshPin(api, store, summary) }
+                catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: Exception) {
+                    if (client === api && pinStore === store && id in pinnedIds) queuePinned(store.read(id)?.songs.orEmpty())
+                }
+            }
+        }
+    }
+
+    private suspend fun refreshPin(api: NavidromeClient, store: PinnedPlaylists, playlist: Playlist) {
+        if (client !== api || pinStore !== store || playlist.id !in pinnedIds) return
+        if (api.cacheOnly) throw MusicException("Нет связи с сервером", MusicException.Kind.network)
+        val revision = nextPinRevision(playlist.id)
+        val songs = api.playlistSongs(playlist.id, allowCachedFallback = false)
+        if (client !== api || pinStore !== store || playlist.id !in pinnedIds || pinRevision[playlist.id] != revision) return
+        val updated = playlist.copy(songCount = songs.size)
+        store.save(updated, songs)
+        queuePinned(songs)
+        playlists = playlists.map { if (it.id == updated.id) updated else it }
+        detail?.takeIf { it.kind == "Плейлист" && it.id == updated.id && !it.loading }?.let { detail = it.copy(songs = songs) }
+    }
+
+    private fun loadDetail(initial: Detail, block: suspend Detail.() -> Detail) {
+        val current = detail
+        if (current != null && (current.id != initial.id || current.kind != initial.kind)) detailHistory.add(current)
+        detailJob?.cancel(); detail = initial
         detailJob = viewModelScope.launch {
-            try { val result = block(); ensureActive(); detail = result }
-            catch (error: Exception) { if (error !is CancellationException) { report(error); detail = detail?.copy(loading = false) } }
+            try { val result = initial.block(); ensureActive(); detail = result }
+            catch (error: Exception) { if (error !is CancellationException) { report(error); detail = initial.copy(loading = false, available = false) } }
         }
     }
 
-    fun closeDetail() { detailJob?.cancel(); detail = null }
+    fun closeDetail() { detailJob?.cancel(); detail = detailHistory.removeLastOrNull() }
+    fun clearDetails() { detailJob?.cancel(); detailHistory.clear(); detail = null }
 
     fun search(query: String) {
-        searchJob?.cancel(); search = SearchResult()
-        if (query.isBlank()) { searchLoading = false; return }
-        searchLoading = true
+        searchJob?.cancel()
+        searchFailed = false
+        val onDisk = if (query.isBlank()) emptyList() else (local + downloaded).distinctBy { it.id }.filter {
+            listOf(it.title, it.artist, it.album).any { field -> field.contains(query, ignoreCase = true) }
+        }
+        search = SearchResult(songs = onDisk)
+        searchLoading = query.isNotBlank() && online
+        if (!searchLoading) return
         searchJob = viewModelScope.launch {
             try {
                 delay(300)
-                // Своё и скачанное ищем всегда, сервер — когда он доступен.
-                val onDisk = (local + downloaded).filter {
-                    listOf(it.title, it.artist, it.album).any { field -> field.contains(query, ignoreCase = true) }
-                }
-                val remote = when {
-                    demo -> SearchResult(
-                        albums.filter { (it.name + it.artist).contains(query, ignoreCase = true) },
-                        albums.flatMap(DemoLibrary::songs).filter { it.title.contains(query, ignoreCase = true) },
-                        artists.filter { it.name.contains(query, ignoreCase = true) },
-                    )
-                    online -> client?.search(query) ?: SearchResult()
-                    else -> SearchResult()
-                }
+                val remote = if (demo) SearchResult(
+                    albums.filter { (it.name + it.artist).contains(query, ignoreCase = true) },
+                    albums.flatMap(DemoLibrary::songs).filter { it.title.contains(query, ignoreCase = true) },
+                    artists.filter { it.name.contains(query, ignoreCase = true) },
+                ) else client?.search(query) ?: SearchResult()
                 ensureActive()
-                val known = remote.songs.map { it.id }.toSet()
-                search = remote.copy(songs = onDisk.filter { it.id !in known } + remote.songs)
-            } catch (error: Exception) { report(error) }
+                search = remote.copy(songs = (onDisk + remote.songs).distinctBy { it.id })
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { searchFailed = true }
             finally { if (isActive) searchLoading = false }
         }
     }
@@ -471,12 +638,32 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
 
     fun addToPlaylist(playlist: Playlist, songs: List<Song>) {
         val api = client ?: return
+        if (offline || songs.isEmpty()) return
+        notice = null
+        val store = pinStore
         viewModelScope.launch {
             try {
                 api.addToPlaylist(playlist.id, songs.map { it.id })
-                notice = tr("Добавлено в «{playlist}»", "playlist" to playlist.name)
-                playlists = api.playlists()
-            } catch (error: Exception) { report(error) }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (failure: Exception) {
+                if (client === api) report(failure)
+                return@launch
+            }
+            if (client !== api || pinStore !== store) return@launch
+            try {
+                if (store != null && playlist.id in pinnedIds) {
+                    refreshPin(api, store, playlist)
+                } else {
+                    val updated = api.playlists()
+                    if (client === api) playlists = updated
+                }
+                if (client === api) notice = tr("Добавлено в «{playlist}»", "playlist" to playlist.name)
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) {
+                if (client !== api) return@launch
+                // Изменение уже подтверждено сервером. Повторная отправка могла бы создать дубликат.
+                notice = tr("Треки добавлены. Состав «{playlist}» обновится при подключении.", "playlist" to playlist.name)
+            }
         }
     }
 
@@ -497,21 +684,28 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
         val api = client
         downloads.use(api?.credentials?.account)
         local = runCatching { localLibrary.scan() + downloads.legacySongs() }.getOrDefault(emptyList())
-        downloaded = runCatching { downloads.load() }.getOrDefault(emptyList())
+        val copies = runCatching { downloads.load() }.getOrDefault(emptyList())
         if (client !== api) return
+        downloaded = copies
         coverFiles = downloads.coverFiles()
         // Что играбельно, теперь известно — можно вернуть сохранённую очередь.
         restoreQueue()
     }
 
     fun importMusic(uris: List<Uri>) {
-        if (uris.isEmpty()) return
+        if (uris.isEmpty() || importing) return
         importing = true
         viewModelScope.launch {
-            val added = runCatching { localLibrary.import(uris) }.getOrDefault(0)
-            reloadOnDisk()
-            importing = false
-            notice = if (added > 0) tr("Добавлено на телефон: {n}", "n" to added) else tr("Новых треков не найдено")
+            try {
+                val result = localLibrary.import(uris)
+                importFailures = result.failed
+                reloadOnDisk()
+                notice = if (result.added == 0 && result.duplicates == 0 && result.failed.isEmpty()) tr("Новых треков не найдено")
+                else tr("Добавлено {added} · Уже есть {duplicates} · Ошибок {failed}",
+                    "added" to result.added, "duplicates" to result.duplicates, "failed" to result.failed.size)
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (failure: Exception) { importFailures = uris; report(failure) }
+            finally { importing = false }
         }
     }
 
@@ -545,9 +739,16 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
 
     fun removeDownload(song: Song) {
         if (repairingSongID == song.id) return
+        if (pinnedIds.any { pinStore?.read(it)?.songs?.any { track -> track.id == song.id } == true }) {
+            notice = tr("Трек хранится в закреплённом плейлисте")
+            return
+        }
+        val api = client
         viewModelScope.launch {
             downloads.remove(song)
-            downloaded = runCatching { downloads.load() }.getOrDefault(downloaded)
+            val copies = runCatching { downloads.load() }.getOrDefault(downloaded)
+            if (api !== client) return@launch
+            downloaded = copies
             coverFiles = downloads.coverFiles()
         }
     }
@@ -564,7 +765,9 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
             try {
                 downloads.repair(api, song, settings, settings.quality(onWifi))
                 if (client !== api) return@launch
-                downloaded = downloads.load(); coverFiles = downloads.coverFiles()
+                val copies = downloads.load()
+                if (client !== api) return@launch
+                downloaded = copies; coverFiles = downloads.coverFiles()
                 if (prepared != null && queue === prepared && prepared.current?.id == entry && playback.current?.id == song.id) {
                     val playing = controller?.playWhenReady == true
                     pushQueue(prepared, play = playing)
@@ -613,8 +816,8 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
     private fun sourceOf(song: Song) = chooseSource(
         song.id,
         Availability(
-            local = local.map { it.id }.toSet(),
-            downloaded = downloaded.map { it.id }.toSet(),
+            local = localIds,
+            downloaded = downloadedByID.keys,
             online = client != null && !offline,
         ),
     )
@@ -625,8 +828,8 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
         if (demo) { error = tr("Это демомедиатека. Подключи Navidrome, чтобы слушать свою музыку."); return }
         val chosen = songs.getOrNull(index) ?: return
         if (!isPlayable(chosen)) { notice = tr("Трек не скачан — недоступен без сети"); return }
-        val playable = songs.filter { isPlayable(it) }
-        val prepared = PlaybackQueue(playable, playable.indexOf(chosen), shuffle)
+        val entries = songs.withIndex().filter { isPlayable(it.value) }
+        val prepared = PlaybackQueue(entries.map { it.value }, entries.indexOfFirst { it.index == index }, shuffle)
         queue = prepared
         pushQueue(prepared, play = true)
     }

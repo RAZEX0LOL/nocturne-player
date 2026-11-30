@@ -22,6 +22,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         vm.checkRemoteQueue()
+        vm.checkPinnedPlaylists()
         vm.checkForAppUpdate()
     }
 
@@ -36,7 +37,7 @@ class MainActivity : ComponentActivity() {
             val vm: MusicViewModel = viewModel()
             // Акцент оформления выбирают в настройках, поэтому тема читает его из состояния.
             val coverHue = rememberCoverHue(vm.playback.current?.coverArt, vm.client, vm.coverFiles, vm.settings.accent == AccentTheme.cover)
-            NocturneTheme(vm.settings.accent, vm.settings.theme, coverHue, vm.settings.corners) {
+            NocturneTheme(vm.settings.accent, vm.settings.theme, coverHue, vm.settings.corners, vm.settings.customAccent) {
                 CompositionLocalProvider(LocalCoverFiles provides vm.coverFiles) { NocturneApp(vm) }
             }
             connectFromIntentIfDebug(vm)

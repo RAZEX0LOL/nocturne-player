@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { Credentials, NavidromeClient, streamParameters, type StreamQuality } from './client'
-import { MusicError, type Song } from './models'
+import { displayDuration, MusicError, type Song } from './models'
 import { PlaybackQueue, type RepeatMode } from './queue'
 import { replayGainVolume, type ReplayGainMode } from './replaygain'
 import { chooseSource, offlinePreparation } from './source'
@@ -14,6 +14,17 @@ import { recoverListening, claimListening, type ListeningSession, keepScrobble, 
  */
 const casesFolder = join(import.meta.dir, '../../../shared/cases')
 const load = (file: string) => JSON.parse(readFileSync(join(casesFolder, file), 'utf8'))
+
+describe('measured duration', () => {
+  const fixture = load('measured-duration.json')
+  for (const item of fixture.cases) {
+    test(item.name, () => {
+      const song = { ...fixture.catalog, ...item.changed }
+      const copy = item.absent ? undefined : { song: fixture.catalog, measuredDuration: item.seconds }
+      expect(displayDuration(song, copy)).toBe(item.expected)
+    })
+  }
+})
 
 describe('credentials', () => {
   for (const item of load('credentials.json').cases) {

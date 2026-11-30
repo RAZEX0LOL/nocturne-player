@@ -6,6 +6,7 @@ struct NowPlayingEntry: TimelineEntry {
     let date: Date
     let snapshot: NowPlayingSnapshot?
     let cover: UIImage?
+    var accents = WidgetAccentPair.load()
 }
 
 struct NowPlayingProvider: TimelineProvider {
@@ -26,11 +27,11 @@ struct NowPlayingProvider: TimelineProvider {
     }
 }
 
-private let accent = Color(red: 0.77, green: 0.66, blue: 1)
-
 struct NowPlayingWidgetView: View {
     let entry: NowPlayingEntry
     @Environment(\.widgetFamily) private var family
+    @Environment(\.colorScheme) private var scheme
+    private var accent: Color { entry.accents.color(in: scheme) }
 
     var body: some View {
         Group {
@@ -41,6 +42,10 @@ struct NowPlayingWidgetView: View {
             }
         }
         .widgetURL(URL(string: "nocturne://player"))
+        .containerBackground(for: .widget) {
+            (scheme == .light ? Color(red: 0.933, green: 0.941, blue: 0.969)
+                              : Color(red: 0.114, green: 0.125, blue: 0.173))
+        }
     }
 
     private var cover: some View {
@@ -48,7 +53,7 @@ struct NowPlayingWidgetView: View {
             if let image = entry.cover { Image(uiImage: image).resizable().scaledToFill() }
             else {
                 ZStack {
-                    LinearGradient(colors: [Color(red: 0.16, green: 0.11, blue: 0.3), .black], startPoint: .top, endPoint: .bottom)
+                    RoundedRectangle(cornerRadius: 10).fill(accent.opacity(0.12))
                     Image(systemName: "waveform").font(.title).foregroundStyle(accent)
                 }
             }
@@ -113,10 +118,6 @@ struct NowPlayingWidget: Widget {
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: NowPlayingSnapshot.widgetKind, provider: NowPlayingProvider()) { entry in
             NowPlayingWidgetView(entry: entry)
-                .containerBackground(for: .widget) {
-                    LinearGradient(colors: [Color(red: 0.1, green: 0.08, blue: 0.16), Color(red: 0.055, green: 0.055, blue: 0.075)],
-                                   startPoint: .topLeading, endPoint: .bottomTrailing)
-                }
         }
         .configurationDisplayName("Сейчас играет")
         .description("Текущий трек Nocturne Player с кнопками управления.")

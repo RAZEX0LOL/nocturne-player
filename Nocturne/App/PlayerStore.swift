@@ -208,6 +208,12 @@ final class PlayerStore {
 
     func remove(_ id: PlaybackQueue.Entry.ID) { queue.remove(id: id); queueDidChange() }
 
+    func undoRemoval(previous: PlaybackQueue, expected: PlaybackQueue) {
+        guard queue == expected else { return }
+        queue = previous
+        queueDidChange()
+    }
+
     func moveUpcoming(from source: IndexSet, to destination: Int) {
         queue.moveUpcoming(fromOffsets: source, toOffset: destination)
         queueDidChange()
@@ -308,7 +314,10 @@ final class PlayerStore {
     /// The server the library is connected to. Without it every server track counted as "not
     /// downloaded" until something played — on a fresh install no track could be started from a list.
     func use(_ client: NavidromeClient?) {
-        guard self.client?.credentials.account != client?.credentials.account else { return }
+        guard self.client?.credentials.account != client?.credentials.account else {
+            self.client = client
+            return
+        }
         serverSyncTask?.cancel()
         remoteQueue = nil; remoteClient = nil; lastRemoteCheck = .distantPast
         listening = nil; listeningEntry = nil
@@ -799,7 +808,13 @@ final class PlayerStore {
     private func tick(_ seconds: Double) {
         guard currentItem != nil, player.currentItem === currentItem else { return }
         elapsed = seconds.isFinite ? max(0, seconds) : 0
-        if let itemDuration = currentItem?.duration.seconds, itemDuration.isFinite, itemDuration > 0 { duration = itemDuration }
+        if let itemDuration = currentItem?.duration.seconds, itemDuration.isFinite, itemDuration > 0 {
+            duration = itemDuration
+            if let url = (currentItem?.asset as? AVURLAsset)?.url, url.isFileURL, let song = current,
+               !LocalLibrary.isLocal(song.id), !isLive {
+                DownloadStore.shared.recordDuration(itemDuration, songID: song.id, url: url)
+            }
+        }
         submitScrobbleIfNeeded()
         save()
     }

@@ -43,9 +43,9 @@ enum WebImport {
         guard audioExtension(for: file.lastPathComponent) != nil else {
             player.show(String(localized: "Это не аудиофайл — пропущено")); return
         }
-        let added = await LocalLibrary.shared.importItems([file])
-        player.show(added > 0 ? String(localized: "Скачано на \(Device.name): \(file.deletingPathExtension().lastPathComponent)")
-                              : String(localized: "Файл уже есть в медиатеке"))
+        let result = await LocalLibrary.shared.importItems([file])
+        player.show(result.added > 0 ? String(localized: "Скачано на \(Device.name): \(file.deletingPathExtension().lastPathComponent)")
+                              : result.message)
     }
 }
 

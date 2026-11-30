@@ -37,6 +37,42 @@ class LifecycleStorageTest {
         }
     }
 
+    @Test fun importIdenticalFilesOnceAndReportUnreadableDocuments() = runBlocking {
+        if (android.os.Build.VERSION.SDK_INT < 29) return@runBlocking
+        val resolver = context.contentResolver
+        val label = UUID.randomUUID().toString() + ".wav"
+        val created = mutableListOf<android.net.Uri>()
+        val library = LocalLibrary(context)
+        val oldIds = library.scan().map { it.id }.toSet()
+        try {
+            fun document(fill: Byte): android.net.Uri {
+                val uri = requireNotNull(resolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                    android.content.ContentValues().apply {
+                        put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, label)
+                        put(android.provider.MediaStore.MediaColumns.MIME_TYPE, "audio/wav")
+                        put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, "Download/Nocturne-$fill")
+                    }))
+                created += uri
+                requireNotNull(resolver.openOutputStream(uri)).use { it.write(label.toByteArray() + ByteArray(100) { fill }) }
+                return uri
+            }
+            val first = document(1)
+            val second = document(2)
+            assertNotEquals(first, second)
+            val imported = library.import(listOf(first, second))
+            assertEquals(imported.toString(), 2, imported.added)
+            val again = library.import(listOf(first, second))
+            assertEquals(0, again.added)
+            assertEquals(2, again.duplicates)
+            assertTrue(again.failed.isEmpty())
+            resolver.delete(first, null, null)
+            assertEquals(listOf(first), library.import(listOf(first)).failed)
+        } finally {
+            created.forEach { resolver.delete(it, null, null) }
+            library.scan().filter { it.id !in oldIds }.forEach(library::remove)
+        }
+    }
+
     @Test fun sameIdsInCachedCatalogsRemainIndependent() {
         val a = "cache-${UUID.randomUUID()}@https://a"
         val b = "cache-${UUID.randomUUID()}@https://b"

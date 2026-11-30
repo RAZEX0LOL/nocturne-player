@@ -12,7 +12,7 @@ export function QueuePanel({ onClose }: { onClose: () => void }) {
   const current = queue?.current
 
   return (
-    <aside className="content-layer flex w-80 shrink-0 flex-col border-l border-stroke">
+    <aside className="queue-panel content-layer flex w-80 shrink-0 flex-col border-l border-stroke">
       <div className="flex items-center justify-between px-4 py-3">
         <h2 className="text-base font-semibold">{t('Очередь')}</h2>
         <button onClick={onClose} className="icon-btn shrink-0" title={t('Скрыть')} aria-label={t('Скрыть')}>
@@ -23,8 +23,8 @@ export function QueuePanel({ onClose }: { onClose: () => void }) {
         {current && (
           <section className="space-y-2">
             <h3 className="px-1 text-xs font-semibold text-secondary">{t('Сейчас играет')}</h3>
-            <div className="card flex items-center gap-3 p-2">
-              <Cover id={current.song.coverArt} size={40} rounded="rounded-[var(--radius-control)]" />
+            <div className="queue-current flex items-center gap-3">
+              <Cover id={current.song.coverArt} size={52} rounded="rounded-[var(--radius-control)]" />
               <div className="min-w-0">
                 <div className="truncate text-sm text-accent-text">{current.song.title}</div>
                 <div className="truncate text-xs text-secondary">{current.song.artist}</div>
@@ -84,8 +84,12 @@ export function UpcomingList({ onDark = false }: { onDark?: boolean }) {
               <span className="block truncate text-sm">{entry.song.title}</span>
               <span className={`block truncate text-xs ${muted}`}>{entry.song.artist}</span>
             </span>
-            <span className={`text-xs tabular-nums ${muted}`}>{formatTime(entry.song.duration)}</span>
+            <span className={`text-xs tabular-nums ${muted}`}>{formatTime(store.durationOf(entry.song))}</span>
           </button>
+          {upcoming.length > 1 && <button data-no-drag aria-label={t('Выше')} title={t('Выше')} disabled={!offset}
+            onClick={() => store.moveInQueue([offset], offset - 1)} className="icon-btn h-7 w-7 opacity-0 group-hover:opacity-100 focus-visible:opacity-100">↑</button>}
+          {upcoming.length > 1 && <button data-no-drag aria-label={t('Ниже')} title={t('Ниже')} disabled={offset === upcoming.length - 1}
+            onClick={() => store.moveInQueue([offset], offset + 2)} className="icon-btn h-7 w-7 opacity-0 group-hover:opacity-100 focus-visible:opacity-100">↓</button>}
           <button
             data-no-drag
             onClick={() => store.removeFromQueue(entry.id)}

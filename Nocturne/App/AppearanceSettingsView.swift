@@ -30,9 +30,17 @@ struct AppearanceSettingsView: View {
                             }
                         }.buttonStyle(.plain)
                             .accessibilityLabel(choice.title)
+                            .accessibilityIdentifier("appearance.accent." + choice.rawValue)
                             .accessibilityAddTraits(appearance.accent == choice ? .isSelected : [])
                     }
                 }.padding(.vertical, 8)
+                if appearance.accent == .custom {
+                    ColorPicker(String(localized: "Свой цвет"), selection: Binding(
+                        get: { Color(uiColor: Theme.rgb(appearance.customAccent.raw)) },
+                        set: { if let rgb = Theme.rgbValue($0) { appearance.customAccent = CustomAccent(rgb) } }
+                    ), supportsOpacity: false)
+                    .accessibilityIdentifier("appearance.custom.picker")
+                }
             } header: { Text(String(localized: "Акцентный цвет")) } footer: {
                 Text(String(localized: "«Из обложки» подбирает цвет под текущий трек."))
             }
@@ -87,8 +95,7 @@ struct AppearanceSettingsView: View {
             Circle().fill(AngularGradient(colors: [.red, .orange, .yellow, .green, .blue, .purple, .red], center: .center))
                 .overlay(Image(systemName: "photo").font(.caption).foregroundStyle(.white))
         } else {
-            let hsb = choice.hsb
-            Circle().fill(Color(hue: hsb.hue, saturation: hsb.saturation + 0.1, brightness: 0.9))
+            Circle().fill(Theme.color(for: choice))
         }
     }
 

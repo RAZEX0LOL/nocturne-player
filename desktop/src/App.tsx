@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { store, useStore, type View } from './state/store'
 import { Connect } from './ui/Connect'
 import { Icon, type IconName } from './ui/Icon'
@@ -55,7 +55,7 @@ const SERVER: Section[] = [
 /** Без сервера — только своя музыка; без связи — то, что на диске; иначе всё. */
 function sectionsFor(serverless: boolean, offline: boolean): Section[] {
   if (serverless) return [LOCAL, SEARCH]
-  if (offline) return [HOME, LOCAL, DOWNLOADS, SEARCH]
+  if (offline) return [HOME, LOCAL, DOWNLOADS, SEARCH, ...SERVER.filter((section) => section.view.kind === 'playlists')]
   return [HOME, SEARCH, LOCAL, DOWNLOADS, ...SERVER]
 }
 
@@ -100,7 +100,7 @@ function Content({ view }: { view: View }) {
 
 function isTyping(target: EventTarget | null) {
   const element = target as HTMLElement | null
-  return element?.tagName === 'INPUT' || element?.tagName === 'SELECT' || element?.tagName === 'TEXTAREA'
+  return element?.isContentEditable || element?.tagName === 'INPUT' || element?.tagName === 'SELECT' || element?.tagName === 'TEXTAREA'
 }
 
 export function App() {
@@ -110,6 +110,17 @@ export function App() {
   const [nowPlaying, setNowPlaying] = useState(false)
   const [palette, setPalette] = useState(false)
   const main = useRef<HTMLElement>(null)
+  const positions = useRef(new WeakMap<View, { top: number; width: number; anchor?: string; offset?: number }>())
+  const remember = (element?: Element | null) => {
+    if (!main.current || settingsOpen) return
+    const anchor = element?.closest<HTMLElement>('[data-nav-anchor]')
+    const previous = positions.current.get(view)
+    positions.current.set(view, {
+      top: main.current.scrollTop, width: main.current.clientWidth,
+      anchor: anchor?.dataset.navAnchor ?? previous?.anchor,
+      offset: anchor ? anchor.getBoundingClientRect().top - main.current.getBoundingClientRect().top : previous?.offset,
+    })
+  }
 
   useEffect(() => {
     void store.restore()
@@ -125,10 +136,19 @@ export function App() {
     setSettingsOpen(false)
   }, [view])
 
-  // Новая страница открывается сверху, а не с прокруткой предыдущей.
-  useEffect(() => {
-    main.current?.scrollTo({ top: 0 })
-  }, [view, settingsOpen])
+  useLayoutEffect(() => {
+    const area = main.current
+    if (!area) return
+    const saved = settingsOpen ? undefined : positions.current.get(view)
+    area.scrollTop = saved?.top ?? 0
+    if (saved?.anchor) {
+      const anchor = area.querySelector<HTMLElement>(`[data-nav-anchor="${CSS.escape(saved.anchor)}"]`)
+      if (anchor) {
+        anchor.focus({ preventScroll: true })
+        if (saved.offset !== undefined && saved.width !== area.clientWidth) area.scrollTop += anchor.getBoundingClientRect().top - area.getBoundingClientRect().top - saved.offset
+      }
+    }
+  }, [view, settingsOpen, status])
 
   const goBack = () => {
     if (settingsOpen) setSettingsOpen(false)
@@ -164,6 +184,7 @@ export function App() {
       // Пробел — пауза; Ctrl+←/→ — соседний трек, Ctrl+↑/↓ — громкость;
       // Alt+← и Backspace — назад, как в проводнике.
       if (event.code === 'Space') {
+        if (event.defaultPrevented || (event.target as HTMLElement)?.closest('button, a[href], [role="button"], summary')) return
         event.preventDefault()
         store.toggle()
       } else if (mod && event.key === 'ArrowRight') {
@@ -218,14 +239,14 @@ export function App() {
 
   return (
     <div className="flex h-full flex-col">
-      <div className="flex min-h-0 flex-1">
-        <nav className="flex w-60 shrink-0 flex-col gap-0.5 px-1.5 pb-2 pt-1">
+      <div className="workspace flex min-h-0 flex-1">
+        <nav className="library-nav flex shrink-0 flex-col gap-0.5 px-1.5 pb-2 pt-1">
           <div className="titlebar-space" data-tauri-drag-region />
           <div className="flex h-12 items-center gap-1 px-1" data-tauri-drag-region>
             <button onClick={goBack} disabled={!canGoBack} className="icon-btn" title={t('Назад')} aria-label={t('Назад')}>
               <Icon name="back" />
             </button>
-            <span className="px-2 text-xs font-semibold tracking-[0.12em] text-secondary">NOCTURNE<br />PLAYER</span>
+            <span className="library-brand">Nocturne <span>Player</span></span>
           </div>
           <div className="sidebar-scroll -mx-1.5 flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-1.5">
           {sectionsFor(serverless, offline)
@@ -238,27 +259,31 @@ export function App() {
                 store.section(section.view)
               }}
               className="nav-item"
+              title={t(section.label)}
+              aria-label={t(section.label)}
               aria-current={active === section.view.kind ? 'page' : undefined}
             >
               <Icon name={section.icon} />
-              {t(section.label)}
+              <span>{t(section.label)}</span>
             </button>
           ))}
           {!serverless && !offline && <SidebarPlaylists onNavigate={() => setSettingsOpen(false)} />}
           </div>
           {!serverless && (
-            <button onClick={() => void (offline ? store.reconnect() : store.refresh())} className="nav-item">
+            <button onClick={() => void (offline ? store.reconnect() : store.refresh())} className="nav-item" aria-label={offline ? t('Проверить связь') : t('Обновить')} title={offline ? t('Проверить связь') : t('Обновить')}>
               <Icon name="refresh" />
-              {offline ? t('Проверить связь') : t('Обновить')}
+              <span>{offline ? t('Проверить связь') : t('Обновить')}</span>
             </button>
           )}
-          <button onClick={() => setSettingsOpen(true)} className="nav-item" aria-current={settingsOpen ? 'page' : undefined}>
+          <button onClick={() => setSettingsOpen(true)} className="nav-item" title={t('Настройки')} aria-label={t('Настройки')} aria-current={settingsOpen ? 'page' : undefined}>
             <Icon name="settings" />
-            {t('Настройки')}
+            <span>{t('Настройки')}</span>
           </button>
         </nav>
 
-        <main ref={main} className="content-layer relative min-w-0 flex-1 overflow-y-auto">
+        <main ref={main} onScroll={() => remember()} onClickCapture={(event) => remember(event.target as Element)}
+          onKeyDownCapture={(event) => { if (event.key === 'Enter' || event.key === ' ') remember(event.target as Element) }}
+          className="content-layer relative min-w-0 flex-1 overflow-y-auto">
           {/* На Mac заголовка окна нет: за верхнюю полосу содержимого окно тоже перетаскивается. */}
           <div className="titlebar-space sticky top-0 z-10 -mb-7" data-tauri-drag-region />
           <div

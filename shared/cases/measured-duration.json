@@ -1,0 +1,15 @@
+{
+  "catalog": {"id": "s1", "title": "Test", "size": 480044, "suffix": "wav", "created": "2026-11-20", "duration": 192},
+  "cases": [
+    {"name": "complete copy", "seconds": 100, "expected": 100},
+    {"name": "old copy without measurement", "expected": 192},
+    {"name": "no copy in this account", "seconds": 100, "absent": true, "expected": 192},
+    {"name": "invalid measurement", "seconds": 0, "expected": 192},
+    {"name": "other song with the same title", "seconds": 100, "changed": {"id": "s2"}, "expected": 192},
+    {"name": "new file size", "seconds": 100, "changed": {"size": 960044}, "expected": 192},
+    {"name": "new catalog duration", "seconds": 100, "changed": {"duration": 145}, "expected": 145},
+    {"name": "another file format", "seconds": 100, "changed": {"suffix": "mp3"}, "expected": 192},
+    {"name": "new catalog date", "seconds": 100, "changed": {"created": "2026-11-21"}, "expected": 192},
+    {"name": "same recording renamed", "seconds": 100, "changed": {"title": "New name"}, "expected": 100}
+  ]
+}

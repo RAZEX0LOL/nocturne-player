@@ -3,7 +3,7 @@ import { t } from './i18n'
 import { isMac, isWindows } from './native'
 import { isDesktop } from './platform'
 import { coverUrl, store, type State } from './state/store'
-import { setSystemAccent } from './theme'
+import { miniAccent, setSystemAccent } from './theme'
 
 /**
  * Связь окна с системой вокруг него: системный плеер Windows, кнопки в превью на панели задач,
@@ -265,7 +265,8 @@ async function followMini() {
   const send = async (force = false) => {
     const state = store.snapshot()
     const song = state.queue?.current?.song
-    const next = `${song?.id}|${state.playing}|${Math.floor(state.position)}|${state.palette?.coverArt}`
+    const accent = miniAccent()
+    const next = `${song?.id}|${state.playing}|${Math.floor(state.position)}|${state.palette?.coverArt}|${accent}`
     if (next === key && !force) return
     key = next
     // Адрес обложки подписывается заново при каждом запросе — берём его один раз на трек,
@@ -283,7 +284,7 @@ async function followMini() {
       position: state.position,
       duration: state.duration || song?.duration || 0,
       colors: state.palette?.colors ?? [],
-      accent: state.palette?.accent,
+      accent,
     }).catch(() => {})
   }
   store.subscribe(() => void send())

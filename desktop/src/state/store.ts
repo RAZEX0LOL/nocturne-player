@@ -11,7 +11,7 @@ import {
   type LyricLine,
   type Playlist,
   type RadioStation,
-  type Song,
+  displayDuration, type Song,
   type StructuredLyrics,
 } from '../core/models'
 import { moveItems } from '../core/order'
@@ -41,11 +41,11 @@ export interface CoverPalette {
   base: string
 }
 
-/** Откуда акцент: система (Windows, Mac), обложка играющего трека, фирменный фиолетовый или свой. */
-export type AccentMode = 'system' | 'cover' | 'brand' | 'custom'
+/** Откуда акцент: система (Windows, Mac), обложка играющего трека, готовая палитра или свой. */
+export type AccentMode = AccentPreset | 'system' | 'cover' | 'brand' | 'custom'
 
 export type { ThemeMode } from '../core/colors'
-import type { ThemeMode } from '../core/colors'
+import type { AccentPreset, ThemeMode } from '../core/colors'
 
 export type ShelfId = 'played' | 'recent' | 'starred' | 'frequent' | 'random'
 
@@ -126,7 +126,11 @@ export type View =
   | { kind: 'favorites' }
   | { kind: 'search' }
 
+interface SavedPlaylist { playlist: Playlist; songs: Song[] }
+interface AlbumCheck { checkedAt?: number; added: string[]; failed?: boolean }
+
 export interface SearchResults {
+  status?: 'loading' | 'failed'
   query: string
   songs: Song[]
   albums: Album[]
@@ -153,6 +157,8 @@ export interface State {
   albumsComplete: boolean
   artists: Artist[]
   playlists: Playlist[]
+  savedPlaylists: Record<string, SavedPlaylist>
+  albumChecks: Record<string, AlbumCheck>
   /** Оценки, поставленные в этом сеансе: поверх userRating из списков, чтобы звёзды менялись сразу. */
   ratings: Record<string, number>
   genres: Genre[]
@@ -166,6 +172,7 @@ export interface State {
   /** Очередь с другого устройства, которую можно продолжить здесь. */
   remoteQueue?: RemoteQueue
   starred: Song[]
+  starredAlbums?: Album[]
   starredIds: Set<string>
   /** Треки альбомов и плейлистов по их id; альбомы артиста — по id артиста. */
   songs: Record<string, Song[]>
@@ -180,6 +187,7 @@ export interface State {
   /** Обложки, лежащие рядом с загрузками: id обложки → файл на диске. */
   coverFiles: Record<string, string>
   downloading: Record<string, true>
+  failedImportSources: string[]
   importing: boolean
   /** Над окном держат файлы из проводника. */
   dragging: boolean
@@ -239,7 +247,7 @@ const defaultSettings: Settings = {
   globalShortcuts: true,
   visualizer: true,
   discord: false,
-  accent: 'system',
+  accent: 'indigo',
   quality: 'mp3High',
   replayGain: 'off',
   fadeSeconds: 0,
@@ -266,8 +274,8 @@ interface QueueSnapshot {
  * Маленький стор поверх useSyncExternalStore: состояние плеера живёт вне React,
  * потому что аудиодвижок обновляет позицию по нескольку раз в секунду.
  */
-interface DownloadJob { song: Song; quality: StreamQuality; automatic: boolean }
-type Catalog = Pick<State, 'recent' | 'shelves' | 'albums' | 'artists' | 'playlists' | 'starred' | 'songs' | 'artistAlbums' | 'genres'>
+interface DownloadJob { song: Song; quality: StreamQuality; automatic: boolean; playlistOnly?: boolean }
+type Catalog = Pick<State, 'recent' | 'shelves' | 'albums' | 'artists' | 'playlists' | 'starred' | 'starredAlbums' | 'songs' | 'artistAlbums' | 'genres'>
 
 class Store {
   private epoch = new SessionEpoch()
@@ -278,14 +286,21 @@ class Store {
   private flushing = false
   private runningDownloads = false
   private repairingDownload?: string
+  private measuredCopies = new Map<string, platform.DownloadedTrack>()
   private diskDownloads: platform.DownloadedTrack[] = []
   private viewListeners = new Set<() => void>()
   private transportListeners = new Set<() => void>()
   private transport = { position: 0, duration: 0 }
   private viewState?: State
   private catalogTimer?: ReturnType<typeof setTimeout>
+  private favoriteAlbumRevision = 0
+  private pendingFavoriteAlbums = new Set<string>()
   private albumRevision = 0
   private albumPage?: object
+  private collectionRequests = new Map<string, object>()
+  private playlistWrites = new Map<string, Promise<boolean>>()
+  private searchRevision = 0
+  artistFilter = ''
 
   private repository(account = this.queueOwner) { return account ? new AccountRepository(localStorage, account) : undefined }
 
@@ -293,18 +308,27 @@ class Store {
     this.persistCatalog()
     clearTimeout(this.catalogTimer)
     this.epoch.next()
+    this.pendingFavoriteAlbums.clear()
     this.albumRevision += 1
     this.albumPage = undefined
+    this.collectionRequests.clear()
+    this.playlistWrites.clear()
+    this.artistFilter = ''
     clearTimeout(this.queueSyncTimer)
-    this.engine.pause()
+    this.engine.reset()
     this.listening = undefined
     this.palettes.clear()
+    this.measuredCopies.clear()
     this.diskDownloads = []
     this.patch({ client, queue: undefined, remoteQueue: undefined, palette: undefined, lyrics: undefined,
       position: 0, duration: 0, songs: {}, artistAlbums: {}, artistExtras: {}, albumNotes: {}, genreAlbums: {},
       albums: [], albumsComplete: false, artists: [], playlists: [], genres: [], ratings: {}, smartIds: new Set(),
-      recent: [], shelves: { played: [], frequent: [], random: [], loaded: false }, starred: [], starredIds: new Set(),
+      recent: [], shelves: { played: [], frequent: [], random: [], loaded: false }, starred: [], starredAlbums: undefined, starredIds: new Set(),
       downloads: {}, downloadedSongs: [], coverFiles: {}, downloading: {}, search: undefined })
+    this.patch({
+      savedPlaylists: this.repository()?.read<Record<string, SavedPlaylist>>('savedPlaylists') ?? {},
+      albumChecks: this.repository()?.read<Record<string, AlbumCheck>>('albumChecks') ?? {},
+    })
     const catalog = this.repository()?.read<Catalog>('catalog')
     if (catalog) this.patch({ ...catalog, starredIds: new Set(catalog.starred.map((song) => song.id)) })
     this.queueSyncedAt = this.repository()?.read<number>('queueSyncedAt') ?? 0
@@ -312,8 +336,8 @@ class Store {
   }
 
   private persistCatalog() {
-    const { recent, shelves, albums, artists, playlists, starred, songs, artistAlbums, genres } = this.state
-    this.repository()?.write('catalog', { recent, shelves, albums, artists, playlists, starred,
+    const { recent, shelves, albums, artists, playlists, starred, starredAlbums, songs, artistAlbums, genres } = this.state
+    this.repository()?.write('catalog', { recent, shelves, albums, artists, playlists, starred, starredAlbums,
       songs: Object.fromEntries(Object.entries(songs).slice(-200)), artistAlbums, genres })
   }
 
@@ -329,6 +353,8 @@ class Store {
     albumsComplete: false,
     artists: [],
     playlists: [],
+    savedPlaylists: {},
+    albumChecks: {},
     ratings: {},
     genres: [],
     genreAlbums: {},
@@ -345,6 +371,7 @@ class Store {
     downloadedSongs: [],
     coverFiles: {},
     downloading: {},
+    failedImportSources: [],
     importing: false,
     dragging: false,
     queueVersion: 0,
@@ -429,7 +456,7 @@ class Store {
       this.viewState = this.state
       this.viewListeners.forEach((listener) => listener())
     }
-    if (['recent', 'shelves', 'albums', 'artists', 'playlists', 'starred', 'songs', 'artistAlbums', 'genres'].some((key) => key in change)) {
+    if (['recent', 'shelves', 'albums', 'artists', 'playlists', 'starred', 'starredAlbums', 'songs', 'artistAlbums', 'genres'].some((key) => key in change)) {
       clearTimeout(this.catalogTimer)
       this.catalogTimer = setTimeout(() => this.persistCatalog(), 200)
     }
@@ -658,6 +685,7 @@ class Store {
       artists: [],
       playlists: [],
       starred: [],
+      starredAlbums: undefined,
       starredIds: new Set(),
       songs: {},
       artistAlbums: {},
@@ -676,7 +704,7 @@ class Store {
 
   /** Разделы бокового меню открываются заново, без истории «назад». */
   section(view: View) {
-    this.patch({ view, history: [] })
+    this.patch({ view: { ...view }, history: [] })
     void this.load(view)
   }
 
@@ -694,7 +722,6 @@ class Store {
   }
 
   private async load(view: View) {
-    const putSongs = (id: string, songs: Song[]) => { if (current()) this.putSongs(id, songs) }
     const current = this.epoch.capture()
     const commit = (change: Partial<State>) => { if (current()) this.patch(change) }
     if (view.kind === 'local' || view.kind === 'downloads') return void this.loadOnDisk()
@@ -704,14 +731,14 @@ class Store {
       switch (view.kind) {
         case 'album':
           // Кэш нужен без сети; на сервере в старом альбоме уже могут быть новые треки.
-          putSongs(view.album.id, await client.albumSongs(view.album.id))
+          await this.checkAlbum(view.album.id)
           if (this.state.albumNotes[view.album.id] === undefined) {
             const notes = await client.albumNotes(view.album.id).catch(() => undefined)
             commit({ albumNotes: { ...this.state.albumNotes, [view.album.id]: notes ?? '' } })
           }
           break
         case 'playlist':
-          putSongs(view.playlist.id, await client.playlistSongs(view.playlist.id))
+          await this.readPlaylist(view.playlist)
           break
         case 'artist':
           {
@@ -753,6 +780,82 @@ class Store {
     }
   }
 
+  async checkAlbum(id: string) {
+    const client = this.state.client
+    if (!client || !this.online) return
+    const key = 'album:' + id
+    const request = {}
+    this.collectionRequests.set(key, request)
+    try {
+      const songs = await client.albumSongs(id)
+      if (this.collectionRequests.get(key) !== request) return
+      const previous = this.state.songs[id]
+      const known = new Set(previous?.map((song) => song.id))
+      const added = previous ? [...new Set(songs.filter((song) => !known.has(song.id)).map((song) => song.id))] : []
+      this.putSongs(id, songs)
+      const albumChecks = { ...this.state.albumChecks, [id]: { checkedAt: Date.now(), added } }
+      this.repository()?.write('albumChecks', albumChecks)
+      this.patch({ albumChecks })
+    } catch (error) {
+      if (this.collectionRequests.get(key) !== request) return
+      this.patch({ albumChecks: { ...this.state.albumChecks, [id]: { ...this.state.albumChecks[id], added: [], failed: true } },
+        error: error instanceof Error ? error.message : t('Не удалось загрузить раздел.') })
+    } finally {
+      if (this.collectionRequests.get(key) === request) this.collectionRequests.delete(key)
+    }
+  }
+
+  private async readPlaylist(playlist: Playlist) {
+    const client = this.state.client
+    if (!client || !this.online) return
+    const key = 'playlist:' + playlist.id
+    const request = {}
+    this.collectionRequests.set(key, request)
+    try {
+      const songs = await client.playlistSongs(playlist.id)
+      if (this.collectionRequests.get(key) !== request) return
+      this.putSongs(playlist.id, songs)
+      if (this.state.savedPlaylists[playlist.id]) this.savePlaylist(playlist, songs)
+    } finally {
+      if (this.collectionRequests.get(key) === request) this.collectionRequests.delete(key)
+    }
+  }
+
+  savePlaylist(playlist: Playlist, songs: Song[]) {
+    const savedPlaylists = { ...this.state.savedPlaylists, [playlist.id]: { playlist, songs } }
+    if (!this.repository()?.write('savedPlaylists', savedPlaylists)) return this.patch({ error: t('Не удалось сохранить плейлист на устройстве.') })
+    this.patch({ savedPlaylists })
+    this.trimPlaylistDownloads()
+    void this.download(songs.filter((song) => !this.state.downloads[song.id]), false, true)
+  }
+
+  unpinPlaylist(id: string) {
+    const { [id]: _removed, ...savedPlaylists } = this.state.savedPlaylists
+    if (!this.repository()?.write('savedPlaylists', savedPlaylists)) return this.patch({ error: t('Не удалось сохранить плейлист на устройстве.') })
+    // Файл мог быть скачан вручную или использоваться другой подборкой.
+    this.patch({ savedPlaylists })
+    this.trimPlaylistDownloads()
+  }
+
+  private trimPlaylistDownloads() {
+    const repository = this.repository()!
+    const protectedIds = this.protectedDownloads()
+    const previous = repository.read<DownloadJob[]>('downloads') ?? []
+    const jobs = previous.filter((job) => !job.playlistOnly || protectedIds.has(job.song.id))
+    if (jobs.length !== previous.length && repository.write('downloads', jobs))
+      this.patch({ downloading: Object.fromEntries(jobs.map((job) => [job.song.id, true as const])) })
+  }
+
+  private async syncSavedPlaylists() {
+    const client = this.state.client
+    for (const item of Object.values(this.state.savedPlaylists)) {
+      if (this.state.client !== client || !this.online) return
+      if (!this.state.savedPlaylists[item.playlist.id]) continue
+      if (this.state.view.kind === 'playlist' && this.state.view.playlist.id === item.playlist.id) continue
+      await this.readPlaylist(this.state.playlists.find((p) => p.id === item.playlist.id) ?? item.playlist).catch(() => {})
+    }
+  }
+
   private putSongs(id: string, songs: Song[]) {
     this.patch({ songs: { ...this.state.songs, [id]: songs } })
   }
@@ -772,13 +875,18 @@ class Store {
     void optional(client.albums('recent', 0, 24), 'played')
     void optional(client.albums('frequent', 0, 24), 'frequent')
     void optional(client.albums('random', 0, 24), 'random')
-    void client.starred().then((starred) => commit({ starred: starred.songs, starredIds: new Set(starred.songs.map((song) => song.id)) })).catch(() => {})
+    const favoriteRevision = this.favoriteAlbumRevision
+    void client.starred().then((starred) => commit({
+      starred: starred.songs, starredIds: new Set(starred.songs.map((song) => song.id)),
+      ...(favoriteRevision === this.favoriteAlbumRevision ? { starredAlbums: starred.albums } : {}),
+    })).catch(() => {})
     try {
       const recent = await client.albums('newest', 0, 24)
       if (!current()) return
       commit({ recent, offline: false, error: undefined })
       await Promise.all([
         this.refreshAlbums(),
+        this.syncSavedPlaylists(),
         this.load(this.state.view),
         this.state.view.kind === 'search' && this.state.search ? this.search(this.state.search.query) : undefined,
       ])
@@ -865,26 +973,53 @@ class Store {
     }
   }
 
-  pendingQuery = ''
+  matchingFiles(query: string) {
+    const needle = query.trim().toLocaleLowerCase()
+    return [...this.state.local, ...this.state.downloadedSongs].filter((song) =>
+      [song.title, song.artist, song.album].some((field) => field?.toLocaleLowerCase().includes(needle)))
+  }
 
-  async search(query: string) {
+  async search(query: string, debounce = false) {
     const current = this.epoch.capture()
-    const commit = (change: Partial<State>) => { if (current()) this.patch(change) }
+    const revision = ++this.searchRevision
+    const valid = () => current() && this.searchRevision === revision
     const text = query.trim()
-    if (!text) return commit({ search: undefined })
-    // Своя музыка и загрузки ищутся всегда, сервер — когда он доступен.
-    const needle = text.toLowerCase()
-    const matches = (song: Song) =>
-      [song.title, song.artist, song.album].some((field) => field?.toLowerCase().includes(needle))
-    const onDisk = [...this.state.local, ...this.state.downloadedSongs].filter(matches)
+    if (!text) return this.patch({ search: undefined })
+    const onDisk = this.matchingFiles(text)
+    const local = { query: text, songs: onDisk, albums: [], artists: [] }
     const client = this.state.client
+    this.patch({ search: { ...local, status: this.online ? 'loading' : undefined } })
+    if (!client || !this.online) return
+    if (debounce) {
+      await new Promise((resolve) => setTimeout(resolve, 250))
+      if (!valid()) return
+    }
     try {
-      const remote = client && this.online ? await client.search(text) : { songs: [], albums: [], artists: [] }
-      if (this.pendingQuery !== query) return
-      const known = new Set(remote.songs.map((song) => song.id))
-      commit({ search: { query: text, ...remote, songs: [...onDisk.filter((song) => !known.has(song.id)), ...remote.songs] } })
-    } catch (error) {
-      commit({ error: error instanceof MusicError ? error.message : t('Поиск не удался.') })
+      const remote = await client.search(text)
+      if (!valid()) return
+      const known = new Set(onDisk.map((song) => song.id))
+      this.patch({ search: { query: text, ...remote, songs: [...onDisk, ...remote.songs.filter((song) => !known.has(song.id))] } })
+    } catch {
+      if (valid()) this.patch({ search: { ...local, status: 'failed' } })
+    }
+  }
+
+  async toggleAlbumStar(album: Album) {
+    const { client, offline, starredAlbums } = this.state
+    if (!client || offline || !starredAlbums || this.pendingFavoriteAlbums.has(album.id)) return
+    const current = this.epoch.capture()
+    const adding = !starredAlbums.some((item) => item.id === album.id)
+    this.pendingFavoriteAlbums.add(album.id)
+    try {
+      await client.setStarred(album.id, adding, 'album')
+      if (!current()) return
+      this.favoriteAlbumRevision++
+      const others = (this.state.starredAlbums ?? []).filter((item) => item.id !== album.id)
+      this.patch({ starredAlbums: adding ? [album, ...others] : others })
+    } catch {
+      if (current()) this.patch({ error: t('Не удалось изменить избранное.') })
+    } finally {
+      if (current()) this.pendingFavoriteAlbums.delete(album.id)
     }
   }
 
@@ -944,7 +1079,7 @@ class Store {
     const validSession = this.epoch.capture()
     const commit = (change: Partial<State>) => { if (validSession()) this.patch(change) }
     const client = this.state.client
-    let songs = this.state.songs[playlist.id]
+    let songs = this.state.songs[playlist.id] ?? this.state.savedPlaylists[playlist.id]?.songs
     if (client && this.online) {
       try {
         songs = await client.playlistSongs(playlist.id)
@@ -953,6 +1088,7 @@ class Store {
         return commit({ error: error instanceof MusicError ? error.message : t('Не удалось загрузить раздел.') })
       }
     }
+    if (songs && !this.online) songs = songs.filter((song) => this.isPlayable(song))
     if (!songs?.length) return this.showNotice(t('В плейлисте пока нет треков'))
     if (!validSession()) return
     await this.play(songs, shuffle ? Math.floor(Math.random() * songs.length) : 0, shuffle)
@@ -992,86 +1128,128 @@ class Store {
 
   // MARK: - Плейлисты
 
-  private async playlistAction(action: () => Promise<void>, failure: string) {
-    const validSession = this.epoch.capture()
-    const commit = (change: Partial<State>) => { if (validSession()) this.patch(change) }
-    try {
-      await action()
-    } catch (error) {
-      commit({ error: error instanceof MusicError ? error.message : failure })
-    }
+  private async playlistAction(id: string | undefined, failure: string,
+    write: (client: NavidromeClient) => Promise<() => void>) {
     const client = this.state.client
-    if (client) commit({ playlists: await client.playlists().catch(() => this.state.playlists) })
+    if (!client || !this.online) return false
+    const current = this.epoch.capture()
+    const run = async () => {
+      if (!current()) return false
+      try {
+        const apply = await write(client)
+        if (!current()) return false
+        // Открытие списка могло получить старый состав до подтверждённой записи.
+        if (id) this.collectionRequests.delete('playlist:' + id)
+        apply()
+        // Другой клиент мог тоже изменить подборку. Подтверждённая локальная правка
+        // остаётся доступна, если повторно получить полный состав уже не удалось.
+        const pinned = id ? this.state.savedPlaylists[id] : undefined
+        if (pinned) await this.readPlaylist(pinned.playlist).catch(() => {})
+        if (!current()) return false
+        const playlists = await client.playlists().catch(() => undefined)
+        if (playlists && current()) this.patch({ playlists })
+        return current()
+      } catch (error) {
+        if (current()) this.patch({ error: error instanceof MusicError ? error.message : failure, notice: undefined })
+        return false
+      }
+    }
+    if (!id) return run()
+    const previous = this.playlistWrites.get(id)
+    const pending = previous ? previous.then(run) : run()
+    this.playlistWrites.set(id, pending)
+    try { return await pending }
+    finally { if (this.playlistWrites.get(id) === pending) this.playlistWrites.delete(id) }
+  }
+
+  private playlistContents(id: string) {
+    return this.state.songs[id] ?? this.state.savedPlaylists[id]?.songs
+  }
+
+  private confirmedPlaylist(playlist: Playlist, songs: Song[]) {
+    this.putSongs(playlist.id, songs)
+    const pinned = this.state.savedPlaylists[playlist.id]
+    if (pinned) this.savePlaylist({ ...pinned.playlist, songCount: songs.length }, songs)
+  }
+
+  private checkPlaylistPositions(id: string, shown: Song[]) {
+    const current = this.playlistContents(id)
+    if (current?.length !== shown.length || shown.some((song, i) => song.id !== current[i]?.id))
+      throw new MusicError(t('Состав плейлиста изменился. Повтори действие.'))
   }
 
   async createPlaylist(name: string, songs: Song[] = []) {
-    const validSession = this.epoch.capture()
-    const client = this.state.client
     const title = name.trim()
-    if (!client || !title) return
+    if (!title) return
     let created: Playlist | undefined
-    await this.playlistAction(async () => {
-      created = await client.createPlaylist(title, songs.filter((song) => !isLocalId(song.id)).map((song) => song.id))
-    }, t('Не удалось создать плейлист.'))
-    if (validSession()) this.showNotice(t('Плейлист «{name}» создан', { name: title }))
-    return created
+    const ok = await this.playlistAction(undefined, t('Не удалось создать плейлист.'), async (client) => {
+      const result = await client.createPlaylist(title, songs.filter((song) => !isLocalId(song.id)).map((song) => song.id))
+      return () => { created = result; this.showNotice(t('Плейлист «{name}» создан', { name: title })) }
+    })
+    if (ok) return created
   }
 
   async addToPlaylist(playlist: Playlist, songs: Song[]) {
-    const validSession = this.epoch.capture()
-    const client = this.state.client
-    const ids = songs.filter((song) => !isLocalId(song.id)).map((song) => song.id)
-    if (!client || !ids.length) return
-    await this.playlistAction(async () => {
-      await client.addToPlaylist(playlist.id, ids)
-      const cached = this.state.songs[playlist.id]
-      if (cached) this.putSongs(playlist.id, [...cached, ...songs.filter((song) => ids.includes(song.id))])
-    }, t('Не удалось добавить в плейлист.'))
-    if (validSession()) this.showNotice(t('Добавлено в «{name}»: {n}', { name: playlist.name, n: ids.length }))
+    const added = songs.filter((song) => !isLocalId(song.id))
+    if (!added.length) return
+    await this.playlistAction(playlist.id, t('Не удалось добавить в плейлист.'), async (client) => {
+      const before = this.playlistContents(playlist.id)
+      await client.addToPlaylist(playlist.id, added.map((song) => song.id))
+      return () => {
+        if (before) this.confirmedPlaylist(playlist, [...before, ...added])
+        this.showNotice(t('Добавлено в «{name}»: {n}', { name: playlist.name, n: added.length }))
+      }
+    })
   }
 
-  /** Позиции — в текущем порядке плейлиста: один трек может стоять в нём несколько раз. */
   async removeFromPlaylist(playlist: Playlist, indexes: number[]) {
-    const validSession = this.epoch.capture()
-    const client = this.state.client
-    if (!client || !indexes.length) return
-    const cached = this.state.songs[playlist.id] ?? []
-    if (validSession()) this.putSongs(playlist.id, cached.filter((_, index) => !indexes.includes(index)))
-    await this.playlistAction(() => client.removeFromPlaylist(playlist.id, indexes), t('Не удалось изменить плейлист.'))
+    const before = this.playlistContents(playlist.id)
+    if (!before || !indexes.length) return
+    const removed = new Set(indexes.filter((i) => Number.isInteger(i) && i >= 0 && i < before.length))
+    if (!removed.size) return
+    await this.playlistAction(playlist.id, t('Не удалось изменить плейлист.'), async (client) => {
+      this.checkPlaylistPositions(playlist.id, before)
+      await client.removeFromPlaylist(playlist.id, [...removed])
+      return () => this.confirmedPlaylist(playlist, before.filter((_, index) => !removed.has(index)))
+    })
   }
 
-  /** Перестановка перетаскиванием: сразу на экране, потом одним запросом на сервер. */
   async reorderPlaylist(playlist: Playlist, from: number[], to: number) {
-    const validSession = this.epoch.capture()
-    const client = this.state.client
-    const cached = this.state.songs[playlist.id]
-    if (!client || !cached) return
-    const reordered = moveItems(cached, from, to)
-    if (validSession()) this.putSongs(playlist.id, reordered)
-    await this.playlistAction(
-      () => client.replacePlaylistSongs(playlist.id, reordered.map((song) => song.id)),
-      t('Не удалось изменить плейлист.'),
-    )
+    const before = this.playlistContents(playlist.id)
+    if (!before) return
+    const reordered = moveItems(before, from, to)
+    await this.playlistAction(playlist.id, t('Не удалось изменить плейлист.'), async (client) => {
+      this.checkPlaylistPositions(playlist.id, before)
+      await client.replacePlaylistSongs(playlist.id, reordered.map((song) => song.id))
+      return () => this.confirmedPlaylist(playlist, reordered)
+    })
   }
 
   async renamePlaylist(playlist: Playlist, name: string) {
-    const validSession = this.epoch.capture()
-    const commit = (change: Partial<State>) => { if (validSession()) this.patch(change) }
-    const client = this.state.client
     const title = name.trim()
-    if (!client || !title || title === playlist.name) return
-    await this.playlistAction(() => client.renamePlaylist(playlist.id, title), t('Не удалось переименовать плейлист.'))
-    if (this.state.view.kind === 'playlist' && this.state.view.playlist.id === playlist.id)
-      commit({ view: { kind: 'playlist', playlist: { ...playlist, name: title } } })
+    if (!title || title === playlist.name) return
+    await this.playlistAction(playlist.id, t('Не удалось переименовать плейлист.'), async (client) => {
+      await client.renamePlaylist(playlist.id, title)
+      return () => {
+        const renamed = { ...playlist, name: title }
+        const saved = this.state.savedPlaylists[playlist.id]
+        if (saved) this.savePlaylist({ ...saved.playlist, name: title }, saved.songs)
+        if (this.state.view.kind === 'playlist' && this.state.view.playlist.id === playlist.id)
+          this.patch({ view: { kind: 'playlist', playlist: renamed } })
+      }
+    })
   }
 
   async deletePlaylist(playlist: Playlist) {
-    const validSession = this.epoch.capture()
-    const client = this.state.client
-    if (!client) return
-    await this.playlistAction(() => client.deletePlaylist(playlist.id), t('Не удалось удалить плейлист.'))
-    if (!validSession()) return
-    if (this.state.view.kind === 'playlist' && this.state.view.playlist.id === playlist.id) this.section({ kind: 'playlists' })
+    await this.playlistAction(playlist.id, t('Не удалось удалить плейлист.'), async (client) => {
+      await client.deletePlaylist(playlist.id)
+      return () => {
+        if (this.state.savedPlaylists[playlist.id]) this.unpinPlaylist(playlist.id)
+        const { [playlist.id]: _removed, ...songs } = this.state.songs
+        this.patch({ songs, playlists: this.state.playlists.filter((one) => one.id !== playlist.id) })
+        if (this.state.view.kind === 'playlist' && this.state.view.playlist.id === playlist.id) this.section({ kind: 'playlists' })
+      }
+    })
   }
 
   // MARK: - Умные плейлисты (собственный API Navidrome)
@@ -1129,6 +1307,10 @@ class Store {
 
   // MARK: - Своя музыка и загрузки
 
+  durationOf(song: Song) {
+    return displayDuration(song, this.state.downloads[song.id] ? this.measuredCopies.get(song.id) : undefined)
+  }
+
   /** Перечитывает папку музыки и список загрузок: файлы могли добавить через проводник. */
   async loadOnDisk() {
     const current = this.epoch.capture()
@@ -1136,6 +1318,7 @@ class Store {
     try {
       const [library, downloaded] = await Promise.all([platform.localLibrary(), account ? platform.downloads(account) : Promise.resolve([])])
       if (!current()) return
+      this.measuredCopies = new Map(downloaded.map((copy) => [copy.id, copy]))
       this.diskDownloads = downloaded
       this.localPaths = new Map(library.tracks.map((track) => [track.id, track.path]))
       const local: Song[] = library.tracks
@@ -1177,13 +1360,16 @@ class Store {
   /** Файлы и папки — из диалога или перетащенные из проводника; не-аудио Rust пропустит сам. */
   async importPaths(paths: string[]) {
     if (!paths.length) return
-    this.patch({ importing: true })
+    if (this.state.importing) return
+    this.patch({ importing: true, failedImportSources: [] })
     try {
-      const added = await platform.importItems(paths)
+      const result = await platform.importItems(paths)
       await this.loadOnDisk()
-      this.showNotice(added ? t('Добавлено на компьютер: {n}', { n: added }) : t('Новых треков не найдено'))
+      const summary = t('Добавлено: {added} · Уже есть: {skipped} · Ошибок: {failed}', { added: result.added, skipped: result.skipped, failed: result.failed.length })
+      if (result.failed.length) this.patch({ error: summary + ' — ' + result.failed.join(', '), failedImportSources: paths })
+      else this.showNotice(summary)
     } catch (error) {
-      this.patch({ error: t('Не удалось добавить музыку: {error}', { error: String(error) }) })
+      this.patch({ error: t('Не удалось добавить музыку: {error}', { error: String(error) }), failedImportSources: paths })
     } finally {
       this.patch({ importing: false })
     }
@@ -1193,36 +1379,53 @@ class Store {
     if (this.state.musicFolder) void platform.openFolder(this.state.musicFolder)
   }
 
-  async removeLocal(song: Song) {
-    const path = this.localPaths.get(song.id)
-    if (!path) return
-    this.engine.forget(song.id)
-    try {
-      await platform.removeLocal(path)
-      await this.loadOnDisk()
-    } catch (error) {
-      this.patch({ error: t('Не удалось удалить файл: {error}', { error: String(error) }) })
+  async trashLocal(songs: Song[]) {
+    const failures: string[] = []
+    for (const song of songs) {
+      const path = this.localPaths.get(song.id)
+      if (!path) continue
+      try {
+        await platform.removeLocal(path)
+        this.engine.forget(song.id)
+      } catch (error) {
+        failures.push(song.title + ' — ' + String(error))
+      }
     }
+    await this.loadOnDisk()
+    if (failures.length) this.patch({ error: t('Не удалось переместить в корзину: {error}', { error: failures.join(', ') }) })
+    else this.showNotice(t('Файлы перемещены в системную корзину'))
+  }
+
+  private protectedDownloads() {
+    const ids = new Set(this.repository()?.read<string[]>('pinned') ?? [])
+    for (const item of Object.values(this.state.savedPlaylists)) for (const song of item.songs) ids.add(song.id)
+    return ids
   }
 
   /** Скачивает по одному: сервер домашний, и десяток параллельных потоков ему ни к чему. */
   isAutomatic(song: Song) {
-    return this.diskDownloads.some((item) => item.id === song.id && item.automatic) && !(this.repository()?.read<string[]>('pinned') ?? []).includes(song.id)
+    return this.diskDownloads.some((item) => item.id === song.id && item.automatic) && !this.protectedDownloads().has(song.id)
   }
 
-  async download(songs: Song[], automatic = false) {
+  async download(songs: Song[], automatic = false, playlistOnly = false) {
     const repository = this.repository()
     if (!this.state.client || !repository) return
     const jobs = repository.read<DownloadJob[]>('downloads') ?? []
     for (const song of songs) {
       if (isLocalId(song.id)) continue
       const existing = jobs.find((job) => job.song.id === song.id)
-      if (existing) { if (!automatic) existing.automatic = false; continue }
+      if (existing) {
+        if (!automatic) {
+          existing.playlistOnly = playlistOnly && (existing.automatic || !!existing.playlistOnly)
+          existing.automatic = false
+        }
+        continue
+      }
       if (this.state.downloads[song.id]) {
         if (!automatic) repository.write('pinned', [...new Set([...(repository.read<string[]>('pinned') ?? []), song.id])])
         continue
       }
-      jobs.push({ song, quality: this.state.settings.quality, automatic })
+      jobs.push({ song, quality: this.state.settings.quality, automatic, playlistOnly })
     }
     if (!repository.write('downloads', jobs)) return this.patch({ error: t('Не удалось сохранить очередь загрузок.') })
     this.patch({ downloading: Object.fromEntries(jobs.map((job) => [job.song.id, true as const])), downloadedSongs: [...this.state.downloadedSongs] })
@@ -1235,25 +1438,30 @@ class Store {
     const account = client.credentials.account
     const repository = this.repository(account)!
     this.runningDownloads = true
+    const failed = new Set<string>()
     try {
       while (this.state.client === client && this.online) {
-        const jobs = repository.read<DownloadJob[]>('downloads') ?? []
+        const jobs = (repository.read<DownloadJob[]>('downloads') ?? []).filter((job) => !failed.has(job.song.id))
         const job = jobs.find((one) => !one.automatic) ?? jobs[0]
         if (!job) break
         if (job.automatic && (!this.state.settings.prepareQueue || !await platform.unmeteredNetwork())) break
-        const pins = new Set(repository.read<string[]>('pinned') ?? [])
+        const pins = this.protectedDownloads()
         const cached = this.diskDownloads.filter((one) => one.automatic && !pins.has(one.id))
         const total = this.diskDownloads.reduce((sum, one) => sum + (one.size ?? 0), 0)
         const cacheSize = cached.reduce((sum, one) => sum + (one.size ?? 0), 0)
         const available = job.automatic ? Math.min(256 * 1024 * 1024 - cacheSize, this.state.settings.downloadLimitMB > 0 ? this.state.settings.downloadLimitMB * 1024 * 1024 - total : Infinity) : this.state.settings.downloadLimitMB > 0 ? this.state.settings.downloadLimitMB * 1024 * 1024 - total : undefined
-        if (available !== undefined && available <= 0) break
+        if (available !== undefined && available <= 0) {
+          if (!job.automatic) this.patch({ error: t('Достигнут лимит места для загрузок') })
+          break
+        }
         try {
           const url = await client.stream(job.song.id, job.quality)
           const cover = job.song.coverArt ? await client.cover(job.song.coverArt, 600) : undefined
           await platform.downloadTrack(url, job.song, account, cover, job.automatic, available)
         } catch {
           if (!job.automatic && this.state.client === client) this.patch({ error: t('Не удалось скачать «{title}». Задание сохранено для повтора.', { title: job.song.title }) })
-          break
+          failed.add(job.song.id)
+          continue
         }
         if (!repository.write('downloads', (repository.read<DownloadJob[]>('downloads') ?? []).filter((one) => one.song.id !== job.song.id))) break
         if (this.state.client !== client) break
@@ -1272,8 +1480,7 @@ class Store {
     if (!queue || !client || !this.online || !this.state.settings.prepareQueue || !platform.isDesktop()) return
     const wanted = offlinePreparation(queue.upcoming.map((entry) => entry.song), true, true, true)
     const keep = new Set([queue.current?.song.id, ...wanted.map((song) => song.id)])
-    const repository = this.repository()!
-    const pins = new Set(repository.read<string[]>('pinned') ?? [])
+    const pins = this.protectedDownloads()
     for (const item of this.diskDownloads) {
       if (item.automatic && !pins.has(item.id) && !keep.has(item.id)) {
         this.engine.forget(item.id)
@@ -1338,6 +1545,8 @@ class Store {
 
   async removeDownload(song: Song) {
     if (this.repairingDownload === song.id) return
+    if (Object.values(this.state.savedPlaylists).some((item) => item.songs.some((one) => one.id === song.id)))
+      return this.showNotice(t('Сначала отключите хранение плейлиста с этим треком'))
     this.engine.forget(song.id)
     try {
       const account = this.state.client?.credentials.account
@@ -1377,7 +1586,7 @@ class Store {
     const chosen = songs[at]
     const playable = songs.filter((song) => this.isPlayable(song))
     if (!chosen || !this.isPlayable(chosen)) return this.showNotice(t('Трек не скачан — недоступен без сети'))
-    const queue = new PlaybackQueue(playable, playable.indexOf(chosen), shuffle)
+    const queue = new PlaybackQueue(playable, songs.slice(0, at).filter((song) => this.isPlayable(song)).length, shuffle)
     this.patch({ queue })
     this.touchQueue()
     await this.startCurrent(true)
@@ -1462,7 +1671,7 @@ class Store {
     this.listening = restoredListening ?? { account: this.queueOwner ?? 'on-device', songId: song.id, playId: crypto.randomUUID(), startedAt: this.startedAt, submitted: false }
     this.currentSource = { entryId: queue!.current!.id, source }
     await this.engine.load(url, song, this.replayGainFor(queue!.position), autoplay)
-    if (!current() || this.state.queue !== queue) return
+    if (!current() || this.state.queue !== queue || attempt !== this.loadAttempt) return
     if (from > 0) this.engine.seek(from)
     this.patch({ position: from, duration: song.duration ?? 0 })
     void this.updateNowPlaying(song)
@@ -1502,16 +1711,18 @@ class Store {
   /** Следующий трек скачивается заранее: переход между треками не должен ждать сети. */
   private async prepareNext() {
     const queue = this.state.queue
-    if (!queue) return
+    if (!queue) return this.engine.clearPrepared()
     const next = queue.nextPosition(true)
-    if (next === null) return
+    if (next === null) return this.engine.clearPrepared()
     const song = queue.items[next]?.song
     // Повтор одного трека и недоступные треки готовить не нужно: играть будет нечего или то же самое.
-    if (!song || song.id === queue.current?.song.id || !this.isPlayable(song)) return
+    if (!song || song.id === queue.current?.song.id || !this.isPlayable(song)) return this.engine.clearPrepared()
     const entry = queue.current
     const client = this.state.client
     const url = await this.sourceUrl(song)
     if (this.state.queue !== queue || queue.current !== entry || this.state.client !== client) return
+    const latest = queue.nextPosition(true)
+    if (latest === null || queue.items[latest]?.song.id !== song.id) return
     if (url) this.engine.prepare(url, song, this.replayGainFor(next))
   }
 
@@ -1790,7 +2001,8 @@ class Store {
   update(change: Partial<Settings>) {
     const settings = { ...this.state.settings, ...change }
     localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings))
-    this.patch({ settings })
+    // Уведомления содержат уже переведённый текст. При смене языка убираем старую подсказку сразу.
+    this.patch(change.language && change.language !== this.state.settings.language ? { settings, notice: undefined } : { settings })
     this.applySettings()
   }
 

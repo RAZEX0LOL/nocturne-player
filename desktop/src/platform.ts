@@ -27,6 +27,7 @@ export interface LocalTrack {
 }
 
 export interface DownloadedTrack {
+  measuredDuration?: number
   id: string
   path: string
   song: Song
@@ -47,7 +48,7 @@ export async function localLibrary(): Promise<{ folder?: string; tracks: LocalTr
   return invoke('local_library')
 }
 
-export async function importItems(paths: string[]): Promise<number> {
+export async function importItems(paths: string[]): Promise<{ added: number; skipped: number; failed: string[] }> {
   return invoke('import_items', { paths })
 }
 

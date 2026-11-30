@@ -32,6 +32,14 @@ struct Song: Codable, Identifiable, Hashable, Sendable {
     var genre: String?
     /// OpenSubsonic ReplayGain values in dB.
     var replayGain: ReplayGain?
+
+    // При замене записи на сервере старое измерение относится только к прежней копии.
+    func displayDuration(measured: Double?, copy: Song?) -> Double? {
+        guard let measured, measured.isFinite, measured > 0, let copy,
+              id == copy.id, size == copy.size, created == copy.created,
+              suffix == copy.suffix, duration == copy.duration else { return duration }
+        return measured
+    }
 }
 
 struct ReplayGain: Codable, Hashable, Sendable {
@@ -200,7 +208,7 @@ enum SongOrder: String, CaseIterable {
         case .newest: String(localized: "Сначала новые")
         }
     }
-    func apply(_ songs: [Song], query: String) -> [Song] {
+    func apply(_ songs: [Song], query: String, durationOf: (Song) -> Double? = { $0.duration }) -> [Song] {
         let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let rows = songs.enumerated().filter { _, song in
             text.isEmpty || [song.title, song.artist ?? "", song.album ?? ""].joined(separator: " ").range(of: text, options: [.caseInsensitive, .diacriticInsensitive]) != nil
@@ -212,7 +220,7 @@ enum SongOrder: String, CaseIterable {
             case .title: order = a.element.title.localizedStandardCompare(b.element.title)
             case .artist: order = (a.element.artist ?? "").localizedStandardCompare(b.element.artist ?? "")
             case .duration:
-                let left = a.element.duration ?? 0, right = b.element.duration ?? 0
+                let left = durationOf(a.element) ?? 0, right = durationOf(b.element) ?? 0
                 return left == right ? a.offset < b.offset : left < right
             case .newest:
                 let left = Self.date(a.element.created), right = Self.date(b.element.created)
@@ -225,5 +233,87 @@ enum SongOrder: String, CaseIterable {
         guard let value else { return .distantPast }
         return (try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(value))
             ?? (try? Date.ISO8601FormatStyle().parse(value)) ?? .distantPast
+    }
+}
+
+struct CustomAccent: Equatable, Sendable {
+    struct Pair: Equatable, Sendable {
+        let fill: UInt32
+        let foreground: UInt32
+    }
+
+    let raw: UInt32
+    let dark: Pair
+    let light: Pair
+
+    init(_ raw: UInt32) {
+        self.raw = raw
+        dark = Self.resolve(raw, toward: 0xFFFFFF, surfaces: [0x151720, 0x1D202C, 0x292C3A])
+        light = Self.resolve(raw, toward: 0, surfaces: [0xF8F9FD, 0xEEF0F7, 0xE2E5F0])
+    }
+
+    private static func mix(_ from: UInt32, _ to: UInt32, amount: Double) -> UInt32 {
+        func byte(_ shift: Int) -> UInt32 {
+            let a = Double((from >> shift) & 255), b = Double((to >> shift) & 255)
+            return UInt32((a + (b - a) * amount).rounded()) << shift
+        }
+        return byte(16) | byte(8) | byte(0)
+    }
+
+    private static func luminance(_ rgb: UInt32) -> Double {
+        func linear(_ shift: Int) -> Double {
+            let x = Double((rgb >> shift) & 255) / 255
+            return x <= 0.04045 ? x / 12.92 : pow((x + 0.055) / 1.055, 2.4)
+        }
+        return linear(16) * 0.2126 + linear(8) * 0.7152 + linear(0) * 0.0722
+    }
+
+    private static func contrast(_ a: Double, _ b: Double) -> Double {
+        (max(a, b) + 0.05) / (min(a, b) + 0.05)
+    }
+
+    private static func resolve(_ raw: UInt32, toward endpoint: UInt32, surfaces: [UInt32]) -> Pair {
+        // Как на других платформах, проверяем и подложку выбранной строки с 14% акцента.
+        var fill = raw
+        for step in 0...50 {
+            fill = mix(raw, endpoint, amount: Double(step) / 50)
+            let level = luminance(fill)
+            if surfaces.allSatisfy({ contrast(level, luminance(mix($0, fill, amount: 0.14))) >= 4.55 }) { break }
+        }
+        let level = luminance(fill)
+        return Pair(fill: fill, foreground: contrast(level, 0) > contrast(level, 1) ? 0 : 0xFFFFFF)
+    }
+}
+
+struct AudioFileImport {
+    var filesBySize: [Int: [URL]]
+
+    mutating func copy(_ source: URL, to destination: URL, within root: URL) throws -> Bool {
+        let files = FileManager.default
+        let parent = destination.deletingLastPathComponent()
+        let rootPath = root.resolvingSymlinksInPath().standardizedFileURL.path
+        let directory = parent.resolvingSymlinksInPath().standardizedFileURL.path
+        guard directory == rootPath || directory.hasPrefix(rootPath + "/") else { throw CocoaError(.fileWriteNoPermission) }
+        try files.createDirectory(at: parent, withIntermediateDirectories: true)
+        // После ошибки файлового провайдера недочитанный файл не попадёт в медиатеку.
+        let temporary = parent.appendingPathComponent(".import-\(UUID().uuidString)")
+        defer { try? files.removeItem(at: temporary) }
+        try files.copyItem(at: source, to: temporary)
+        guard let size = try temporary.resourceValues(forKeys: [.fileSizeKey]).fileSize, size > 0 else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        if filesBySize[size]?.contains(where: { files.contentsEqual(atPath: temporary.path, andPath: $0.path) }) == true {
+            return false
+        }
+        var target = destination
+        var number = 1
+        while files.fileExists(atPath: target.path) {
+            number += 1
+            let name = "\(destination.deletingPathExtension().lastPathComponent) \(number)"
+            target = parent.appendingPathComponent(name).appendingPathExtension(destination.pathExtension)
+        }
+        try files.moveItem(at: temporary, to: target)
+        filesBySize[size, default: []].append(target)
+        return true
     }
 }

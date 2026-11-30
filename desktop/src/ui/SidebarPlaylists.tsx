@@ -72,6 +72,7 @@ function PlaylistItem({ playlist, active, onNavigate }: { playlist: Playlist; ac
       className={`nav-item ${drag?.target === key ? 'drop-target' : ''}`}
       aria-current={active ? 'page' : undefined}
       title={playlist.name}
+      aria-label={playlist.name}
     >
       <Icon name={smart ? 'smart' : 'playlist'} />
       <span className="truncate">{playlist.name}</span>

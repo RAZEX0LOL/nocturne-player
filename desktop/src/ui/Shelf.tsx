@@ -13,6 +13,7 @@ export function AlbumCard({ album, width }: { album: Album; width?: number }) {
   return (
     <div className="group relative min-w-0 shrink-0 snap-start" style={width ? { width } : undefined}>
       <button
+        data-nav-anchor={`album:${album.id}`}
         onClick={() => store.open({ kind: 'album', album })}
         className="list-row block w-full min-w-0 space-y-2 rounded-[var(--radius-card)] p-2 text-left"
       >

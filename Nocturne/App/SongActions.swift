@@ -65,7 +65,7 @@ struct SongActions: View {
                 }
             } label: { Label(String(localized: "Поделиться"), systemImage: "square.and.arrow.up") }
         }
-        if !onDevice, songs.count == 1, let song = songs.first {
+        if songs.count == 1, let song = songs.first, library.canStar(song) {
             let starred = library.isStarred(song)
             Button {
                 Task {
@@ -74,7 +74,7 @@ struct SongActions: View {
                 }
             } label: { Label(starred ? String(localized: "Убрать из любимых") : String(localized: "В любимые"), systemImage: starred ? "heart.slash" : "heart") }
         }
-        if !onDevice {
+        if library.isConnected, !library.isOffline, songs.allSatisfy({ !LocalLibrary.isLocal($0.id) }) {
             Button { addToPlaylist = true } label: { Label(String(localized: "Добавить в плейлист…"), systemImage: "music.note.list") }
         }
         if library.client != nil, !onDevice {
@@ -87,7 +87,7 @@ struct SongActions: View {
             if songs.contains(where: { downloads.items[$0.id]?.automatic == true }) {
                 Button { downloads.download(songs) } label: { Label(String(localized: "Сохранить для офлайна"), systemImage: "pin") }
             }
-            if missing.count < songs.count {
+            if songs.contains(where: { downloads.isDownloaded($0) && !library.pinnedSongIDs.contains($0.id) }) {
                 Button(role: .destructive) { downloads.remove(songs) } label: {
                     Label(songs.count == 1 ? String(localized: "Удалить загрузку") : String(localized: "Удалить загрузки"), systemImage: "trash")
                 }

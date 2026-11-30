@@ -102,6 +102,7 @@ struct AlbumTile: View {
 
 struct SongRow: View {
     let song: Song
+    var number: Int? = nil
     var action: () -> Void
     @Environment(PlayerStore.self) private var player
     @Environment(DownloadStore.self) private var downloads
@@ -109,20 +110,56 @@ struct SongRow: View {
         let unavailable = !player.isPlayable(song)
         Button { unavailable ? player.show(String(localized: "Трек не скачан — недоступен без сети")) : action() } label: {
             HStack(spacing: 12) {
-                Cover(id: song.coverArt, size: 48)
+                if let number {
+                    Group {
+                        if player.current?.id == song.id {
+                            Image(systemName: "waveform").foregroundStyle(Theme.accent)
+                        } else {
+                            Text(number, format: .number).foregroundStyle(Theme.secondary)
+                        }
+                    }.font(.caption.monospacedDigit()).frame(width: 26).accessibilityHidden(true)
+                } else {
+                    Cover(id: song.coverArt, size: 44)
+                }
                 VStack(alignment: .leading, spacing: 5) {
                     Text(song.title).font(.subheadline.weight(.medium)).foregroundStyle(player.current?.id == song.id ? Theme.accent : Theme.primary).lineLimit(1)
                     Text(song.artist ?? String(localized: "Неизвестный исполнитель")).font(.caption).foregroundStyle(Theme.secondary).lineLimit(1)
                 }
                 Spacer()
-                if player.current?.id == song.id { Image(systemName: "waveform").foregroundStyle(Theme.accent) }
+                if number == nil, player.current?.id == song.id { Image(systemName: "waveform").foregroundStyle(Theme.accent) }
                 DownloadBadge(state: downloads.state(of: song), downloaded: downloads.isDownloaded(song))
-                Text(timeLabel(song.duration ?? 0)).font(.caption.monospacedDigit()).foregroundStyle(Theme.secondary)
-            }.padding(.vertical, 5).contentShape(Rectangle())
+                Text(timeLabel(DownloadStore.shared.displayDuration(song) ?? 0)).font(.caption.monospacedDigit()).foregroundStyle(Theme.secondary)
+            }.frame(minHeight: 48).padding(.vertical, 2).contentShape(Rectangle())
                 .opacity(unavailable ? 0.4 : 1)
         }.buttonStyle(.plain)
+            .accessibilityAddTraits(player.current?.id == song.id ? .isSelected : [])
             .songActions([song])
             .accessibilityHint(unavailable ? String(localized: "Недоступен без сети") : "")
+    }
+}
+
+struct SongFavoriteButton: View {
+    let song: Song
+    @Environment(LibraryStore.self) private var library
+    @Environment(PlayerStore.self) private var player
+    @State private var saving = false
+
+    var body: some View {
+        let starred = library.isStarred(song)
+        Button {
+            saving = true
+            Task {
+                defer { saving = false }
+                do {
+                    try await library.setStarred(song, !starred)
+                    player.updateSong(id: song.id) { $0.starred = starred ? nil : "local" }
+                } catch { player.error = LibraryStore.message(error) }
+            }
+        } label: {
+            Image(systemName: starred ? "heart.fill" : "heart")
+                .foregroundStyle(starred ? Theme.accent : Theme.secondary).frame(width: 44, height: 44)
+        }.buttonStyle(.plain).disabled(saving || library.client == nil)
+            .accessibilityLabel(starred ? String(localized: "Убрать из избранного") : String(localized: "В избранное"))
     }
 }
 
@@ -141,7 +178,7 @@ struct MacSongTable: View {
                 Text(String(localized: "Название")).frame(maxWidth: .infinity, alignment: .leading)
                 Text(String(localized: "Альбом")).frame(width: 150, alignment: .leading)
                 Text(String(localized: "Время")).frame(width: 50, alignment: .trailing)
-                Color.clear.frame(width: 32, height: 1)
+                Color.clear.frame(width: 44, height: 1)
                 if remove != nil { Color.clear.frame(width: 32, height: 1) }
             }.font(.system(size: 13)).foregroundStyle(Theme.secondary).padding(.horizontal, 14).frame(height: 36)
             Divider()
@@ -159,10 +196,7 @@ private struct MacSongTableRow: View {
     var selection: Binding<Set<String>>? = nil
     var remove: (() -> Void)? = nil
     let action: () -> Void
-    @Environment(LibraryStore.self) private var library
     @Environment(PlayerStore.self) private var player
-    @Environment(DownloadStore.self) private var downloads
-    @State private var saving = false
 
     var body: some View {
         let selected = player.current?.id == song.id
@@ -189,23 +223,10 @@ private struct MacSongTableRow: View {
                         Text(song.artist ?? String(localized: "Неизвестный исполнитель")).font(.system(size: 13)).foregroundStyle(Theme.secondary).lineLimit(1)
                     }.frame(maxWidth: .infinity, alignment: .leading)
                     Text(song.album ?? "—").font(.system(size: 14)).foregroundStyle(Theme.secondary).lineLimit(1).frame(width: 150, alignment: .leading)
-                    Text(timeLabel(song.duration ?? 0)).font(.system(size: 13).monospacedDigit()).foregroundStyle(Theme.secondary).frame(width: 50, alignment: .trailing)
+                    Text(timeLabel(DownloadStore.shared.displayDuration(song) ?? 0)).font(.system(size: 13).monospacedDigit()).foregroundStyle(Theme.secondary).frame(width: 50, alignment: .trailing)
                 }.frame(minHeight: 54).contentShape(Rectangle())
             }.buttonStyle(.plain)
-            Button {
-                saving = true
-                Task {
-                    do {
-                        let starred = !library.isStarred(song)
-                        try await library.setStarred(song, starred)
-                        player.updateSong(id: song.id) { $0.starred = starred ? "local" : nil }
-                    } catch { player.error = LibraryStore.message(error) }
-                    saving = false
-                }
-            } label: {
-                Image(systemName: library.isStarred(song) ? "heart.fill" : "heart").foregroundStyle(Theme.accent).frame(width: 32, height: 40)
-            }.buttonStyle(.plain).disabled(saving || library.client == nil)
-                .accessibilityLabel(library.isStarred(song) ? String(localized: "Убрать из избранного") : String(localized: "В избранное"))
+            SongFavoriteButton(song: song)
             if let remove {
                 Button(role: .destructive, action: remove) {
                     Image(systemName: "minus.circle").foregroundStyle(Theme.secondary).frame(width: 32, height: 40)
@@ -232,6 +253,7 @@ struct DownloadBadge: View {
                     Circle().trim(from: 0, to: fraction).stroke(Theme.accent, style: StrokeStyle(lineWidth: 2, lineCap: .round)).rotationEffect(.degrees(-90))
                 }.frame(width: 14, height: 14).accessibilityLabel(String(localized: "Загружается"))
             case .queued: Image(systemName: "clock").foregroundStyle(Theme.secondary).accessibilityLabel(String(localized: "В очереди на загрузку"))
+            case .waitingForSpace: Image(systemName: "internaldrive").foregroundStyle(Theme.secondary).accessibilityLabel(String(localized: "Ожидает свободного места"))
             case .failed: Image(systemName: "exclamationmark.circle").foregroundStyle(.orange).accessibilityLabel(String(localized: "Ошибка загрузки"))
             case nil:
                 if downloaded { Image(systemName: "arrow.down.circle.fill").foregroundStyle(Theme.accent).accessibilityLabel(String(localized: "Скачано")) }
@@ -248,12 +270,12 @@ func timeLabel(_ seconds: Double) -> String {
 
 struct RoutePicker: UIViewRepresentable {
     func makeUIView(context: Context) -> AVRoutePickerView {
-        let view = AVRoutePickerView()
-        view.tintColor = UIColor(Theme.secondary)
-        view.activeTintColor = UIColor(Theme.accent)
-        return view
+        AVRoutePickerView()
     }
-    func updateUIView(_ uiView: AVRoutePickerView, context: Context) {}
+    func updateUIView(_ uiView: AVRoutePickerView, context: Context) {
+        uiView.tintColor = UIColor(Theme.secondary)
+        uiView.activeTintColor = UIColor(Theme.accent)
+    }
 }
 
 #if targetEnvironment(macCatalyst)
@@ -264,10 +286,10 @@ struct VolumeSlider: View {
 #else
 struct VolumeSlider: UIViewRepresentable {
     func makeUIView(context: Context) -> MPVolumeView {
-        let view = MPVolumeView()
-        view.tintColor = UIColor(Theme.accent)
-        return view
+        MPVolumeView()
     }
-    func updateUIView(_ uiView: MPVolumeView, context: Context) {}
+    func updateUIView(_ uiView: MPVolumeView, context: Context) {
+        uiView.tintColor = UIColor(Theme.accent)
+    }
 }
 #endif

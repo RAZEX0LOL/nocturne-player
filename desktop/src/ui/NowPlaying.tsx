@@ -36,7 +36,7 @@ function LivingBackground({ cover }: { cover?: string }) {
   const style = settings.playerBackground
   // «Однотонный» — один глубокий цвет обложки, «размытая обложка» — без плывущих пятен.
   const colors = style === 'living' && palette?.colors.length ? palette.colors : []
-  const base = palette?.base ?? '#121218'
+  const base = palette?.base ?? '#151720'
   return (
     <div className="pointer-events-none absolute inset-0 overflow-hidden" style={{ background: base }} aria-hidden>
       {cover && style !== 'solid' && (
@@ -58,7 +58,7 @@ export function NowPlaying({ onClose, onMini }: { onClose: () => void; onMini: (
   const { queue, settings } = useStore()
   const song = queue?.current?.song
   const cover = useBigCover(song?.coverArt)
-  const [side, setSide] = useState<Side>('lyrics')
+  const [side, setSide] = useState<Side>('queue')
   const [fullscreen, setFullscreen] = useState(false)
 
   const shown = side
@@ -142,19 +142,19 @@ export function NowPlaying({ onClose, onMini }: { onClose: () => void; onMini: (
         )}
       </header>
 
-      <div className="relative grid min-h-0 flex-1 grid-cols-1 gap-10 px-10 pb-10 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] lg:px-16">
-        <div className="flex min-h-0 flex-col items-center justify-center gap-6">
-          <div key={song.coverArt} className="cover-pop aspect-square w-full max-w-[min(30rem,52vh)] overflow-hidden rounded-2xl shadow-[0_30px_80px_rgb(0_0_0/0.55)]">
+      <div className="stage-body relative grid min-h-0 flex-1">
+        <div className="stage-track flex min-h-0 flex-col items-center justify-center">
+          <div key={song.coverArt} className="cover-pop aspect-square w-full stage-width overflow-hidden rounded-[var(--radius-card)] shadow-xl">
             {cover ? (
               <img src={cover} alt="" draggable={false} className="h-full w-full object-cover" />
             ) : (
               <Cover id={song.coverArt} size={480} fluid rounded="rounded-2xl" />
             )}
           </div>
-          <div className="w-full max-w-[min(30rem,52vh)] space-y-4">
+          <div className="w-full stage-width space-y-4">
             <div className="flex items-end gap-3">
               <div className="min-w-0 flex-1">
-                <div className="truncate text-2xl font-bold tracking-tight">{song.title}</div>
+                <div className="stage-title truncate font-bold tracking-tight">{song.title}</div>
                 <button
                   onClick={() => {
                     if (!song.artistId) return
@@ -187,7 +187,7 @@ export function NowPlaying({ onClose, onMini }: { onClose: () => void; onMini: (
           </div>
         </div>
 
-        <div className={`${shown === 'lyrics' ? 'lyrics-fade' : ''} hidden min-h-0 overflow-y-auto pr-4 lg:block`}>
+        <div className={`${shown === 'lyrics' ? 'lyrics-fade' : ''} stage-side min-h-0 overflow-y-auto`}>
           {shown === 'lyrics' ? <Lyrics large /> : <div className="py-6"><UpcomingList onDark /></div>}
         </div>
       </div>

@@ -181,7 +181,7 @@ export function SongList({
         case 'title': return song.title.toLocaleLowerCase()
         case 'album': return (song.album ?? '').toLocaleLowerCase()
         case 'rating': return store.ratingOf(song)
-        case 'duration': return song.duration ?? 0
+        case 'duration': return store.durationOf(song) ?? 0
       }
     }
     const sorted = [...indexed].sort((a, b) => {
@@ -191,13 +191,13 @@ export function SongList({
       return (sort.descending ? -order : order) || a.index - b.index
     })
     return sorted
-  }, [songs, sort, query])
+  }, [songs, sort, query, downloads])
 
   // Список сменился (другой альбом, плейлист обновился) — старое выделение ни к чему.
   useEffect(() => {
     setSelected(new Set())
     anchor.current = undefined
-  }, [songs, sort, query])
+  }, [songs, sort, query, downloads])
 
   const reorderable = !!onReorder && !sort && !query.trim()
   useEffect(() => {
@@ -354,6 +354,7 @@ export function SongList({
           return (
             <li
               key={`${song.id}-${index}`}
+              data-song-id={song.id}
               data-song-row={position}
               {...(listKey ? { 'data-drop-row': position, 'data-drop-list': listKey } : {})}
               aria-selected={isSelected}
@@ -442,7 +443,7 @@ export function SongList({
                     <Icon name="download" size={11} />
                   </span>
                 )}
-                {formatTime(song.duration)}
+                {formatTime(store.durationOf(song))}
               </span>
               <span className="flex w-[68px] items-center justify-end gap-0.5">
                 {!local && online && (
@@ -477,7 +478,7 @@ export function SongList({
       </ol>
       {selected.size > 1 && (
         <div className="px-3 pb-1 pt-2 text-xs text-secondary">
-          {t('Выбрано: {n}', { n: selected.size })} · {formatTime(selectedSongs.reduce((sum, song) => sum + (song.duration ?? 0), 0))}
+          {t('Выбрано: {n}', { n: selected.size })} · {formatTime(selectedSongs.reduce((sum, song) => sum + (store.durationOf(song) ?? 0), 0))}
         </div>
       )}
     </div>

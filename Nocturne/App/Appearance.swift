@@ -21,10 +21,14 @@ final class Appearance {
     }
 
     enum AccentChoice: String, CaseIterable, Identifiable {
-        case cover, lavender, mint, coral, amber, sky, rose, lime
+        case indigo, cobalt, iris, custom, cover, lavender, mint, coral, amber, sky, rose, lime
         var id: String { rawValue }
         var title: String {
             switch self {
+            case .indigo: String(localized: "Индиго")
+            case .cobalt: String(localized: "Кобальт")
+            case .iris: String(localized: "Ирис")
+            case .custom: String(localized: "Свой цвет")
             case .cover: String(localized: "Из обложки")
             case .lavender: String(localized: "Лаванда")
             case .mint: String(localized: "Мята")
@@ -35,18 +39,7 @@ final class Appearance {
             case .lime: String(localized: "Лайм")
             }
         }
-        /// Hue/saturation of the preset; brightness is adapted to the colour scheme in `Theme`.
-        var hsb: (hue: CGFloat, saturation: CGFloat) {
-            switch self {
-            case .cover, .lavender: (0.72, 0.34)
-            case .mint: (0.44, 0.45)
-            case .coral: (0.03, 0.52)
-            case .amber: (0.11, 0.62)
-            case .sky: (0.57, 0.48)
-            case .rose: (0.93, 0.42)
-            case .lime: (0.22, 0.55)
-            }
-        }
+
     }
 
     enum PlayerBackground: String, CaseIterable, Identifiable {
@@ -104,6 +97,7 @@ final class Appearance {
 
     var theme: ThemeMode { didSet { store(theme.rawValue, "theme") } }
     var accent: AccentChoice { didSet { store(accent.rawValue, "accent") } }
+    var customAccent: CustomAccent { didSet { store(String(format: "%06X", customAccent.raw), "customAccent") } }
     var playerBackground: PlayerBackground { didSet { store(playerBackground.rawValue, "playerBackground") } }
     var miniButton: MiniButton { didSet { store(miniButton.rawValue, "miniButton") } }
     var libraryGrid: Bool { didSet { store(libraryGrid, "libraryGrid") } }
@@ -133,7 +127,9 @@ final class Appearance {
     private init() {
         let defaults = UserDefaults.standard
         theme = Self.stored("theme", ThemeMode.dark)
-        accent = Self.stored("accent", AccentChoice.cover)
+        accent = Self.stored("accent", AccentChoice.indigo)
+        let raw = defaults.string(forKey: "appearance.customAccent").flatMap { UInt32($0, radix: 16) } ?? 0x9698FF
+        customAccent = CustomAccent(raw & 0xFFFFFF)
         playerBackground = Self.stored("playerBackground", PlayerBackground.blur)
         miniButton = Self.stored("miniButton", MiniButton.next)
         libraryGrid = defaults.bool(forKey: "appearance.libraryGrid")
@@ -168,32 +164,57 @@ enum Theme {
     /// A corner radius scaled by the "Corners" setting.
     static func radius(_ value: CGFloat) -> CGFloat { value * appearance.corners.scale }
 
-    static var background: Color {
-        #if targetEnvironment(macCatalyst)
-        return isOLED ? .black : dynamic(dark: UIColor(white: 0.12, alpha: 1), light: UIColor(white: 0.97, alpha: 1))
-        #else
-        return isOLED ? .black : dynamic(dark: UIColor(red: 0.055, green: 0.055, blue: 0.075, alpha: 1),
-                                  light: UIColor(red: 0.965, green: 0.96, blue: 0.975, alpha: 1))
-        #endif
+    static var background: Color { isOLED ? .black : palette(0x151720, 0xF8F9FD) }
+    static var surface: Color { isOLED ? palette(0x171717, 0xEEF0F7) : palette(0x1D202C, 0xEEF0F7) }
+    static let raised = palette(0x292C3A, 0xE2E5F0)
+    static let divider = palette(0x373B4B, 0xD2D6E4)
+    static let primary = palette(0xF3F4FB, 0x202231)
+    static let secondary = palette(0xB2B7CA, 0x555D72)
+    static var onAccent: Color {
+        if appearance.accent == .custom {
+            return palette(appearance.customAccent.dark.foreground, appearance.customAccent.light.foreground)
+        }
+        return palette(0x111329, 0xFFFFFF)
     }
-    static var surface: Color {
-        #if targetEnvironment(macCatalyst)
-        return dynamic(dark: UIColor(white: isOLED ? 0.07 : 0.15, alpha: 1), light: .white)
-        #else
-        return dynamic(dark: isOLED ? UIColor(white: 0.09, alpha: 1) : UIColor(red: 0.105, green: 0.105, blue: 0.135, alpha: 1),
-                light: .white)
-        #endif
-    }
-    static let primary = dynamic(dark: .white, light: UIColor(red: 0.08, green: 0.08, blue: 0.1, alpha: 1))
-    static let secondary = dynamic(dark: UIColor(red: 0.61, green: 0.61, blue: 0.68, alpha: 1),
-                                   light: UIColor(red: 0.42, green: 0.42, blue: 0.48, alpha: 1))
-    /// Text/icons placed on an accent-filled background.
-    static let onAccent = dynamic(dark: UIColor(red: 0.055, green: 0.055, blue: 0.075, alpha: 1), light: .white)
+    static var accent: Color { color(for: appearance.accent) }
 
-    static var accent: Color {
-        if appearance.accent == .cover, let cover = appearance.coverColor { return adapted(cover) }
-        let preset = appearance.accent.hsb
-        return adapted(UIColor(hue: preset.hue, saturation: preset.saturation, brightness: 1, alpha: 1))
+    static func color(for choice: Appearance.AccentChoice) -> Color {
+        switch choice {
+        case .indigo: return palette(0x9698FF, 0x514BCA)
+        case .cobalt: return palette(0x7EACFF, 0x2855B6)
+        case .iris: return palette(0xB59AFF, 0x6D3FB2)
+        case .custom:
+            return palette(appearance.customAccent.dark.fill, appearance.customAccent.light.fill)
+        case .cover: return adapted(appearance.coverColor ?? UIColor(hue: 0.72, saturation: 0.34, brightness: 1, alpha: 1))
+        case .lavender: return preset(0.72, 0.34)
+        case .mint: return preset(0.44, 0.45)
+        case .coral: return preset(0.03, 0.52)
+        case .amber: return preset(0.11, 0.62)
+        case .sky: return preset(0.57, 0.48)
+        case .rose: return preset(0.93, 0.42)
+        case .lime: return preset(0.22, 0.55)
+        }
+    }
+
+    static func rgb(_ value: UInt32) -> UIColor {
+        UIColor(red: CGFloat((value >> 16) & 255) / 255, green: CGFloat((value >> 8) & 255) / 255,
+                blue: CGFloat(value & 255) / 255, alpha: 1)
+    }
+
+    static func rgbValue(_ color: Color) -> UInt32? {
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let channels = UIColor(color).cgColor.converted(to: space, intent: .defaultIntent, options: nil)?.components,
+              channels.count >= 3 else { return nil }
+        func byte(_ i: Int) -> UInt32 { UInt32((min(1, max(0, channels[i])) * 255).rounded()) }
+        return byte(0) << 16 | byte(1) << 8 | byte(2)
+    }
+
+    private static func preset(_ hue: CGFloat, _ saturation: CGFloat) -> Color {
+        adapted(UIColor(hue: hue, saturation: saturation, brightness: 1, alpha: 1))
+    }
+
+    private static func palette(_ dark: UInt32, _ light: UInt32) -> Color {
+        dynamic(dark: rgb(dark), light: rgb(light))
     }
 
     /// Light pastel on dark backgrounds, deeper tone on light ones, so contrast stays readable either way.
@@ -201,7 +222,7 @@ enum Theme {
         var hue: CGFloat = 0, saturation: CGFloat = 0, brightness: CGFloat = 0, alpha: CGFloat = 0
         color.getHue(&hue, saturation: &saturation, brightness: &brightness, alpha: &alpha)
         return dynamic(dark: UIColor(hue: hue, saturation: min(saturation, 0.5), brightness: 0.98, alpha: 1),
-                       light: UIColor(hue: hue, saturation: max(min(saturation + 0.25, 0.85), 0.45), brightness: 0.55, alpha: 1))
+                       light: UIColor(hue: hue, saturation: max(min(saturation + 0.25, 0.85), 0.45), brightness: 0.45, alpha: 1))
     }
 
     /// Built outside the main actor on purpose: SwiftUI resolves dynamic colours on its background

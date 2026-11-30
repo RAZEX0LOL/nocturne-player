@@ -1,7 +1,8 @@
-import type { ReactNode } from 'react'
+import type { CSSProperties, ReactNode } from 'react'
 import { PLAYER_BUTTONS, SHELVES, store, useStore, type AccentMode, type PlayerButton, type Settings, type ShelfId } from '../state/store'
 import { isMac } from '../native'
 import { ACCENT_SWATCHES, accentModes } from '../theme'
+import { accentPresets } from '../core/colors'
 import { Icon } from './Icon'
 import { Slider } from './Slider'
 import { t } from '../i18n'
@@ -48,10 +49,10 @@ function Row({ title, description, children }: { title: string; description?: st
 }
 
 const THEMES: Array<{ value: Settings['theme']; label: string; preview: [string, string, string] }> = [
-  { value: 'system', label: 'Как в системе', preview: ['#f3f3f3', '#1f1f24', '#8b5cf6'] },
-  { value: 'dark', label: 'Тёмная', preview: ['#1c1c22', '#2a2a33', '#a78bfa'] },
-  { value: 'black', label: 'OLED-чёрная', preview: ['#000000', '#141418', '#a78bfa'] },
-  { value: 'light', label: 'Светлая', preview: ['#f6f6f9', '#ffffff', '#7c3aed'] },
+  { value: 'system', label: 'Как в системе', preview: ['#f8f9fd', '#1d202c', accentPresets.indigo.light] },
+  { value: 'dark', label: 'Тёмная', preview: ['#151720', '#292c3a', accentPresets.indigo.dark] },
+  { value: 'black', label: 'OLED-чёрная', preview: ['#000000', '#141418', accentPresets.indigo.dark] },
+  { value: 'light', label: 'Светлая', preview: ['#f8f9fd', '#e2e5f0', accentPresets.indigo.light] },
 ]
 
 /** Плитка темы с мини-окном: фон, панель и полоска акцента — видно до выбора, как это будет. */
@@ -159,7 +160,7 @@ const PLAYER_BUTTON_LABELS: Record<PlayerButton, string> = {
   queue: 'Очередь',
 }
 
-const ACCENT_LABELS: Record<AccentMode, string> = { system: 'Системный', cover: 'Из обложки', brand: 'Nocturne Player', custom: 'Свой' }
+const ACCENT_LABELS: Record<AccentMode, string> = { system: 'Системный', cover: 'Из обложки', brand: 'Классический фиолетовый', indigo: 'Индиго', cobalt: 'Кобальт', iris: 'Ирис', custom: 'Свой' }
 
 /** «Оформление»: всё, что меняет вид, в одном месте и сразу видно. */
 export function AppearanceSettings() {
@@ -178,12 +179,18 @@ export function AppearanceSettings() {
       <section className="space-y-1">
         <h2 className="px-1 pb-1 text-sm font-semibold">{t('Цвет акцента')}</h2>
         <Row title={t('Источник')} description={t('Кнопки, ползунки, выделение и полоска выбранного раздела.')}>
-          <Segmented
-            label={t('Цвет акцента')}
-            value={settings.accent}
-            options={accentModes.map((mode) => ({ value: mode, label: t(ACCENT_LABELS[mode]) }))}
-            onChange={(accent) => store.update({ accent })}
-          />
+          <div className="accent-choices" role="radiogroup" aria-label={t('Цвет акцента')}>
+            {accentModes.map((mode) => (
+              <label key={mode} className="accent-choice">
+                <input type="radio" name="accent" value={mode} checked={settings.accent === mode}
+                  onChange={() => store.update({ accent: mode })} />
+                {(mode === 'indigo' || mode === 'cobalt' || mode === 'iris') && (
+                  <span className="accent-dot" style={{ '--dot-dark': accentPresets[mode].dark, '--dot-light': accentPresets[mode].light } as CSSProperties} aria-hidden="true" />
+                )}
+                <span>{t(ACCENT_LABELS[mode])}</span>
+              </label>
+            ))}
+          </div>
         </Row>
         {settings.accent === 'custom' && (
           <Row title={t('Свой цвет')}>

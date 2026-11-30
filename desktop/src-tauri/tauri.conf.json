@@ -19,12 +19,12 @@
         "minWidth": 720,
         "minHeight": 560,
         "theme": "Dark",
-        "backgroundColor": "#0B0B10",
+        "backgroundColor": "#151720",
         "backgroundThrottling": "disabled"
       }
     ],
     "security": {
-      "csp": "default-src 'self'; img-src 'self' data: http: https: asset: http://asset.localhost; media-src 'self' blob: http: https: asset: http://asset.localhost; connect-src 'self' http: https: ipc: http://ipc.localhost; style-src 'self' 'unsafe-inline'",
+      "csp": "default-src 'self'; img-src 'self' data: http: https: asset: http://asset.localhost; media-src 'self' blob: http: https: asset: http://asset.localhost; connect-src 'self' http: https: asset: ipc: http://ipc.localhost; style-src 'self' 'unsafe-inline'",
       "assetProtocol": {
         "enable": true,
         "scope": [

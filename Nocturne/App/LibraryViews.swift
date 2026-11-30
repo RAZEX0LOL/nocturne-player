@@ -36,7 +36,7 @@ struct HomeView: View {
                             Button(String(localized: "Повторить")) { Task { await library.refresh() } }
                         }
                     }
-                    ForEach(Appearance.shared.visibleHome) { section in
+                    ForEach(visibleSections) { section in
                         homeSection(section, width: width, columns: columns, carouselWidth: carouselWidth)
                     }
                     if library.albums.isEmpty && !library.isLoading && library.error == nil && library.client != nil && !library.isOffline {
@@ -71,6 +71,26 @@ extension HomeView {
         #endif
     }
 
+    private var visibleSections: [Appearance.HomeSection] {
+        let sections = Appearance.shared.visibleHome
+        guard library.albums.count <= 12 else { return sections }
+        var shown = Set<[String]>()
+        if sections.contains(.recentlyAdded), !library.albums.isEmpty {
+            shown.insert(library.albums.map(\.id))
+        }
+        return sections.filter { section in
+            let albums: [Album]
+            switch section {
+            case .recentlyPlayed: albums = library.recentlyPlayed
+            case .frequent: albums = library.frequent
+            case .favoriteAlbums: albums = library.favorites
+            case .discover: albums = library.discover
+            case .recentlyAdded, .starredSongs: return true
+            }
+            return !albums.isEmpty && shown.insert(albums.map(\.id)).inserted
+        }
+    }
+
     @ViewBuilder func homeSection(_ section: Appearance.HomeSection, width: CGFloat, columns: Int, carouselWidth: CGFloat) -> some View {
         switch section {
         case .recentlyPlayed: AlbumCarousel(title: section.title, albums: library.recentlyPlayed, width: carouselWidth)
@@ -98,6 +118,14 @@ extension HomeView {
                 }
             }
             #endif
+            if !library.newestSongs.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(String(localized: "Новые треки")).font(.title2.bold())
+                    ForEach(Array(library.newestSongs.enumerated()), id: \.element.id) { index, song in
+                        SongRow(song: song) { player.play(library.newestSongs, at: index, client: library.client) }
+                    }
+                }
+            }
         case .starredSongs:
             if !library.starredSongs.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
@@ -410,20 +438,25 @@ struct DownloadsList: View {
 /// "Слушать" + "Перемешать" for any list of songs.
 struct PlayButtons: View {
     let songs: [Song]
+    @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(LibraryStore.self) private var library
     @Environment(PlayerStore.self) private var player
     var body: some View {
         // В List автоматический стиль объединяет нажатия кнопок одной строки: вместе
         // со «Слушать» срабатывает «Перемешать». У каждой кнопки должно быть своё действие.
-        HStack(spacing: 14) {
+        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
+        layout {
             Button { player.play(songs, shuffle: false, client: library.client) } label: {
-                Label(String(localized: "Слушать"), systemImage: "play.fill").fontWeight(.semibold).frame(maxWidth: .infinity).padding(16)
-                    .background(Theme.accent, in: RoundedRectangle(cornerRadius: Theme.radius(15))).foregroundStyle(Theme.onAccent)
+                Label(String(localized: "Слушать"), systemImage: "play.fill")
+                    .frame(maxWidth: .infinity, minHeight: 46)
+                    .background(Theme.accent, in: RoundedRectangle(cornerRadius: Theme.radius(13))).foregroundStyle(Theme.onAccent)
             }
             Button { player.play(songs, at: songs.indices.randomElement() ?? 0, shuffle: true, client: library.client) } label: {
-                Image(systemName: "shuffle").frame(width: 52, height: 52).background(Theme.surface, in: RoundedRectangle(cornerRadius: Theme.radius(15)))
-            }.accessibilityLabel(String(localized: "Перемешать"))
-        }.buttonStyle(.plain).disabled(songs.isEmpty)
+                Label(String(localized: "Перемешать"), systemImage: "shuffle")
+                    .frame(maxWidth: .infinity, minHeight: 46)
+                    .background(Theme.raised, in: RoundedRectangle(cornerRadius: Theme.radius(13))).foregroundStyle(Theme.primary)
+            }
+        }.font(.subheadline.weight(.semibold)).buttonStyle(.plain).disabled(songs.isEmpty)
     }
 }
 
@@ -583,6 +616,10 @@ struct AlbumDetailView: View {
     @Environment(PlayerStore.self) private var player
     @State private var songs: [Song] = []
     @State private var loading = true
+    @State private var highlighted: String?
+    @State private var addedCount = 0
+    @State private var stale = false
+    @State private var checkRequest = UUID()
     @State private var error: String?
     @State private var starred = false
     @State private var saving = false
@@ -596,73 +633,82 @@ struct AlbumDetailView: View {
     @State private var selected = Set<String>()
     @State private var addSelection = false
     @State private var reveal = 0
+    @State private var showingListOptions = false
+    @Environment(\.horizontalSizeClass) private var sizeClass
     var body: some View {
-        let visible = order.apply(songs, query: query)
+        let visible = order.apply(songs, query: query, durationOf: DownloadStore.shared.displayDuration)
         let chosen = visible.filter { selected.contains($0.id) }
         ScrollViewReader { proxy in
         ScrollView {
-            VStack(spacing: 24) {
-                #if targetEnvironment(macCatalyst)
-                HStack(alignment: .bottom, spacing: 28) {
-                    Cover(id: album.coverArt, size: 220).shadow(color: .black.opacity(0.15), radius: 20, y: 8)
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text(album.name).font(.system(size: 34, weight: .bold)).lineLimit(3)
-                        Text(album.artist ?? String(localized: "Неизвестный исполнитель")).foregroundStyle(Theme.accent)
-                        Text([album.year.map(String.init), album.songCount.map { String(localized: "Треков: \($0)") }].compactMap { $0 }.joined(separator: " · "))
-                            .font(.subheadline).foregroundStyle(Theme.secondary)
-                        PlayButtons(songs: visible).frame(maxWidth: 380).padding(.top, 8)
-                    }.frame(maxWidth: .infinity, alignment: .leading)
-                }.frame(maxWidth: .infinity, alignment: .leading).padding(.top, 12)
-                #else
-                Cover(id: album.coverArt, size: 260).shadow(color: Theme.accent.opacity(0.1), radius: 35, y: 10).padding(.top, 18)
-                VStack(spacing: 8) {
-                    Text(album.name).font(.title2.bold()).multilineTextAlignment(.center)
-                    Text(album.artist ?? String(localized: "Неизвестный исполнитель")).foregroundStyle(Theme.accent)
-                    Text([album.year.map(String.init), album.songCount.map { String(localized: "Треков: \($0)") }].compactMap { $0 }.joined(separator: " · "))
-                        .font(.caption).foregroundStyle(Theme.secondary)
-                }
-                PlayButtons(songs: visible)
-                #endif
+            VStack(spacing: 18) {
+                albumHeader(songs: visible)
                 if let notes, !notes.isEmpty {
                     Text(notes).font(.callout).foregroundStyle(Theme.secondary).lineLimit(notesExpanded ? nil : 3)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .onTapGesture { withAnimation { notesExpanded.toggle() } }
                         .accessibilityHint(notesExpanded ? String(localized: "Свернуть описание") : String(localized: "Показать описание полностью"))
                 }
+                if !library.isDemo, let checked = library.albumChecked[album.id] {
+                    HStack {
+                        let time = checked.formatted(date: .abbreviated, time: .shortened)
+                        Text(stale ? String(localized: "Сохранённая версия от \(time)") : String(localized: "Состав проверен \(time)"))
+                        if let highlighted, addedCount > 0 {
+                            Button(String(localized: "Новые треки: \(addedCount)")) {
+                                query = ""
+                                Task { @MainActor in await Task.yield(); withAnimation { proxy.scrollTo(highlighted, anchor: .center) } }
+                            }
+                        }
+                    }.font(.caption).foregroundStyle(Theme.secondary)
+                } else if stale {
+                    Text(String(localized: "Сохранённый треклист")).font(.caption).foregroundStyle(Theme.secondary)
+                }
                 if loading { ProgressView() }
                 if let error {
                     Text(error).foregroundStyle(Theme.secondary)
                     Button(String(localized: "Повторить")) { Task { await load() } }
                 }
-                VStack(spacing: 12) {
-                    TextField(String(localized: "Поиск в списке"), text: $query).textFieldStyle(.roundedBorder).accessibilityIdentifier("album.filter").focused($filterFocused).submitLabel(.done).onSubmit { filterFocused = false }
-                    HStack {
-                        Picker(String(localized: "Порядок треков"), selection: $order) {
-                            ForEach(SongOrder.allCases, id: \.self) { Text($0.title).tag($0) }
-                        }.pickerStyle(.menu)
-                        Spacer()
-                        Button(String(localized: "Текущий трек")) { query = ""; reveal += 1 }
-                            .disabled(!songs.contains { $0.id == player.current?.id })
-                    }
-                    HStack {
-                        Text("\(visible.count) / \(songs.count)").font(.caption).foregroundStyle(Theme.secondary)
-                        Spacer()
-                        Button(selecting ? String(localized: "Готово") : String(localized: "Выбрать")) { selecting.toggle(); selected = [] }
-                    }
-                    if selecting {
+                HStack(spacing: 8) {
+                    Text(String(localized: "Треки")).font(.title3.bold())
+                    Spacer()
+                    Text([String(localized: "Треков: \(visible.count)"), timeLabel(visible.reduce(0) { $0 + (DownloadStore.shared.displayDuration($1) ?? 0) })].joined(separator: " · "))
+                        .font(.caption.monospacedDigit()).foregroundStyle(Theme.secondary).accessibilityIdentifier("album.summary")
+                    Button {
+                        showingListOptions.toggle()
+                    } label: {
+                        Image(systemName: "line.3.horizontal.decrease").frame(width: 44, height: 44)
+                            .foregroundStyle(showingListOptions || !query.isEmpty || order != .original ? Theme.accent : Theme.secondary)
+                    }.buttonStyle(.plain).accessibilityLabel(String(localized: "Настроить список")).accessibilityIdentifier("album.options")
+                }
+                if showingListOptions {
+                    VStack(spacing: 12) {
+                        TextField(String(localized: "Поиск в списке"), text: $query).textFieldStyle(.roundedBorder).accessibilityIdentifier("album.filter").focused($filterFocused).submitLabel(.done).onSubmit { filterFocused = false }
                         HStack {
-                            Button(String(localized: "Выбрать все")) { selected = Set(visible.map(\.id)) }
-                            Menu {
-                                SongActions(songs: chosen, addToPlaylist: $addSelection)
-                            } label: { Text(String(localized: "Выбрано: \(chosen.count)")) }.disabled(chosen.isEmpty)
+                            Picker(String(localized: "Порядок треков"), selection: $order) {
+                                ForEach(SongOrder.allCases, id: \.self) { Text($0.title).tag($0) }
+                            }.pickerStyle(.menu)
                             Spacer()
-                        }.buttonStyle(.bordered).controlSize(.small)
+                            Button(String(localized: "Текущий трек")) { query = ""; reveal += 1 }
+                                .disabled(!songs.contains { $0.id == player.current?.id })
+                        }
+                        HStack {
+                            Spacer()
+                            Button(selecting ? String(localized: "Готово") : String(localized: "Выбрать")) { selecting.toggle(); selected = [] }
+                        }
+                        if selecting {
+                            HStack {
+                                Button(String(localized: "Выбрать все")) { selected = Set(visible.map(\.id)) }
+                                Menu {
+                                    SongActions(songs: chosen, addToPlaylist: $addSelection)
+                                } label: { Text(String(localized: "Выбрано: \(chosen.count)")) }.disabled(chosen.isEmpty)
+                                Spacer()
+                            }.buttonStyle(.bordered).controlSize(.small)
+                        }
                     }
                 }
                 #if targetEnvironment(macCatalyst)
                 MacSongTable(songs: visible, selection: selecting ? $selected : nil) { index in player.play(visible, at: index, client: library.client) }
                 #else
-                LazyVStack(spacing: 12) {
+                LazyVStack(spacing: 0) {
                     ForEach(Array(visible.enumerated()), id: \.offset) { index, song in
                         HStack {
                             if selecting {
@@ -673,8 +719,10 @@ struct AlbumDetailView: View {
                                     .accessibilityLabel(String(localized: "Выбрать") + " " + song.title)
                                     .accessibilityIdentifier("album.selection." + song.id)
                             }
-                            SongRow(song: song) { player.play(visible, at: index, client: library.client) }
+                            SongRow(song: song, number: index + 1) { player.play(visible, at: index, client: library.client) }
+                            if library.client != nil { SongFavoriteButton(song: song) }
                         }.id(song.id)
+                        Rectangle().fill(Theme.divider).frame(height: 0.5).accessibilityHidden(true)
                     }
                 }.id(selecting)
                 #endif
@@ -685,7 +733,7 @@ struct AlbumDetailView: View {
             await Task.yield()
             withAnimation { proxy.scrollTo(id, anchor: .center) }
         }
-        }.background(Theme.background).navigationBarTitleDisplayMode(.inline)
+        }.background(Theme.background).navigationTitle(String(localized: "Альбом")).navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     Button {
@@ -700,30 +748,82 @@ struct AlbumDetailView: View {
                         }
                     } label: { Image(systemName: starred ? "heart.fill" : "heart") }
                         .disabled(saving).accessibilityLabel(starred ? String(localized: "Убрать из избранного") : String(localized: "В избранное"))
-                    Menu { SongActions(songs: songs, addToPlaylist: $addToPlaylist) } label: { Image(systemName: "ellipsis") }
-                        .disabled(songs.isEmpty || library.client == nil).accessibilityLabel(String(localized: "Действия с альбомом"))
+                    Menu {
+                        Button(String(localized: "Проверить обновления"), systemImage: "arrow.clockwise") { Task { await load() } }
+                            .disabled(loading)
+                        SongActions(songs: songs, addToPlaylist: $addToPlaylist)
+                    } label: { Image(systemName: "ellipsis") }
+                        .disabled(library.client == nil).accessibilityLabel(String(localized: "Действия с альбомом"))
                 }
             }
             .sheet(isPresented: $addToPlaylist) { PlaylistPicker(songs: songs) }
             .sheet(isPresented: $addSelection) { PlaylistPicker(songs: chosen) }
             .task { starred = album.starred != nil; await load() }
     }
+    @ViewBuilder private func albumHeader(songs: [Song]) -> some View {
+        if sizeClass == .regular {
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .bottom, spacing: 24) {
+                    Cover(id: album.coverArt, size: 200)
+                    VStack(alignment: .leading, spacing: 12) {
+                        albumTitle
+                        PlayButtons(songs: songs).frame(minWidth: 275, maxWidth: 380)
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                }
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack(spacing: 16) {
+                        Cover(id: album.coverArt, size: 120)
+                        albumTitle
+                    }
+                    PlayButtons(songs: songs).frame(maxWidth: 380)
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }.frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            VStack(spacing: 12) {
+                Cover(id: album.coverArt, size: 200)
+                albumTitle.multilineTextAlignment(.center)
+                PlayButtons(songs: songs)
+            }
+        }
+    }
+
+    private var albumTitle: some View {
+        VStack(alignment: sizeClass == .regular ? .leading : .center, spacing: 4) {
+            Text(album.name).font(.title.bold()).foregroundStyle(Theme.primary)
+            Text([album.artist ?? String(localized: "Неизвестный исполнитель"), album.year.map(String.init)]
+                .compactMap { $0 }.joined(separator: " · ")).font(.subheadline).foregroundStyle(Theme.secondary)
+        }
+    }
+
     private func load() async {
-        loading = true; error = nil
-        defer { loading = false }
+        let request = UUID()
+        checkRequest = request
+        loading = true; error = nil; addedCount = 0; highlighted = nil
+        defer { if checkRequest == request { loading = false } }
         if library.isDemo { songs = DemoLibrary.songs(for: album); return }
-        if let cached = library.albumSongs[album.id] { songs = cached }
-        if library.isOffline {
-            if songs.isEmpty { self.error = String(localized: "Альбом не открывался раньше — треклист появится, когда будет связь с сервером.") }
+        let prior = library.albumSongs[album.id]
+        if let prior { songs = prior }
+        stale = prior != nil
+        guard NetworkMonitor.shared.isOnline, let client = library.client else {
+            if prior == nil { error = String(localized: "Альбом не открывался раньше — треклист появится, когда будет связь с сервером.") }
             return
         }
         do {
-            songs = try await library.client?.songs(albumID: album.id) ?? []
+            let fresh = try await client.songs(albumID: album.id)
+            guard !Task.isCancelled, checkRequest == request, client.credentials.account == library.client?.credentials.account else { return }
+            if let prior {
+                var seen = Set(prior.map(\.id))
+                let added = fresh.filter { seen.insert($0.id).inserted }
+                highlighted = added.first?.id; addedCount = added.count
+            }
+            songs = fresh; stale = false
             library.cacheSongs(songs, albumID: album.id)
-        } catch where !songs.isEmpty {
-            // Keep the cached list when the server can't be reached.
-        } catch { self.error = LibraryStore.message(error) }
-        if let info = try? await library.client?.albumInfo(id: album.id) { notes = info.notes.map(stripHTML) }
+        } catch {
+            guard !Task.isCancelled, checkRequest == request else { return }
+            self.error = LibraryStore.message(error)
+            return
+        }
+        if notes == nil, let info = try? await client.albumInfo(id: album.id), checkRequest == request { notes = info.notes.map(stripHTML) }
     }
 }
 
@@ -803,7 +903,12 @@ struct PlaylistDetailView: View {
     @Environment(LibraryStore.self) private var library
     @Environment(PlayerStore.self) private var player
     @Environment(\.dismiss) private var dismiss
-    @State private var songs: [Song] = []
+    @Environment(DownloadStore.self) private var downloads
+    private var songs: [Song] { library.playlistSongs[playlist.id] ?? [] }
+    @State private var cachedOnly = false
+    private var offline: Bool { library.isOffline || cachedOnly }
+    private var playable: [Song] { offline ? songs.filter { downloads.isDownloaded($0) } : songs }
+    private var pinned: Bool { library.pinnedPlaylists.contains(playlist.id) }
     @State private var error: String?
     @State private var loading = true
     @State private var confirmDelete = false
@@ -817,13 +922,14 @@ struct PlaylistDetailView: View {
                     VStack(alignment: .leading, spacing: 12) {
                         Text(playlist.name).font(.system(size: 34, weight: .bold)).lineLimit(3)
                         Text(String(localized: "Треков: \(songs.count)")).font(.subheadline).foregroundStyle(Theme.secondary)
-                        PlayButtons(songs: songs).frame(maxWidth: 380)
+                        PlayButtons(songs: playable)
+                        pinControls.frame(maxWidth: 380)
                     }.frame(maxWidth: .infinity, alignment: .leading)
                 }
                 if loading { ProgressView().frame(maxWidth: .infinity) }
                 if let error { Text(error).foregroundStyle(Theme.secondary) }
-                MacSongTable(songs: songs, remove: { index in remove(IndexSet(integer: index)) }) { index in
-                    player.play(songs, at: index, client: library.client)
+                MacSongTable(songs: songs, remove: offline ? nil : { index in remove(IndexSet(integer: index)) }) { index in
+                    play(at: index)
                 }
             }.padding(24)
         }
@@ -834,13 +940,16 @@ struct PlaylistDetailView: View {
                     Cover(id: playlist.coverArt, size: 180)
                     Text(playlist.name).font(.title2.bold()).multilineTextAlignment(.center)
                     Text(String(localized: "Треков: \(songs.count)")).font(.caption).foregroundStyle(Theme.secondary)
-                    PlayButtons(songs: songs)
+                    PlayButtons(songs: playable)
+                        pinControls
                 }.frame(maxWidth: .infinity).listRowBackground(Color.clear).listRowSeparator(.hidden)
             }
             if loading { ProgressView().frame(maxWidth: .infinity).listRowBackground(Color.clear) }
             if let error { Text(error).foregroundStyle(Theme.secondary).listRowBackground(Color.clear) }
             ForEach(Array(songs.enumerated()), id: \.offset) { index, song in
-                SongRow(song: song) { player.play(songs, at: index, client: library.client) }
+                SongRow(song: song) { play(at: index) }
+                    .disabled(offline && !downloads.isDownloaded(song))
+                    .deleteDisabled(offline)
                     .listRowBackground(Color.clear).listRowSeparator(.hidden)
             }
             .onDelete { offsets in remove(offsets) }
@@ -853,7 +962,7 @@ struct PlaylistDetailView: View {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     Button(String(localized: "Удалить плейлист"), systemImage: "trash", role: .destructive) { confirmDelete = true }
-                } label: { Image(systemName: "ellipsis") }.disabled(library.client == nil)
+                } label: { Image(systemName: "ellipsis") }.disabled(library.client == nil || offline)
             }
         }
         .confirmationDialog(String(localized: "Удалить «\(playlist.name)»?"), isPresented: $confirmDelete, titleVisibility: .visible) {
@@ -866,21 +975,83 @@ struct PlaylistDetailView: View {
                 }
             }
         } message: { Text(String(localized: "Треки останутся в медиатеке.")) }
-        .task { await load() }
+        .task(id: playlist.id) { await load() }
+        .refreshable { await load() }
+    }
+
+    @ViewBuilder private var pinControls: some View {
+        if library.client != nil, library.playlistSongs[playlist.id] != nil {
+            VStack(spacing: 5) {
+                Button {
+                    library.setPlaylistPinned(playlist.id, pinned: !pinned)
+                } label: {
+                    Label(pinned ? String(localized: "Снять закрепление") : String(localized: "Хранить на устройстве"),
+                          systemImage: pinned ? "pin.slash" : "pin")
+                }.buttonStyle(.bordered).accessibilityIdentifier("playlist.pin")
+                if cachedOnly && !library.isOffline {
+                    HStack {
+                        Text(String(localized: "Сохранённый треклист"))
+                        Button(String(localized: "Повторить")) { Task { await load() } }
+                    }.font(.caption)
+                }
+                if pinned || offline {
+                    let ready = songs.filter { downloads.isDownloaded($0) }.count
+                    Text(String(localized: "Готово \(ready) из \(songs.count)")).font(.caption)
+                        .foregroundStyle(Theme.secondary).accessibilityIdentifier("playlist.ready")
+                    if pinned && ready < songs.count {
+                        if offline { Text(String(localized: "Ожидает подключения")).font(.caption) }
+                        else if UserDefaults.standard.bool(forKey: DownloadStore.wifiOnlyKey), NetworkMonitor.shared.isExpensive {
+                            Text(String(localized: "Ожидает Wi-Fi")).font(.caption)
+                        } else {
+                            let waiting = songs.contains { downloads.active[$0.id] == .waitingForSpace }
+                            if waiting { Text(String(localized: "Ожидает свободного места")).font(.caption) }
+                            if waiting || songs.contains(where: { downloads.active[$0.id] == .failed }) {
+                                Button(String(localized: "Повторить загрузку")) {
+                                    downloads.download(songs.filter {
+                                        downloads.active[$0.id] == .failed || downloads.active[$0.id] == .waitingForSpace
+                                    }, forPlaylist: true)
+                                }.buttonStyle(.borderless)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func play(at index: Int) {
+        guard songs.indices.contains(index) else { return }
+        if offline {
+            guard downloads.isDownloaded(songs[index]) else { return }
+            let position = songs.prefix(index).filter { downloads.isDownloaded($0) }.count
+            player.play(playable, at: position, client: library.client)
+        } else { player.play(songs, at: index, client: library.client) }
     }
 
     private func load() async {
+        loading = true; error = nil
         defer { loading = false }
-        do { songs = try await library.client?.request("getPlaylist", parameters: ["id": playlist.id]).playlist?.entry ?? [] }
-        catch { self.error = LibraryStore.message(error) }
+        guard NetworkMonitor.shared.isOnline else {
+            cachedOnly = true
+            if library.playlistSongs[playlist.id] == nil { error = MusicError.offline.localizedDescription }
+            return
+        }
+        do {
+            try await library.fetchPlaylist(playlist.id)
+            cachedOnly = false
+        } catch is CancellationError { }
+        catch {
+            cachedOnly = true
+            if library.playlistSongs[playlist.id] == nil { self.error = LibraryStore.message(error) }
+        }
     }
 
     private func remove(_ offsets: IndexSet) {
-        guard let client = library.client else { return }
-        songs.remove(atOffsets: offsets)
+        guard let client = library.client, !offline else { return }
         Task {
             do {
                 try await client.removeFromPlaylist(id: playlist.id, indexes: Array(offsets))
+                await load()
                 await library.reloadPlaylists()
             } catch {
                 self.error = LibraryStore.message(error)
@@ -901,6 +1072,18 @@ struct SearchView: View {
     @State private var filter = Filter.all
     @AppStorage("search.history") private var historyData = Data()
     enum Filter: String, CaseIterable { case all = "Всё", artists = "Исполнители", albums = "Альбомы", songs = "Треки" }
+
+    private struct Request: Equatable {
+        let query: String
+        let account: String?
+        let offline: Bool
+        let demo: Bool
+        let retry: Int
+    }
+    @State private var retry = 0
+    private var request: Request {
+        Request(query: query, account: library.client?.credentials.account, offline: library.isOffline, demo: library.isDemo, retry: retry)
+    }
 
     private var history: [String] { (try? JSONDecoder().decode([String].self, from: historyData)) ?? [] }
     private func remember(_ value: String) {
@@ -930,13 +1113,23 @@ struct SearchView: View {
                             }.buttonStyle(.plain)
                         }
                     }
-                } else if loading { ProgressView().frame(maxWidth: .infinity).padding(40) }
-                else if let error { Text(error).foregroundStyle(Theme.secondary) }
-                else if (result.album ?? []).isEmpty && (result.song ?? []).isEmpty && (result.artist ?? []).isEmpty {
-                    ContentUnavailableView.search(text: query)
                 } else {
-                    Picker(String(localized: "Фильтр"), selection: $filter) { ForEach(Filter.allCases, id: \.self) { Text(LocalizedStringKey($0.rawValue)).tag($0) } }
-                        .pickerStyle(.segmented)
+                    if loading { ProgressView().frame(maxWidth: .infinity) }
+                    if let error {
+                        HStack {
+                            Text(error).font(.callout).foregroundStyle(Theme.secondary)
+                            Button(String(localized: "Повторить")) { retry += 1 }
+                        }
+                    }
+                    let hasResults = !(result.song ?? []).isEmpty || !(result.album ?? []).isEmpty || !(result.artist ?? []).isEmpty
+                    if hasResults {
+                        Picker(String(localized: "Фильтр"), selection: $filter) {
+                            ForEach(Filter.allCases, id: \.self) { Text(LocalizedStringKey($0.rawValue)).tag($0) }
+                        }.pickerStyle(.segmented)
+                    }
+                    let visibleEmpty = (!show(.artists) || (result.artist ?? []).isEmpty)
+                        && (!show(.albums) || (result.album ?? []).isEmpty) && (!show(.songs) || (result.song ?? []).isEmpty)
+                    if !loading && error == nil && visibleEmpty { ContentUnavailableView.search(text: query) }
                     if show(.artists), let artists = result.artist, !artists.isEmpty {
                         Text(String(localized: "Исполнители")).font(.title2.bold())
                         ForEach(artists) { artist in
@@ -964,23 +1157,27 @@ struct SearchView: View {
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: String(localized: "Поиск в медиатеке"))
             .onSubmit(of: .search) { remember(query) }
             .navigationDestination(for: Album.self) { AlbumDetailView(album: $0) }
-            .task(id: query) {
+            .task(id: request) {
                 let value = query.trimmingCharacters(in: .whitespacesAndNewlines)
-                result = SearchResult(); error = nil
-                guard !value.isEmpty else { loading = false; return }
+                result = SearchResult(); error = nil; loading = false
+                guard !value.isEmpty else { return }
+                let pool = LocalLibrary.shared.songs + downloads.songs
+                let local = pool.filter { "\($0.title) \($0.artist ?? "") \($0.album ?? "")".localizedCaseInsensitiveContains(value) }
+                result.song = local
+                if library.isDemo {
+                    result.album = library.albums.filter { ($0.name + ($0.artist ?? "")).localizedCaseInsensitiveContains(value) }
+                    result.song = local + library.albums.flatMap { DemoLibrary.songs(for: $0) }.filter { $0.title.localizedCaseInsensitiveContains(value) }
+                    return
+                }
+                guard let client = library.client, !library.isOffline else { return }
                 loading = true
                 do {
                     try await Task.sleep(for: .milliseconds(300))
-                    let next: SearchResult
-                    if library.client == nil && !library.isDemo || library.isOffline {
-                        let pool = LocalLibrary.shared.songs + downloads.songs
-                        next = SearchResult(song: pool.filter { "\($0.title) \($0.artist ?? "") \($0.album ?? "")".localizedCaseInsensitiveContains(value) })
-                    } else if library.isDemo {
-                        next = SearchResult(album: library.albums.filter { ($0.name + ($0.artist ?? "")).localizedCaseInsensitiveContains(value) },
-                                            song: library.albums.flatMap { DemoLibrary.songs(for: $0) }.filter { $0.title.localizedCaseInsensitiveContains(value) })
-                    } else { next = try await library.client?.search(value) ?? SearchResult() }
+                    var remote = try await client.search(value)
                     try Task.checkCancellation()
-                    result = next; loading = false
+                    var seen = Set(local.map(\.id))
+                    remote.song = local + (remote.song ?? []).filter { seen.insert($0.id).inserted }
+                    result = remote; loading = false
                 } catch {
                     guard !Task.isCancelled else { return }
                     self.error = LibraryStore.message(error); loading = false

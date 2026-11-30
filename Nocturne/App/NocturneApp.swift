@@ -28,6 +28,10 @@ struct RootView: View {
     @State private var settings = false
     @State private var fullPlayer = false
     @State private var selectedTab = 0
+    @State private var downloadsNavigation = 0
+    @State private var sideQueue = false
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     #if targetEnvironment(macCatalyst)
     @State private var macSection = MacSection.home
     #endif
@@ -36,43 +40,21 @@ struct RootView: View {
         @Bindable var player = player
         Group {
             if library.isConnected || library.isDemo || library.onDeviceOnly {
-                Group {
-                #if targetEnvironment(macCatalyst)
-                MacLibraryShell(section: $macSection, settings: $settings, openPlayer: { fullPlayer = true })
-                #else
-                TabView(selection: $selectedTab) {
-                    NavigationStack { HomeView(settings: $settings) }
-                        .safeAreaInset(edge: .bottom, spacing: 0) { miniPlayer }
-                        .tabItem { Label(String(localized: "Главная"), systemImage: "house.fill") }.tag(0)
-                    NavigationStack { LibraryView() }
-                        .safeAreaInset(edge: .bottom, spacing: 0) { miniPlayer }
-                        .tabItem { Label(String(localized: "Медиатека"), systemImage: "square.stack.fill") }.tag(1)
-                    NavigationStack { SearchView() }
-                        .safeAreaInset(edge: .bottom, spacing: 0) { miniPlayer }
-                        .tabItem { Label(String(localized: "Поиск"), systemImage: "magnifyingglass") }.tag(2)
-                }
-                #endif
-                }
-                .task { await library.refresh() }
-                .safeAreaInset(edge: .top, spacing: 0) {
-                    if !player.network.isOnline {
-                        Button {
-                            UserDefaults.standard.set(LibraryView.Category.downloads.rawValue, forKey: "library.category")
-                            #if targetEnvironment(macCatalyst)
-                            macSection = .library(.downloads)
-                            #else
-                            selectedTab = 1
-                            #endif
-                        } label: {
-                            Label(downloads.items.isEmpty ? String(localized: "Нет сети") : String(localized: "Нет сети · открыть загрузки"), systemImage: "wifi.slash")
-                                .font(.footnote.weight(.medium)).frame(maxWidth: .infinity).padding(.vertical, 6)
-                        }.background(.orange.opacity(0.85)).foregroundStyle(.black)
-                            .transition(.move(edge: .top))
-                    }
-                }
-                .safeAreaInset(edge: .top, spacing: 0) {
+                VStack(spacing: 0) {
+                    if library.isOffline { offlineHeader }
                     if let remote = player.remoteQueue { RemoteQueueBanner(remote: remote) }
+                    #if targetEnvironment(macCatalyst)
+                    MacLibraryShell(section: $macSection, settings: $settings, openPlayer: { fullPlayer = true })
+                    #else
+                    mobileLibrary
+                        .inspector(isPresented: $sideQueue) {
+                            QueueView(onClose: { sideQueue = false }).appStores(library, player, downloads)
+                                .inspectorColumnWidth(min: 280, ideal: 320, max: 400)
+                        }
+                    #endif
                 }
+                .id(library.client?.credentials.account ?? (library.isDemo ? "demo" : "device"))
+                .task { if !library.isLoading { await library.refresh() } }
                 .animation(.default, value: player.network.isOnline)
                 .animation(.default, value: player.remoteQueue?.changed)
             } else { ConnectionView(isInitial: true) }
@@ -92,8 +74,8 @@ struct RootView: View {
             // Audio files shared to the app ("Open in Nocturne Player") go to the on-device library.
             if url.isFileURL {
                 Task {
-                    let added = await LocalLibrary.shared.importItems([url])
-                    player.show(added > 0 ? String(localized: "Добавлено на \(Device.name): \(added)") : String(localized: "Новых треков не найдено"))
+                    let result = await LocalLibrary.shared.importItems([url])
+                    player.show(result.message)
                 }
                 return
             }
@@ -111,6 +93,7 @@ struct RootView: View {
             // Files may have been added in Finder/Files meanwhile; the server may be back.
             Task { await LocalLibrary.shared.scan() }
             if library.isOffline { Task { await library.refresh() } }
+            else { Task { await library.refreshPinnedPlaylists() } }
         }
         #if DEBUG
         .task {
@@ -150,15 +133,70 @@ struct RootView: View {
         .preferredColorScheme(Appearance.shared.colorScheme)
         .fontDesign(Appearance.shared.roundedFont ? .rounded : .default)
         .tint(Theme.accent)
+        .onChange(of: WidgetAccentPair(color: Theme.accent), initial: true) { _, pair in pair.syncIfNeeded() }
         .overlay(alignment: .top) { if let notice = player.notice, !fullPlayer { Toast(text: notice).padding(.top, 8) } }
         .animation(.spring(duration: 0.3), value: player.notice)
     }
 
-    @ViewBuilder private var miniPlayer: some View {
-        if player.current != nil {
-            MiniPlayer(open: { fullPlayer = true }).padding(.horizontal, 12).padding(.bottom, 6)
+    private var offlineHeader: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "wifi.slash")
+            Text(player.network.isOnline ? String(localized: "Нет связи с сервером") : String(localized: "Нет сети"))
+            Spacer()
+            if !downloads.items.isEmpty {
+                Button(String(localized: "Загрузки")) {
+                    UserDefaults.standard.set(LibraryView.Category.downloads.rawValue, forKey: "library.category")
+                    #if targetEnvironment(macCatalyst)
+                    macSection = .library(.downloads)
+                    #else
+                    downloadsNavigation += 1
+                    selectedTab = 1
+                    #endif
+                }.foregroundStyle(Theme.accent).accessibilityIdentifier("offline.downloads")
+            }
+        }.font(.footnote.weight(.medium)).foregroundStyle(Theme.secondary)
+            .padding(.horizontal, 16).frame(minHeight: 36)
+            .background(Theme.surface, ignoresSafeAreaEdges: [])
+    }
+
+    #if !targetEnvironment(macCatalyst)
+    private var openSideQueue: (() -> Void)? {
+        sizeClass == .regular ? { sideQueue.toggle() } : nil
+    }
+    @ViewBuilder private var mobileLibrary: some View {
+        if #available(iOS 26.1, *), !reduceTransparency {
+            tabs(nativeAccessory: true)
+                .tabViewBottomAccessory(isEnabled: player.current != nil) { MiniPlayer(nativeAccessory: true, openQueue: openSideQueue, open: { fullPlayer = true }) }
+        } else if #available(iOS 26.0, *), !reduceTransparency {
+            tabs(nativeAccessory: true)
+                .tabViewBottomAccessory {
+                    if player.current != nil { MiniPlayer(nativeAccessory: true, openQueue: openSideQueue, open: { fullPlayer = true }) }
+                }
+        } else {
+            tabs(nativeAccessory: false)
         }
     }
+
+    private func tabs(nativeAccessory: Bool) -> some View {
+        TabView(selection: $selectedTab) {
+            NavigationStack { HomeView(settings: $settings) }
+                .safeAreaInset(edge: .bottom, spacing: 0) { legacyMiniPlayer(enabled: !nativeAccessory) }
+                .tabItem { Label(String(localized: "Главная"), systemImage: "house.fill") }.tag(0)
+            NavigationStack { LibraryView() }.id(downloadsNavigation)
+                .safeAreaInset(edge: .bottom, spacing: 0) { legacyMiniPlayer(enabled: !nativeAccessory) }
+                .tabItem { Label(String(localized: "Медиатека"), systemImage: "square.stack.fill") }.tag(1)
+            NavigationStack { SearchView() }
+                .safeAreaInset(edge: .bottom, spacing: 0) { legacyMiniPlayer(enabled: !nativeAccessory) }
+                .tabItem { Label(String(localized: "Поиск"), systemImage: "magnifyingglass") }.tag(2)
+        }
+    }
+
+    @ViewBuilder private func legacyMiniPlayer(enabled: Bool) -> some View {
+        if enabled, player.current != nil {
+            MiniPlayer(openQueue: openSideQueue, open: { fullPlayer = true }).padding(.horizontal, 12).padding(.bottom, 6)
+        }
+    }
+    #endif
 }
 
 
@@ -176,32 +214,53 @@ struct MacLibraryShell: View {
     @Environment(LibraryStore.self) private var library
     @Environment(PlayerStore.self) private var player
     @State private var path = NavigationPath()
+    @State private var showingQueue = false
+    @State private var showingSidebar = true
     @State private var creatingPlaylist = false
     @State private var playlistName = ""
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 0) {
-                sidebar.frame(width: 270)
-                Divider()
-                NavigationStack(path: $path) {
-                    Group {
-                        switch section {
-                        case .home: HomeView(settings: $settings)
-                        case .search: SearchView()
-                        case .library(let category): LibraryView(categoryOverride: category)
-                        case .playlist(let id):
-                            if let playlist = library.playlists.first(where: { $0.id == id }) {
-                                PlaylistDetailView(playlist: playlist)
-                            } else {
-                                ContentUnavailableView(String(localized: "Плейлистов пока нет"), systemImage: "music.note.list")
+            GeometryReader { layout in
+                let canShowBothPanels = layout.size.width >= 1050
+                HStack(spacing: 0) {
+                    if showingSidebar && (!showingQueue || canShowBothPanels) {
+                        sidebar.frame(width: showingQueue || layout.size.width < 950 ? 224 : 270)
+                        Divider()
+                    }
+                    NavigationStack(path: $path) {
+                        Group {
+                            switch section {
+                            case .home: HomeView(settings: $settings)
+                            case .search: SearchView()
+                            case .library(let category): LibraryView(categoryOverride: category)
+                            case .playlist(let id):
+                                if let playlist = library.playlists.first(where: { $0.id == id }) {
+                                    PlaylistDetailView(playlist: playlist)
+                                } else {
+                                    ContentUnavailableView(String(localized: "Плейлистов пока нет"), systemImage: "music.note.list")
+                                }
                             }
                         }
+                        .toolbar {
+                            ToolbarItem(placement: .topBarLeading) {
+                                Button {
+                                    if showingQueue && !canShowBothPanels {
+                                        showingQueue = false; showingSidebar = true
+                                    } else { showingSidebar.toggle() }
+                                } label: { Image(systemName: "sidebar.left") }
+                                    .accessibilityLabel(String(localized: "Боковая панель"))
+                            }
+                        }
+                    }.id(section)
+                    if showingQueue {
+                        Divider()
+                        QueueView(onClose: { showingQueue = false }).frame(width: min(340, max(280, layout.size.width * 0.30)))
                     }
-                }.id(section)
+                }
             }
             Divider()
-            MacPlayerBar(open: openPlayer)
+            MacPlayerBar(openQueue: { showingQueue.toggle() }, open: openPlayer)
         }
         .background(Theme.background)
         .onChange(of: section) { _, _ in path = NavigationPath() }
@@ -210,7 +269,7 @@ struct MacLibraryShell: View {
         }
         .task {
             for scene in UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }) {
-                scene.sizeRestrictions?.minimumSize = CGSize(width: 1000, height: 700)
+                scene.sizeRestrictions?.minimumSize = CGSize(width: 760, height: 580)
             }
         }
         .alert(String(localized: "Новый плейлист"), isPresented: $creatingPlaylist) {
@@ -282,7 +341,7 @@ struct MacLibraryShell: View {
         .font(.system(size: 17))
         .buttonStyle(.plain)
         .foregroundStyle(Theme.primary)
-        .background(Theme.surface.opacity(0.65))
+        .background(Theme.surface)
     }
 
     private func sidebarLabel(_ title: String, _ icon: String) -> some View {
@@ -296,7 +355,8 @@ struct MacLibraryShell: View {
     private func navigationButton(_ destination: MacSection, _ title: String, _ icon: String, id: String) -> some View {
         Button { section = destination } label: {
             sidebarLabel(title, icon)
-                .background(section == destination ? Theme.primary.opacity(0.1) : .clear, in: RoundedRectangle(cornerRadius: 6))
+                .foregroundStyle(section == destination ? Theme.accent : Theme.primary)
+                .background(section == destination ? Theme.accent.opacity(0.14) : .clear, in: RoundedRectangle(cornerRadius: Theme.radius(8)))
         }
         .accessibilityAddTraits(section == destination ? .isSelected : [])
         .accessibilityIdentifier("mac.sidebar.\(id)")
@@ -320,14 +380,34 @@ struct ConnectionView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 28) {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: Theme.radius(28)).fill(Theme.accent.opacity(0.12)).frame(width: 86, height: 86)
-                        Image(systemName: "waveform").font(.system(size: 37, weight: .light)).foregroundStyle(Theme.accent)
-                    }.padding(.top, 35)
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text(String(localized: "Твоя музыка.\nТвоё пространство.")).font(.system(size: 34, weight: .bold, design: .rounded))
-                        Text(String(localized: "Подключи Navidrome и забери любимую музыку с собой."))
-                            .foregroundStyle(Theme.secondary).font(.body)
+                    if isInitial {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: Theme.radius(28)).fill(Theme.accent.opacity(0.12)).frame(width: 86, height: 86)
+                            Image(systemName: "waveform").font(.system(size: 37, weight: .light)).foregroundStyle(Theme.accent)
+                        }.padding(.top, 35)
+                        VStack(alignment: .leading, spacing: 12) {
+                            Text(String(localized: "Твоя музыка.\nТвоё пространство.")).font(.system(size: 34, weight: .bold, design: .rounded))
+                            Text(String(localized: "Слушай файлы с устройства или подключи свою медиатеку Navidrome."))
+                                .foregroundStyle(Theme.secondary).font(.body)
+                        }
+                    } else {
+                        Text(String(localized: "Подключить Navidrome")).font(.title.bold())
+                    }
+                    if !adding && !library.isConnected {
+                        Button {
+                            player.stop(); library.useOnDevice(); closeIfPresented()
+                            AddMusicCoordinator.shared.request = .files
+                        } label: {
+                            Label(String(localized: "Открыть файлы с устройства"), systemImage: "folder")
+                                .frame(maxWidth: .infinity, minHeight: 48)
+                        }.buttonStyle(.bordered).disabled(busy)
+                        Button {
+                            Log.library.notice("Demo entry requested")
+                            player.stop(); library.useDemo(); closeIfPresented()
+                        } label: {
+                            Text(String(localized: "Посмотреть демоверсию"))
+                                .frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
+                        }.buttonStyle(.plain).foregroundStyle(Theme.accent).disabled(busy)
                     }
                     VStack(spacing: 16) {
                         field(String(localized: "Адрес сервера")) { TextField("https://music.example.com", text: $server).keyboardType(.URL).textContentType(.URL) }
@@ -342,7 +422,7 @@ struct ConnectionView: View {
                         Task {
                             do {
                                 try await library.connect(server: server, username: username, password: password)
-                                player.stop(); password = ""; closeIfPresented()
+                                password = ""; closeIfPresented()
                             } catch { self.error = LibraryStore.message(error) }
                             busy = false
                         }
@@ -352,23 +432,7 @@ struct ConnectionView: View {
                     }.disabled(busy || server.isEmpty || username.isEmpty || password.isEmpty)
                     Label(String(localized: "Пароль хранится в Связке ключей на этом устройстве."), systemImage: "lock.shield")
                         .font(.caption).foregroundStyle(Theme.secondary)
-                    if adding {
-                        EmptyView()
-                    } else if !library.isConnected {
-                        Button {
-                            player.stop(); library.useOnDevice(); closeIfPresented()
-                        } label: {
-                            Text(String(localized: "Слушать музыку с \(Device.name)"))
-                                .frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
-                        }.buttonStyle(.plain).foregroundStyle(Theme.accent).disabled(busy)
-                        Button {
-                            Log.library.notice("Demo entry requested")
-                            player.stop(); library.useDemo(); closeIfPresented()
-                        } label: {
-                            Text(String(localized: "Посмотреть демоверсию"))
-                                .frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
-                        }.buttonStyle(.plain).foregroundStyle(Theme.accent).disabled(busy)
-                    } else {
+                    if !adding && library.isConnected {
                         Button(String(localized: "Отключить сервер"), role: .destructive) {
                             do { try library.disconnect(); player.stop(); closeIfPresented() }
                             catch { self.error = LibraryStore.message(error) }

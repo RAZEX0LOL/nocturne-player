@@ -1,9 +1,5 @@
 @import "tailwindcss";
 
-/*
- * Цвета — переменные, а не константы: на Windows их подменяет оформление Fluent (Mica, системный
- * акцент), на Mac и Linux остаются цвета приложения на iPhone — тёмная база и фиолетовый акцент.
- */
 @theme inline {
   --color-base: var(--base);
   --color-layer: var(--layer);
@@ -19,21 +15,21 @@
 
 :root {
   color-scheme: dark;
-  --base: #0b0b10;
-  --layer: #0b0b10;
-  --surface: #16161f;
-  --surface-strong: #1f1f2b;
-  --stroke: #1f1f2b;
-  --accent: #a78bfa;
-  --accent-text: #a78bfa;
-  --on-accent: #0b0b10;
-  --primary: #f4f4f8;
-  --secondary: #9a9aad;
-  --control: #1f1f2b;
-  --control-hover: #2a2a38;
-  --control-pressed: #191922;
+  --base: #151720;
+  --layer: #151720;
+  --surface: #1d202c;
+  --surface-strong: #292c3a;
+  --stroke: #373b4b;
+  --accent: #9698ff;
+  --accent-text: #9698ff;
+  --on-accent: #111329;
+  --primary: #f3f4fb;
+  --secondary: #b2b7ca;
+  --control: #292c3a;
+  --control-hover: #353a4c;
+  --control-pressed: #232632;
   --control-stroke: transparent;
-  --overlay: #16161f;
+  --overlay: #1d202c;
   --radius-control: 0.75rem;
   --radius-card: 0.75rem;
   --radius-overlay: 1rem;
@@ -41,9 +37,9 @@
   --card: 176px;
   /* «Чернила» для полупрозрачных наложений: белые на тёмном фоне, чёрные на светлом. */
   --ink: 255 255 255;
-  --thumb: var(--thumb);
-  --solid: #202020;
-  --info-bg: rgb(39 39 39 / 0.9);
+  --thumb: #ffffff;
+  --solid: #1d202c;
+  --info-bg: #292c3a;
   --warning-bg: #433519;
   --error-bg: #442726;
   --warning-icon: #fce100;
@@ -51,54 +47,45 @@
   --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 4.5 6 8l3.5-3.5' fill='none' stroke='white' stroke-opacity='.8' stroke-width='1.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
 }
 
-/*
- * Windows 11: токены Fluent 2 из тёмной темы WinUI. Слои полупрозрачные: под окном Mica, и
- * обои рабочего стола еле заметно просвечивают, как у «Параметров» и «Медиаплеера».
- */
 :root[data-platform="windows"] {
-  --base: #202020;
-  --layer: #272727;
-  --surface: rgb(255 255 255 / 0.0512);
-  --surface-strong: rgb(255 255 255 / 0.0837);
-  --stroke: rgb(255 255 255 / 0.0698);
-  --accent: #60cdff;
-  --accent-text: #99ebff;
-  --on-accent: #000000;
-  --primary: #ffffff;
-  --secondary: rgb(255 255 255 / 0.786);
-  --control: rgb(255 255 255 / 0.0605);
-  --control-hover: rgb(255 255 255 / 0.0837);
-  --control-pressed: rgb(255 255 255 / 0.0326);
-  --control-stroke: rgb(255 255 255 / 0.093);
-  --overlay: #2c2c2c;
   --radius-control: 4px;
   --radius-card: 8px;
   --radius-overlay: 8px;
   --font: "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
 }
 
-/*
- * macOS: как «Музыка» Apple — боковая панель из системного стекла (vibrancy), содержимое на
- * обычном тёмном фоне окна, акцент из «Системных настроек», шрифт SF и размеры 13 pt.
- */
 :root[data-platform="macos"] {
-  --base: #1e1e1e;
-  --layer: #1e1e1e;
-  --surface: rgb(255 255 255 / 0.05);
-  --surface-strong: rgb(255 255 255 / 0.1);
-  --stroke: rgb(255 255 255 / 0.08);
-  --accent: #0a84ff;
-  --accent-text: #409cff;
-  --on-accent: #ffffff;
-  --control: rgb(255 255 255 / 0.1);
-  --control-hover: rgb(255 255 255 / 0.15);
-  --control-pressed: rgb(255 255 255 / 0.22);
-  --control-stroke: transparent;
-  --overlay: #2a2a2a;
   --radius-control: 6px;
   --radius-card: 10px;
   --radius-overlay: 12px;
   --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --ink: 0 0 0;
+  --base: #f8f9fd;
+  --layer: #f8f9fd;
+  --surface: #eef0f7;
+  --surface-strong: #e2e5f0;
+  --stroke: #d2d6e4;
+  --accent: #514bca;
+  --accent-text: #514bca;
+  --on-accent: #ffffff;
+  --primary: #202231;
+  --secondary: #555d72;
+  --control: #e2e5f0;
+  --control-hover: #d9ddec;
+  --control-pressed: #ebedf4;
+  --overlay: #eef0f7;
+  --thumb: #ffffff;
+  --solid: #eef0f7;
+  --info-bg: #ffffff;
+  --warning-bg: #fff4ce;
+  --error-bg: #fde7e9;
+  --warning-icon: #9d5d00;
+  --error-icon: #c42b1c;
+  --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 4.5 6 8l3.5-3.5' fill='none' stroke='black' stroke-opacity='.65' stroke-width='1.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
 }
 
 /* Системный акцент знает только WebKit: цвет из «Системных настроек» Mac. */
@@ -108,88 +95,10 @@
   --on-accent: #ffffff;
 }
 
-/* Окно Mac прозрачное: под боковой панелью — системное стекло. */
-:root[data-platform="macos"].vibrancy {
-  --base: transparent;
-}
 
-/* Mica рисует сама система: окну остаётся не закрывать её непрозрачным фоном. */
-:root[data-platform="windows"].mica {
-  --base: transparent;
-  --layer: rgb(58 58 58 / 0.3);
-}
-
-/*
- * Темы. «Как в системе» превращается в светлую или тёмную ещё в theme.ts, здесь — только три.
- * Светлая — на каждой системе своя: Fluent на Windows, «Музыка» на Mac, фирменная на Linux.
- * OLED-чёрная — настоящий #000: пиксели OLED-экрана в нём не светятся вовсе.
- */
-:root[data-theme="light"] {
-  color-scheme: light;
-  --ink: 0 0 0;
-  --base: #f6f6f9;
-  --layer: #f6f6f9;
-  --surface: #ffffff;
-  --surface-strong: #ececf3;
-  --stroke: #e2e2ea;
-  --accent: #8b5cf6;
-  --accent-text: #6d28d9;
-  --on-accent: #ffffff;
-  --primary: #15151d;
-  --secondary: #66667a;
-  --control: #ececf3;
-  --control-hover: #e2e2eb;
-  --control-pressed: #f3f3f7;
-  --overlay: #ffffff;
-  --thumb: #ffffff;
-  --solid: #f3f3f3;
-  --info-bg: #ffffff;
-  --warning-bg: #fff4ce;
-  --error-bg: #fde7e9;
-  --warning-icon: #9d5d00;
-  --error-icon: #c42b1c;
-  --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 4.5 6 8l3.5-3.5' fill='none' stroke='black' stroke-opacity='.65' stroke-width='1.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
-}
-
-:root[data-platform="windows"][data-theme="light"] {
-  --base: #f3f3f3;
-  --layer: #f9f9f9;
-  --surface: rgb(255 255 255 / 0.7);
-  --surface-strong: rgb(0 0 0 / 0.0373);
-  --stroke: rgb(0 0 0 / 0.0578);
-  --accent: #005fb8;
-  --accent-text: #003e92;
-  --primary: rgb(0 0 0 / 0.8956);
-  --secondary: rgb(0 0 0 / 0.6063);
-  --control: rgb(255 255 255 / 0.7);
-  --control-hover: rgb(249 249 249 / 0.5);
-  --control-pressed: rgb(249 249 249 / 0.3);
-  --control-stroke: rgb(0 0 0 / 0.0578);
-  --overlay: #f9f9f9;
-}
-:root[data-platform="windows"][data-theme="light"].mica {
-  --base: transparent;
-  --layer: rgb(255 255 255 / 0.5);
-}
-
-:root[data-platform="macos"][data-theme="light"] {
-  --base: #f5f5f7;
-  --layer: #ffffff;
-  --surface: rgb(0 0 0 / 0.03);
-  --surface-strong: rgb(0 0 0 / 0.06);
-  --stroke: rgb(0 0 0 / 0.1);
-  --accent: #007aff;
-  --accent-text: #0066d6;
-  --primary: #1d1d1f;
-  --secondary: rgb(0 0 0 / 0.55);
-  --control: rgb(0 0 0 / 0.05);
-  --control-hover: rgb(0 0 0 / 0.08);
-  --control-pressed: rgb(0 0 0 / 0.12);
-  --overlay: #ffffff;
-}
-:root[data-platform="macos"][data-theme="light"].vibrancy {
-  --base: transparent;
-}
+/* Стекло рисует система под боковой панелью, основное полотно сохраняет цвет темы. */
+:root[data-platform="macos"].vibrancy,
+:root[data-platform="windows"].mica { --base: transparent; }
 
 :root[data-theme="black"],
 :root[data-theme="black"].mica,
@@ -261,7 +170,7 @@ a {
 
 /* Значки Windows — системный шрифт значков. */
 .fluent-icon {
-  font-family: "Segoe Fluent Icons", "Segoe MDL2 Assets";
+  font-family: "Nocturne Windows Icons", "Segoe Fluent Icons", "Segoe MDL2 Assets";
   font-style: normal;
   font-weight: normal;
   line-height: 1;
@@ -721,7 +630,7 @@ body.dragging-songs * {
   :root[data-platform="windows"] .field:focus {
     box-shadow: inset 0 -2px 0 var(--accent);
     border-bottom-color: transparent;
-    background: rgb(30 30 30 / 0.7);
+    background: var(--surface);
   }
 
   /* Выпадающий список: системный, но закрытый вид — как ComboBox. */
@@ -1028,4 +937,115 @@ body.dragging-songs * {
 /* Скруглённый шрифт (только Mac: SF Rounded — системный шрифт, его не нужно везти с собой). */
 :root.font-rounded body {
   font-family: ui-rounded, 'SF Pro Rounded', -apple-system, system-ui, sans-serif;
+}
+
+.library-nav {
+  width: clamp(190px, 17vw, 236px);
+  background: color-mix(in srgb, var(--surface) 80%, transparent);
+  border-inline-end: 1px solid var(--stroke);
+}
+.library-brand { color: var(--primary); font-size: 17px; font-weight: 750; letter-spacing: -.045em; }
+.library-brand span { color: var(--secondary); font-weight: 550; }
+.library-nav .nav-item[aria-current="page"] {
+  color: var(--accent-text);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+.workspace { position: relative; }
+.workspace main { container: library / inline-size; }
+.workspace main > .page-enter { padding-inline: clamp(18px, 3.6cqi, 48px); }
+.page-title, .section-title { letter-spacing: -.035em; font-weight: 700; }
+.page-title { font-size: clamp(28px, 4.5cqi, 44px); line-height: 1.12; }
+.album-hero, .featured-album > .group {
+  border-radius: var(--radius-overlay);
+  background: linear-gradient(114deg, color-mix(in srgb, var(--accent) 14%, var(--surface)), color-mix(in srgb, var(--accent) 4%, var(--surface)) 60%, var(--surface));
+}
+.album-hero {
+  display: flex; align-items: center; gap: clamp(32px, 5cqi, 70px); padding: clamp(16px, 2.8cqi, 36px);
+}
+.album-sleeve { flex: none; position: relative; isolation: isolate; width: clamp(138px, min(27cqi, 34vh), 285px); }
+.album-sleeve::before {
+  content: ''; position: absolute; z-index: -1; inset: 4% -12% 4% 20%; border-radius: 50%;
+  border: 1px solid #424651;
+  background: repeating-radial-gradient(circle, transparent 0 1px, #949aaf32 1.4px 2px, transparent 2px 3px),
+    conic-gradient(from -20deg, #191a20, #393d4a 13%, #111218 27%, #424651 44%, #191a20 73%, #4a4e5c 86%, #15161c);
+}
+.sleeve-art { display: flex; border-radius: 4px; box-shadow: 1px 7px 17px #090c184a; }
+.album-details { min-width: 0; }
+.album-kicker { display: flex; align-items: center; gap: 8px; color: var(--secondary); font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: .15em; }
+.album-kicker::before { content: ''; width: 18px; height: 2px; background: var(--accent); }
+.album-title { margin: .2em 0 .15em; font-size: clamp(32px, 6.6cqi, 84px); line-height: 1.03; letter-spacing: -.055em; font-weight: 740; overflow-wrap: anywhere; }
+.album-artist { font-size: clamp(15px, 2cqi, 22px); font-weight: 600; text-align: start; overflow-wrap: anywhere; }
+.album-metadata { margin-top: 4px; color: var(--secondary); font-size: 12px; }
+.album-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: clamp(14px, 2.2cqi, 26px); }
+.album-actions .btn { min-height: 36px; padding-inline: 13px; border-radius: 99px; font-size: 13px; font-weight: 600; }
+.album-actions .btn:not(.btn-accent) { border-color: var(--stroke); }
+.album-heart[aria-pressed="true"] { color: var(--accent-text); }
+.album-tracks > h2 { margin-bottom: 12px; }
+.album-tracks .song-table { border-inline: 0; background: transparent; padding-inline: 0; }
+.album-tracks .song-row { border-bottom: 1px solid var(--stroke); }
+.album-tracks .song-row .block.truncate:first-child { font-weight: 600; }
+.featured-album > .group > button:first-child {
+  display: grid; grid-template: auto auto / clamp(92px, 16cqi, 176px) minmax(0, 1fr); column-gap: clamp(18px, 3.5cqi, 48px); padding: 18px;
+}
+.featured-album > .group > button:first-child > :first-child { grid-row: span 2; margin: 0; }
+.featured-album .font-medium { align-self: end; font-size: clamp(21px, 4cqi, 42px); font-weight: 720; letter-spacing: -.045em; }
+.featured-album > .group > button:last-child { bottom: 24px; right: 24px; }
+.playback-bar {
+  flex: none; display: grid; grid-template-columns: minmax(0, 1fr) minmax(175px, 1.25fr) auto; gap: clamp(8px, 1.8vw, 32px);
+  align-items: center; min-height: 72px; padding: 8px clamp(8px, 1.5vw, 24px); border-top: 1px solid var(--stroke); background: var(--surface);
+}
+.playback-primary { background: var(--primary); color: var(--layer); }
+.playback-primary:hover { background: var(--accent); color: var(--on-accent); }
+.volume-slider { width: clamp(34px, 6vw, 102px); }
+.queue-panel { width: clamp(236px, 25vw, 360px); }
+.queue-current { padding: 10px; border-radius: var(--radius-card); background: color-mix(in srgb, var(--accent) 10%, var(--surface)); }
+.stage-body { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: clamp(22px, 5vw, 82px); padding: 12px clamp(20px, 5vw, 80px) clamp(18px, 4vh, 50px); }
+.stage-width { max-width: min(30rem, 46vh); }
+.stage-track { gap: clamp(10px, 2.7vh, 28px); }
+.stage-title { font-size: clamp(21px, 2.7vw, 40px); line-height: 1.12; }
+.stage-side { padding-block: 12px; padding-inline-end: 6px; }
+.accent-choices { display: flex; flex-wrap: wrap; gap: 5px; }
+.accent-choice { display: inline-flex; position: relative; align-items: center; gap: 6px; border: 1px solid var(--stroke); border-radius: var(--radius-control); background: var(--control); padding: 6px 10px; }
+.accent-choice input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.accent-choice:has(:checked) { color: var(--accent-text); border-color: var(--accent-text); background: var(--surface); }
+.accent-choice:focus-within { outline: 2px solid var(--accent-text); outline-offset: 2px; }
+.accent-dot { width: 11px; height: 11px; border-radius: 50%; background: var(--dot-dark); }
+[data-theme="light"] .accent-dot { background: var(--dot-light); }
+
+@container library (max-width: 540px) {
+  .album-hero { flex-wrap: wrap; gap: 14px; }
+  .album-sleeve { width: min(45%, 156px); }
+  .album-details { flex: 1 1 210px; }
+  .album-actions .btn { min-height: 32px; padding-inline: 10px; }
+  .song-table .song-row, .song-table > div { gap: 5px; padding-inline: 2px; }
+}
+@media (max-width: 900px) {
+  .library-nav { width: 70px; }
+  .library-nav .nav-item { justify-content: center; padding-inline: 1px; }
+  .library-nav .nav-item > span:last-child, .library-brand, .library-nav [data-user-content] > div:first-child > span { display: none; }
+  .library-nav [data-tauri-drag-region], .library-nav [data-user-content] > div:first-child { justify-content: center; }
+  .playback-bar .icon-btn { width: 30px; }
+  .playback-bar > div { gap: 4px; }
+  .workspace > aside { position: absolute; z-index: 12; inset: 0 0 0 auto; width: min(340px, 72%); background: var(--surface); box-shadow: -8px 0 32px #090c1838; }
+}
+@media (max-width: 650px) {
+  .playback-bar { grid-template-columns: minmax(0, 1fr) auto; }
+  .playback-bar > div:nth-child(2) { grid-column: 1 / -1; grid-row: 2; }
+  .stage-body { gap: 14px; padding-inline: 12px; }
+  .stage-body .stage-track .gap-4 { gap: 2px; }
+}
+
+/* В контрастной теме Windows браузер убирает подложки и тени выделения. */
+@media (forced-colors: active) {
+  :focus-visible, .song-table:focus-visible {
+    outline: 2px dashed CanvasText;
+    outline-offset: -2px;
+  }
+  .song-row[aria-selected="true"] {
+    outline: 2px solid Highlight;
+    outline-offset: -3px;
+  }
+  .library-nav .nav-item[aria-current="page"] {
+    border-inline-start: 4px solid Highlight;
+  }
 }

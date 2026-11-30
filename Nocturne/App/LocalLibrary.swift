@@ -33,6 +33,7 @@ final class LocalLibrary {
         var song: Song
         var added: Date
         var size: Int
+        var modified: Date?
     }
 
     private(set) var tracks: [String: Track] = [:]
@@ -71,37 +72,62 @@ final class LocalLibrary {
         artworkFolder.appendingPathComponent(id.replacingOccurrences(of: idPrefix, with: "") + ".img")
     }
 
-    /// Copies picked files (or whole folders) into Music and indexes them. Returns the number of new tracks.
-    @discardableResult
-    func importItems(_ urls: [URL]) async -> Int {
-        isImporting = true
-        defer { isImporting = false }
-        let before = tracks.count
-        await Task.detached(priority: .userInitiated) { Self.copyIntoLibrary(urls) }.value
-        await scan()
-        return tracks.count - before
+    struct ImportResult: Sendable {
+        var added = 0
+        var skipped = 0
+        var failed = 0
+        @MainActor var message: String {
+            if skipped == 0 && failed == 0 {
+                return added == 0 ? String(localized: "Новых треков не найдено") : String(localized: "Добавлено на \(Device.name): \(added)")
+            }
+            return String(localized: "Добавлено: \(added) · Уже есть: \(skipped) · Ошибки: \(failed)")
+        }
     }
 
-    /// Syncs the index with the Music folder: picks up files added through Files/Finder, drops deleted ones.
+    private actor ImportWorker {
+        func copy(_ urls: [URL]) -> ImportResult { LocalLibrary.copyIntoLibrary(urls) }
+    }
+    private let worker = ImportWorker()
+    @ObservationIgnored private var importCount = 0
+    @ObservationIgnored private var scanGeneration = 0
+
+    @discardableResult
+    func importItems(_ urls: [URL]) async -> ImportResult {
+        importCount += 1
+        isImporting = true
+        defer { importCount -= 1; isImporting = importCount > 0 }
+        let result = await worker.copy(urls)
+        await scan()
+        return result
+    }
+
     func scan() async {
-        let paths = await Task.detached(priority: .utility) { Self.audioPaths() }.value
-        let present = Set(paths)
-        var changed = false
-        for (id, track) in tracks where !present.contains(track.path) {
-            tracks[id] = nil
-            try? FileManager.default.removeItem(at: Self.artworkURL(for: id))
+        scanGeneration += 1
+        let generation = scanGeneration
+        let files = await Task.detached(priority: .utility) { Self.audioFiles() }.value
+        guard generation == scanGeneration, let files else { return }
+        let previous = Dictionary(uniqueKeysWithValues: tracks.values.map { ($0.path, $0) })
+        var updated = tracks.filter { files[$0.value.path] != nil }
+        var changed = updated.count != tracks.count
+        for (path, stamp) in files {
+            let old = previous[path]
+            if let old, old.size == stamp.size, old.modified == stamp.modified { continue }
+            var track = await Task.detached(priority: .utility) { await Self.readTrack(path: path) }.value
+            guard generation == scanGeneration else { return }
+            track.added = old?.added ?? track.added
+            track.modified = stamp.modified
+            updated[track.song.id] = track
             changed = true
         }
-        let known = Set(tracks.values.map(\.path))
-        for path in paths where !known.contains(path) {
-            let track = await Task.detached(priority: .utility) { await Self.readTrack(path: path) }.value
-            tracks[track.song.id] = track
-            changed = true
+        if changed {
+            for id in tracks.keys where updated[id] == nil { try? FileManager.default.removeItem(at: Self.artworkURL(for: id)) }
+            tracks = updated
+            save()
         }
-        if changed { save() }
     }
 
     func remove(_ songs: [Song]) {
+        scanGeneration += 1
         for song in songs {
             guard let track = tracks.removeValue(forKey: song.id) else { continue }
             try? FileManager.default.removeItem(at: Self.musicFolder.appendingPathComponent(track.path))
@@ -117,47 +143,66 @@ final class LocalLibrary {
 
     // MARK: - File work (off the main actor)
 
-    private nonisolated static func copyIntoLibrary(_ urls: [URL]) {
+    private nonisolated static func copyIntoLibrary(_ urls: [URL]) -> ImportResult {
         let fm = FileManager.default
+        var result = ImportResult()
+        var bySize: [Int: [URL]] = [:]
+        for (path, stamp) in audioFiles() ?? [:] {
+            bySize[stamp.size, default: []].append(musicFolder.appendingPathComponent(path))
+        }
+        var importer = AudioFileImport(filesBySize: bySize)
+        let root = musicFolder.resolvingSymlinksInPath().standardizedFileURL.path
+        func copy(_ file: URL, to destination: URL) {
+            guard audioExtensions.contains(file.pathExtension.lowercased()) else { return }
+            do {
+                if try importer.copy(file, to: destination, within: musicFolder) { result.added += 1 }
+                else { result.skipped += 1 }
+            } catch { result.failed += 1 }
+        }
         for url in urls {
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-            // Already inside the library (opened in place from Files): nothing to copy.
-            if url.standardizedFileURL.path.hasPrefix(musicFolder.standardizedFileURL.path) { continue }
-            var isDirectory: ObjCBool = false
-            guard fm.fileExists(atPath: url.path, isDirectory: &isDirectory) else { continue }
-            if isDirectory.boolValue {
-                let target = uniqueURL(musicFolder.appendingPathComponent(url.lastPathComponent, isDirectory: true))
-                let files = (fm.enumerator(at: url, includingPropertiesForKeys: nil)?.allObjects as? [URL] ?? [])
-                    .filter { audioExtensions.contains($0.pathExtension.lowercased()) }
-                for file in files {
-                    let relative = file.path.replacingOccurrences(of: url.path + "/", with: "")
-                    let destination = target.appendingPathComponent(relative)
-                    try? fm.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
-                    try? fm.copyItem(at: file, to: destination)
+            var directory: ObjCBool = false
+            guard fm.fileExists(atPath: url.path, isDirectory: &directory) else { result.failed += 1; continue }
+            let path = url.resolvingSymlinksInPath().standardizedFileURL.path
+            if path == root || path.hasPrefix(root + "/") { result.skipped += 1; continue }
+            if directory.boolValue {
+                let target = musicFolder.appendingPathComponent(url.lastPathComponent)
+                let keys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey]
+                guard let walk = fm.enumerator(at: url, includingPropertiesForKeys: Array(keys), options: [.skipsHiddenFiles],
+                                               errorHandler: { _, _ in result.failed += 1; return true }) else {
+                    result.failed += 1; continue
                 }
-            } else if audioExtensions.contains(url.pathExtension.lowercased()) {
-                try? fm.copyItem(at: url, to: uniqueURL(musicFolder.appendingPathComponent(url.lastPathComponent)))
-            }
+                let prefix = url.standardizedFileURL.path + "/"
+                for case let file as URL in walk {
+                    if file.resolvingSymlinksInPath().standardizedFileURL.path == root { walk.skipDescendants(); continue }
+                    let values = try? file.resourceValues(forKeys: keys)
+                    guard values?.isRegularFile == true, values?.isSymbolicLink != true else { continue }
+                    let relative = file.standardizedFileURL.path
+                    guard relative.hasPrefix(prefix) else { continue }
+                    copy(file, to: target.appendingPathComponent(String(relative.dropFirst(prefix.count))))
+                }
+            } else { copy(url, to: musicFolder.appendingPathComponent(url.lastPathComponent)) }
         }
+        return result
     }
 
-    private nonisolated static func uniqueURL(_ url: URL) -> URL {
-        var candidate = url, index = 2
-        let base = url.deletingPathExtension().lastPathComponent, ext = url.pathExtension
-        while FileManager.default.fileExists(atPath: candidate.path) {
-            let name = ext.isEmpty ? "\(base) \(index)" : "\(base) \(index).\(ext)"
-            candidate = url.deletingLastPathComponent().appendingPathComponent(name)
-            index += 1
-        }
-        return candidate
-    }
+    private struct FileStamp: Sendable { let size: Int; let modified: Date? }
 
-    private nonisolated static func audioPaths() -> [String] {
+    private nonisolated static func audioFiles() -> [String: FileStamp]? {
         let root = musicFolder.standardizedFileURL.path + "/"
-        let files = FileManager.default.enumerator(at: musicFolder, includingPropertiesForKeys: nil)?.allObjects as? [URL] ?? []
-        return files.filter { audioExtensions.contains($0.pathExtension.lowercased()) }
-            .map { $0.standardizedFileURL.path.replacingOccurrences(of: root, with: "") }
+        let keys: Set<URLResourceKey> = [.fileSizeKey, .contentModificationDateKey, .isRegularFileKey]
+        var complete = true
+        guard let walk = FileManager.default.enumerator(at: musicFolder, includingPropertiesForKeys: Array(keys),
+            options: [.skipsHiddenFiles], errorHandler: { _, _ in complete = false; return true }) else { return nil }
+        var files: [String: FileStamp] = [:]
+        for case let url as URL in walk where audioExtensions.contains(url.pathExtension.lowercased()) {
+            let path = url.standardizedFileURL.path
+            guard path.hasPrefix(root), let values = try? url.resourceValues(forKeys: keys),
+                  values.isRegularFile == true, let size = values.fileSize else { continue }
+            files[String(path.dropFirst(root.count))] = FileStamp(size: size, modified: values.contentModificationDate)
+        }
+        return complete ? files : nil
     }
 
     /// Reads tags with AVFoundation; falls back to the file and folder names.

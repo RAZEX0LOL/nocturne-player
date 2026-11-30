@@ -54,7 +54,7 @@ export function CommandPalette({
   onMini: () => void
   onSettings: () => void
 }) {
-  const { playlists, queue, playing, client, offline } = useStore()
+  const { playlists, queue, playing, client, offline, local, downloadedSongs } = useStore()
   const [query, setQuery] = useState('')
   const [found, setFound] = useState<{ songs: Song[]; albums: Album[]; artists: Artist[] }>({ songs: [], albums: [], artists: [] })
   const [selected, setSelected] = useState(0)
@@ -62,10 +62,19 @@ export function CommandPalette({
 
   // Медиатеку спрашиваем, когда человек перестал печатать: сервер домашний, нечего его дёргать.
   useEffect(() => {
-    if (query.trim().length < 2 || !client || offline) return setFound({ songs: [], albums: [], artists: [] })
-    const timer = setTimeout(() => void client.search(query).then(setFound, () => {}), 220)
-    return () => clearTimeout(timer)
-  }, [query, client, offline])
+    const needle = query.trim().toLowerCase()
+    if (needle.length < 2) return setFound({ songs: [], albums: [], artists: [] })
+    const songs = store.matchingFiles(needle)
+    setFound({ songs, albums: [], artists: [] })
+    if (!client || offline) return
+    let active = true
+    const timer = setTimeout(() => void client.search(query).then((remote) => {
+      if (!active) return
+      const known = new Set(songs.map((song) => song.id))
+      setFound({ ...remote, songs: [...songs, ...remote.songs.filter((song) => !known.has(song.id))] })
+    }, () => {}), 220)
+    return () => { active = false; clearTimeout(timer) }
+  }, [query, client, offline, local, downloadedSongs])
 
   const commands = useMemo(() => {
     const go = (view: View) => () => {

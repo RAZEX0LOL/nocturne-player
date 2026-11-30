@@ -40,7 +40,7 @@ export function Transport({ large = false }: { large?: boolean }) {
       <button
         onClick={() => store.toggle()}
         className={`grid place-items-center rounded-full transition-transform active:scale-95 ${
-          large ? 'h-16 w-16 bg-white text-black shadow-xl hover:scale-105' : 'btn-accent mx-1 h-10 w-10'
+          large ? 'h-16 w-16 bg-white text-black shadow-xl hover:scale-105' : 'playback-primary mx-1 h-9 w-9'
         }`}
         title={playing ? t('Пауза') : t('Воспроизвести')}
         aria-label={playing ? t('Пауза') : t('Воспроизвести')}

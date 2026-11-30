@@ -28,6 +28,7 @@ futures-util = "0.3"
 tokio = { version = "1", features = ["fs", "io-util"] }
 
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service"] }
+tempfile = "3"
 
 # Обновлялка есть только там, где приложение ставят файлом: на телефонах обновления приносит магазин.
 [target."cfg(any(target_os = \"macos\", windows, target_os = \"linux\"))".dependencies]
@@ -37,12 +38,15 @@ tauri-plugin-window-state = "2"
 tauri-plugin-global-shortcut = "2"
 discord-rich-presence = "1.1.0"
 
+[target.'cfg(any(windows, target_os = "linux"))'.dependencies]
+trash = "5.4"
+
 # Mac: значки SF Symbols рисует AppKit (см. sf_symbols.rs). Версии — те же, что у Tauri.
 [target."cfg(target_os = \"macos\")".dependencies]
 base64 = "0.22"
 block2 = "0.6"
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", features = ["NSString", "NSDictionary", "NSData", "NSGeometry"] }
+objc2-foundation = { version = "0.3", features = ["NSString", "NSDictionary", "NSData", "NSGeometry", "NSFileManager", "NSURL", "NSError"] }
 objc2-app-kit = { version = "0.3", features = [
   "NSImage",
   "NSImageRep",

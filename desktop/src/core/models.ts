@@ -35,6 +35,15 @@ export interface Song {
   replayGain?: ReplayGain
 }
 
+/** Длительность относится к файлу текущего аккаунта и версии записи в каталоге. */
+export function displayDuration(song: Song, copy?: { song: Song; measuredDuration?: number }): number | undefined {
+  const seconds = copy?.measuredDuration
+  if (!copy || seconds === undefined || !Number.isFinite(seconds) || seconds <= 0 || song.streamUrl) return song.duration
+  const saved = copy.song
+  return song.id === saved.id && song.size === saved.size && song.created === saved.created &&
+    song.suffix === saved.suffix && song.duration === saved.duration ? seconds : song.duration
+}
+
 export interface Album {
   id: string
   name: string

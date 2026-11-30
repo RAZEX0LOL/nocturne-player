@@ -12,6 +12,7 @@ final class LibraryStore {
     var playlists: [MusicPlaylist] = []
     var starredSongs: [Song] = []
     var recentlyPlayed: [Album] = []
+    private(set) var newestSongs: [Song] = []
     var frequent: [Album] = []
     var discover: [Album] = []
     var isDemo = false
@@ -26,6 +27,10 @@ final class LibraryStore {
     var onDeviceOnly: Bool { didSet { UserDefaults.standard.set(onDeviceOnly, forKey: "library.onDeviceOnly") } }
     /// Track lists of albums opened before, so they can be browsed offline.
     private(set) var albumSongs: [String: [Song]] = [:]
+    private(set) var albumChecked: [String: Date] = [:]
+    private(set) var playlistSongs: [String: [Song]] = [:]
+    private(set) var pinnedPlaylists: Set<String> = []
+    private var playlistRequests: [String: UUID] = [:]
     /// All saved servers (`user@server`), for the switcher in settings.
     private(set) var accounts: [String] = []
 
@@ -44,7 +49,9 @@ final class LibraryStore {
         let arguments = ProcessInfo.processInfo.arguments
         if let flag = arguments.firstIndex(of: "--connect"), arguments.count > flag + 3,
            let credentials = try? Credentials(server: arguments[flag + 1], username: arguments[flag + 2], password: arguments[flag + 3]) {
+            clearSections(); isDemo = false; onDeviceOnly = false
             client = NavidromeClient(credentials: credentials)
+            if !accounts.contains(credentials.account) { accounts.append(credentials.account) }
             loadCache()
         }
         #endif
@@ -56,8 +63,11 @@ final class LibraryStore {
         _ = try await candidate.request("ping")
         try CredentialVault.save(credentials)
         accounts = CredentialVault.accounts
+        if client?.credentials.account != credentials.account { PlayerStore.shared.stop() }
         generation = UUID()
         client = candidate
+        PlayerStore.shared.use(candidate)
+        DownloadStore.shared.use(candidate)
         isDemo = false; onDeviceOnly = false
         clearSections()
         loadCache()
@@ -75,6 +85,8 @@ final class LibraryStore {
         generation = UUID()
         client = nil
         isDemo = true
+        onDeviceOnly = false
+        clearSections()
         albums = DemoLibrary.albums
         favorites = Array(DemoLibrary.albums.suffix(2))
         recentlyPlayed = Array(DemoLibrary.albums.prefix(3)); frequent = []; discover = DemoLibrary.albums.shuffled()
@@ -95,6 +107,7 @@ final class LibraryStore {
 
     func switchTo(_ account: String) async {
         guard account != client?.credentials.account, let credentials = CredentialVault.load(account) else { return }
+        PlayerStore.shared.stop()
         CredentialVault.setActive(account)
         activate(credentials)
         await refresh()
@@ -129,18 +142,32 @@ final class LibraryStore {
             albums = result.0
             if let starred = result.1 { favorites = starred.album ?? []; starredSongs = starred.song ?? [] }
             if let people = result.2 { artists = people.artists?.index?.flatMap { $0.artist ?? [] } ?? [] }
-            if let lists = result.3 { playlists = lists.playlists?.playlist ?? [] }
+            if let lists = result.3?.playlists { updatePlaylists(lists.playlist ?? []) }
             recentlyPlayed = personal.0 ?? recentlyPlayed; frequent = personal.1 ?? frequent; discover = personal.2 ?? discover
-            if serverUnreachable { PlayerStore.shared.flushPendingScrobbles() }
-            serverUnreachable = false
+            serverResponded()
             saveCache()
+            if albums.count == 1, let album = albums.first, Appearance.shared.visibleHome.contains(.recentlyAdded) {
+                if let songs = try? await client.songs(albumID: album.id), generation == requestGeneration {
+                    newestSongs = Array(songs.filter { $0.created != nil }
+                        .sorted { ($0.created ?? "") > ($1.created ?? "") }.prefix(5))
+                }
+            } else { newestSongs = [] }
+            guard generation == requestGeneration else { return }
+            await refreshPinnedPlaylists()
         } catch {
             guard generation == requestGeneration else { return }
             Log.library.error("Refresh failed: \(Log.describe(error), privacy: .public)")
             // Network trouble: fall back to the cached library and downloads instead of an error screen.
             if error is URLError { serverUnreachable = true; return }
+            if case MusicError.http(let status) = error, (500..<600).contains(status) { serverUnreachable = true; return }
             self.error = Self.message(error)
         }
+    }
+
+    private func serverResponded() {
+        guard serverUnreachable else { return }
+        serverUnreachable = false
+        PlayerStore.shared.flushPendingScrobbles()
     }
 
     // MARK: - Offline cache
@@ -151,6 +178,9 @@ final class LibraryStore {
         var playlists: [MusicPlaylist]
         var starredSongs: [Song]
         var albumSongs: [String: [Song]]
+        var albumChecked: [String: Date]?
+        var playlistSongs: [String: [Song]]?
+        var pinnedPlaylists: Set<String>?
     }
 
     private var cacheURL: URL? {
@@ -164,25 +194,96 @@ final class LibraryStore {
         albums = cache.albums; favorites = cache.favorites; recentlyPlayed = cache.recentlyPlayed
         frequent = cache.frequent; discover = cache.discover; artists = cache.artists
         playlists = cache.playlists; starredSongs = cache.starredSongs; albumSongs = cache.albumSongs
+        albumChecked = cache.albumChecked ?? [:]
+        playlistSongs = cache.playlistSongs ?? [:]
+        pinnedPlaylists = cache.pinnedPlaylists ?? []
     }
 
     private func saveCache() {
         guard let cacheURL else { return }
         let cache = Cache(albums: albums, favorites: favorites, recentlyPlayed: recentlyPlayed, frequent: frequent, discover: discover,
-                          artists: artists, playlists: playlists, starredSongs: starredSongs, albumSongs: albumSongs)
+                          artists: artists, playlists: playlists, starredSongs: starredSongs, albumSongs: albumSongs,
+                          albumChecked: albumChecked, playlistSongs: playlistSongs, pinnedPlaylists: pinnedPlaylists)
         try? JSONEncoder().encode(cache).write(to: cacheURL, options: .atomic)
     }
 
     /// Remembers an album's tracks for offline browsing (bounded to the most recent 300 albums).
     func cacheSongs(_ songs: [Song], albumID: String) {
+        serverResponded()
         albumSongs[albumID] = songs
-        if albumSongs.count > 300, let drop = albumSongs.keys.first(where: { $0 != albumID }) { albumSongs[drop] = nil }
+        albumChecked[albumID] = Date()
+        if albumSongs.count > 300, let drop = albumSongs.keys.filter({ $0 != albumID }).min(by: { (albumChecked[$0] ?? .distantPast) < (albumChecked[$1] ?? .distantPast) }) {
+            albumSongs[drop] = nil; albumChecked[drop] = nil
+        }
         saveCache()
+    }
+
+    var pinnedSongIDs: Set<String> {
+        Set(pinnedPlaylists.flatMap { (playlistSongs[$0] ?? []).map(\.id) })
+    }
+
+    func clearPlaylistPins() {
+        pinnedPlaylists.removeAll()
+        saveCache()
+    }
+
+    private func cancelUnneededTransfers() {
+        guard let client else { return }
+        DownloadStore.shared.use(client)
+        DownloadStore.shared.cancelOrphanedPlaylistTransfers(keeping: pinnedSongIDs, account: client.credentials.account)
+    }
+
+    func setPlaylistPinned(_ id: String, pinned: Bool) {
+        guard let client, let songs = playlistSongs[id] else { return }
+        if pinned {
+            pinnedPlaylists.insert(id)
+            DownloadStore.shared.use(client)
+            DownloadStore.shared.download(songs, forPlaylist: true)
+        } else {
+            // Ручные загрузки и файлы из других подборок остаются в «Загрузках».
+            pinnedPlaylists.remove(id)
+            cancelUnneededTransfers()
+        }
+        saveCache()
+    }
+
+    func fetchPlaylist(_ id: String) async throws {
+        guard let client else { throw MusicError.offline }
+        let generation = self.generation, request = UUID()
+        playlistRequests[id] = request
+        defer { if playlistRequests[id] == request { playlistRequests[id] = nil } }
+        guard let detail = try await client.request("getPlaylist", parameters: ["id": id]).playlist else { throw MusicError.invalidResponse }
+        guard self.generation == generation, playlistRequests[id] == request else { throw CancellationError() }
+        serverResponded()
+        let songs = detail.entry ?? []
+        playlistSongs[id] = songs
+        if playlistSongs.count > pinnedPlaylists.count + 100,
+           let drop = playlistSongs.keys.first(where: { $0 != id && !pinnedPlaylists.contains($0) }) { playlistSongs[drop] = nil }
+        saveCache()
+        if pinnedPlaylists.contains(id) {
+            DownloadStore.shared.use(client)
+            let downloads = DownloadStore.shared
+            let missing = songs.filter { song in
+                guard let item = downloads.items[song.id] else { return true }
+                return item.automatic == true
+            }
+            cancelUnneededTransfers()
+            if !missing.isEmpty { downloads.download(missing, forPlaylist: true) }
+        }
+    }
+
+    func refreshPinnedPlaylists() async {
+        let generation = self.generation
+        for id in pinnedPlaylists.sorted() {
+            guard self.generation == generation, !Task.isCancelled else { return }
+            if playlistRequests[id] == nil { try? await fetchPlaylist(id) }
+        }
     }
 
     private func clearSections() {
         albums = []; favorites = []; artists = []; playlists = []
-        starredSongs = []; recentlyPlayed = []; frequent = []; discover = []; albumSongs = [:]
+        starredSongs = []; newestSongs = []; recentlyPlayed = []; frequent = []; discover = []; albumSongs = [:]
+        albumChecked = [:]; playlistSongs = [:]; pinnedPlaylists = []; playlistRequests = [:]
     }
 
     /// Stars or unstars a song and keeps the favourites list in sync.
@@ -193,11 +294,29 @@ final class LibraryStore {
         if starred { var copy = song; copy.starred = "local"; starredSongs.insert(copy, at: 0) }
     }
 
+    func canStar(_ song: Song) -> Bool {
+        isConnected && !isOffline && !LocalLibrary.isLocal(song.id) && !song.id.hasPrefix("radio-") && !song.id.hasPrefix("radio:")
+    }
+
     func isStarred(_ song: Song) -> Bool { starredSongs.contains { $0.id == song.id } }
 
     func reloadPlaylists() async {
         guard let client else { return }
-        if let lists = try? await client.request("getPlaylists").playlists?.playlist { playlists = lists }
+        let generation = self.generation
+        if let response = try? await client.request("getPlaylists"), self.generation == generation, let lists = response.playlists {
+            updatePlaylists(lists.playlist ?? [])
+            saveCache()
+        }
+    }
+
+    private func updatePlaylists(_ lists: [MusicPlaylist]) {
+        playlists = lists
+        let ids = Set(lists.map(\.id))
+        let hasDeletedPins = !pinnedPlaylists.isSubset(of: ids)
+        pinnedPlaylists.formIntersection(ids)
+        if hasDeletedPins { cancelUnneededTransfers() }
+        playlistSongs = playlistSongs.filter { ids.contains($0.key) }
+        playlistRequests = playlistRequests.filter { ids.contains($0.key) }
     }
 
     func createPlaylist(name: String, songs: [Song]) async throws {
@@ -208,8 +327,23 @@ final class LibraryStore {
 
     func add(_ songs: [Song], to playlist: MusicPlaylist) async throws {
         guard let client else { throw MusicError.demo }
+        let generation = self.generation
+        let prior = playlistSongs[playlist.id]
         try await client.addToPlaylist(id: playlist.id, songIDs: songs.map(\.id))
-        await reloadPlaylists()
+        guard self.generation == generation else { return }
+        if pinnedPlaylists.contains(playlist.id) {
+            // updatePlaylist уже подтвердил добавление. Показываем его и ставим файлы в очередь,
+            // даже если соединение оборвётся до следующего полного чтения списка.
+            if let prior, playlistSongs[playlist.id] == prior {
+                playlistRequests[playlist.id] = nil
+                playlistSongs[playlist.id] = prior + songs
+                saveCache()
+            }
+            DownloadStore.shared.use(client)
+            DownloadStore.shared.download(songs, forPlaylist: true)
+            try? await fetchPlaylist(playlist.id)
+        }
+        if self.generation == generation { await reloadPlaylists() }
     }
 
     static func message(_ error: Error) -> String {

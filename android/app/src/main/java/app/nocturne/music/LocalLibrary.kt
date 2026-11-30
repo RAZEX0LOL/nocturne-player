@@ -5,7 +5,9 @@ import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
-import androidx.documentfile.provider.DocumentFile
+import java.io.IOException
+import java.security.MessageDigest
+import java.security.DigestInputStream
 import app.nocturne.core.LOCAL_ID_PREFIX
 import app.nocturne.core.Song
 import java.io.File
@@ -23,8 +25,6 @@ class LocalLibrary(private val context: Context) {
     private val folder: File = File(context.getExternalFilesDir(null) ?: context.filesDir, "Music").apply { mkdirs() }
     private val covers: File = File(context.cacheDir, "covers").apply { mkdirs() }
 
-    val folderPath: String get() = folder.absolutePath
-
     /** Путь к файлу по идентификатору трека — по нему плеер играет без сети. */
     @Volatile private var paths: Map<String, String> = emptyMap()
 
@@ -41,46 +41,75 @@ class LocalLibrary(private val context: Context) {
         songs.sortedWith(compareBy({ it.album }, { it.track ?: 0 }, { it.title }))
     }
 
-    /** Копирует выбранные файлы или целую папку внутрь; возвращает, сколько треков добавилось. */
-    suspend fun import(uris: List<Uri>): Int = withContext(Dispatchers.IO) {
-        var added = 0
-        for (uri in uris) {
-            val tree = runCatching { DocumentsContract.getTreeDocumentId(uri) }.isSuccess
-            added += if (tree) copyTree(uri) else copyFile(uri, folder)
+    data class ImportResult(var added: Int = 0, var duplicates: Int = 0, val failed: MutableList<Uri> = mutableListOf())
+
+    suspend fun import(uris: List<Uri>): ImportResult = withContext(Dispatchers.IO) {
+        val result = ImportResult()
+        val bySize = folder.walkTopDown().filter { it.isFile && it.extension.lowercase() in AUDIO_EXTENSIONS }
+            .groupByTo(mutableMapOf()) { it.length() }
+        val digests = mutableMapOf<File, ByteArray>()
+        fun copy(uri: Uri, target: File, name: String?) {
+            try {
+                val filename = safeName(name ?: displayName(uri))
+                if (filename.substringAfterLast('.', "").lowercase() !in AUDIO_EXTENSIONS) return
+                val temp = File.createTempFile(".import-", ".part", target)
+                try {
+                    val hash = MessageDigest.getInstance("SHA-256")
+                    val source = context.contentResolver.openInputStream(uri) ?: throw IOException()
+                    DigestInputStream(source, hash).use { input -> temp.outputStream().use { output -> input.copyTo(output) } }
+                    val digest = hash.digest()
+                    val candidates = bySize.getOrPut(temp.length()) { mutableListOf() }
+                    val duplicate = candidates.any { candidate ->
+                        val existing = digests.getOrPut(candidate) {
+                            val checksum = MessageDigest.getInstance("SHA-256")
+                            DigestInputStream(candidate.inputStream(), checksum).use { stream ->
+                                val buffer = ByteArray(64 * 1024)
+                                while (stream.read(buffer) >= 0) { }
+                            }
+                            checksum.digest()
+                        }
+                        existing.contentEquals(digest)
+                    }
+                    if (duplicate) result.duplicates++ else {
+                        val dest = unique(File(target, filename))
+                        if (!temp.renameTo(dest)) throw IOException()
+                        digests[dest] = digest
+                        candidates += dest
+                        result.added++
+                    }
+                } finally { temp.delete() }
+            } catch (_: Exception) { result.failed += uri }
         }
-        added
-    }
-
-    private fun copyTree(uri: Uri): Int {
-        val root = DocumentFile.fromTreeUri(context, uri) ?: return 0
-        val target = unique(File(folder, root.name ?: "Папка"))
-        target.mkdirs()
-        return copyChildren(root, target)
-    }
-
-    private fun copyChildren(directory: DocumentFile, target: File): Int {
-        var added = 0
-        for (child in directory.listFiles()) {
-            if (child.isDirectory) {
-                val nested = File(target, child.name ?: continue).apply { mkdirs() }
-                added += copyChildren(child, nested)
-            } else if ((child.name ?: "").substringAfterLast('.', "").lowercase() in AUDIO_EXTENSIONS) {
-                added += copyFile(child.uri, target, child.name)
+        fun visit(tree: Uri, id: String, target: File) {
+            if (!target.isDirectory && !target.mkdirs()) throw IOException()
+            val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, id)
+            val columns = arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, OpenableColumns.DISPLAY_NAME,
+                DocumentsContract.Document.COLUMN_MIME_TYPE)
+            val cursor = context.contentResolver.query(children, columns, null, null, null) ?: throw IOException()
+            cursor.use {
+                while (it.moveToNext()) {
+                    val child = it.getString(0)
+                    val name = safeName(it.getString(1))
+                    if (it.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR) {
+                        visit(tree, child, File(target, name))
+                    } else copy(DocumentsContract.buildDocumentUriUsingTree(tree, child), target, name)
+                }
             }
         }
-        return added
+        for (uri in uris.distinct()) {
+            try {
+                if (DocumentsContract.isTreeUri(uri) && uri.pathSegments.size == 2) {
+                    val id = DocumentsContract.getTreeDocumentId(uri)
+                    val root = DocumentsContract.buildDocumentUriUsingTree(uri, id)
+                    visit(uri, id, File(folder, safeName(displayName(root))))
+                } else copy(uri, folder, null)
+            } catch (_: Exception) { result.failed += uri }
+        }
+        result
     }
 
-    private fun copyFile(uri: Uri, target: File, knownName: String? = null): Int {
-        val name = knownName ?: displayName(uri) ?: return 0
-        if (name.substringAfterLast('.', "").lowercase() !in AUDIO_EXTENSIONS) return 0
-        return runCatching {
-            context.contentResolver.openInputStream(uri)?.use { input ->
-                unique(File(target, name)).outputStream().use(input::copyTo)
-            }
-            1
-        }.getOrDefault(0)
-    }
+    private fun safeName(name: String?): String =
+        name?.takeIf { it.isNotBlank() && it !in setOf(".", "..") && '/' !in it && '\\' !in it } ?: throw IOException()
 
     private fun displayName(uri: Uri): String? =
         context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {

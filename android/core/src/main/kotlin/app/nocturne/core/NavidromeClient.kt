@@ -84,6 +84,9 @@ class NavidromeClient(
         }.build().toString()
     }
 
+    private fun cacheKey(endpoint: String, parameters: Map<String, String>, repeated: List<Pair<String, String>> = emptyList()) =
+        endpoint + parameters.toSortedMap().toString() + repeated.toString()
+
     /**
      * Чтения идемпотентны, поэтому оборванную связь переспрашиваем с растущей паузой.
      * Ответ сервера (неверный пароль, 500) не повторяем: второй раз он будет таким же.
@@ -92,8 +95,9 @@ class NavidromeClient(
         endpoint: String,
         parameters: Map<String, String> = emptyMap(),
         repeated: List<Pair<String, String>> = emptyList(),
+        allowCachedFallback: Boolean = true,
     ): JsonObject {
-        val key = endpoint + parameters.toSortedMap().toString() + repeated.toString()
+        val key = cacheKey(endpoint, parameters, repeated)
         val cached = if (endpoint in cachedReads) cache else null
         if (cacheOnly && cached != null) return cached.read(key) ?: throw MusicException("Раздел ещё не сохранён для офлайна.", MusicException.Kind.network)
         var attempt = 0
@@ -103,7 +107,7 @@ class NavidromeClient(
                 cached?.write(key, response)
                 return response
             } catch (failure: NetworkFailure) {
-                if (attempt >= retryDelaysSeconds.size || !(endpoint == "ping" || endpoint.startsWith("get") || endpoint.startsWith("search"))) return cached?.read(key) ?: throw MusicException("Не удалось связаться с сервером. Проверь сеть и адрес Navidrome.", MusicException.Kind.network)
+                if (attempt >= retryDelaysSeconds.size || !(endpoint == "ping" || endpoint.startsWith("get") || endpoint.startsWith("search"))) return cached?.takeIf { allowCachedFallback }?.read(key) ?: throw MusicException("Не удалось связаться с сервером. Проверь сеть и адрес Navidrome.", MusicException.Kind.network)
                 delay((retryDelaysSeconds[attempt] * 1000).toLong())
                 attempt += 1
             }
@@ -140,13 +144,14 @@ class NavidromeClient(
     suspend fun albums(type: String = "newest", offset: Int = 0): List<Album> =
         request("getAlbumList2", mapOf("type" to type, "size" to "40", "offset" to "$offset"))
             .obj("albumList2").objects("album").map(::album)
-    suspend fun songs(albumId: String) = request("getAlbum", mapOf("id" to albumId)).obj("album").objects("song").map(::song)
+    fun cachedSongs(albumId: String) = cache?.read(cacheKey("getAlbum", mapOf("id" to albumId)))?.obj("album")?.objects("song")?.map(::song)
+    suspend fun songs(albumId: String, allowCachedFallback: Boolean = true) = request("getAlbum", mapOf("id" to albumId), allowCachedFallback = allowCachedFallback).obj("album").objects("song").map(::song)
     suspend fun artists() = request("getArtists").obj("artists").objects("index").flatMap { it.objects("artist") }.map(::artist)
     suspend fun artistAlbums(id: String) = request("getArtist", mapOf("id" to id)).obj("artist").objects("album").map(::album)
     suspend fun playlists() = request("getPlaylists").obj("playlists").objects("playlist").map {
         Playlist(it.text("id"), it.text("name"), it.number("songCount"), it.optional("coverArt"))
     }
-    suspend fun playlistSongs(id: String) = request("getPlaylist", mapOf("id" to id)).obj("playlist").objects("entry").map(::song)
+    suspend fun playlistSongs(id: String, allowCachedFallback: Boolean = true) = request("getPlaylist", mapOf("id" to id), allowCachedFallback = allowCachedFallback).obj("playlist").objects("entry").map(::song)
     suspend fun search(query: String): SearchResult {
         val data = request("search3", mapOf("query" to query, "songCount" to "50", "albumCount" to "30", "artistCount" to "20")).obj("searchResult3")
         return SearchResult(data.objects("album").map(::album), data.objects("song").map(::song), data.objects("artist").map(::artist))
@@ -261,6 +266,15 @@ class NavidromeClient(
             song.duration?.let { put("duration", it) }
             song.track?.let { put("track", it) }
             if (song.starred) put("starred", true)
+            song.userRating?.let { put("userRating", it) }
+            song.replayGain?.let { gain ->
+                put("replayGain", buildJsonObject {
+                    gain.trackGain?.let { put("trackGain", it) }
+                    gain.albumGain?.let { put("albumGain", it) }
+                    gain.trackPeak?.let { put("trackPeak", it) }
+                    gain.albumPeak?.let { put("albumPeak", it) }
+                })
+            }
             song.albumId?.let { put("albumId", it) }
             song.suffix?.let { put("suffix", it) }; song.bitRate?.let { put("bitRate", it) }
             song.samplingRate?.let { put("samplingRate", it) }; song.bitDepth?.let { put("bitDepth", it) }

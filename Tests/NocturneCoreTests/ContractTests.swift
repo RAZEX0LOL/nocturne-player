@@ -35,6 +35,21 @@ private final class StubTransport: URLProtocol, @unchecked Sendable {
 }
 
 final class ContractTests: XCTestCase {
+    func testCustomAccentMatchesSharedDesignPalette() {
+        let cases: [(UInt32, UInt32, UInt32)] = [
+            (0, 0xADADAD, 0), (0xFFFFFF, 0xFFFFFF, 0x575757),
+            (0x4ADE80, 0x4ADE80, 0x216238), (0x9698FF, 0x9EA0FF, 0x51528A)
+        ]
+        for (raw, dark, light) in cases {
+            let accent = CustomAccent(raw)
+            XCTAssertEqual(accent.raw, raw)
+            XCTAssertEqual(accent.dark.fill, dark)
+            XCTAssertEqual(accent.light.fill, light)
+            XCTAssertEqual(accent.dark.foreground, 0)
+            XCTAssertEqual(accent.light.foreground, 0xFFFFFF)
+        }
+    }
+
     private static let casesFolder = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         .appendingPathComponent("shared/cases")
@@ -52,6 +67,41 @@ final class ContractTests: XCTestCase {
 
     private func cases(_ file: String, _ key: String = "cases") throws -> [[String: Any]] {
         try XCTUnwrap(load(file)[key] as? [[String: Any]], "\(file) has no \(key)")
+    }
+
+    func testMeasuredDurationBelongsToTheDownloadedRecording() throws {
+        let file = try load("measured-duration.json")
+        let original = try XCTUnwrap(file["catalog"] as? [String: Any])
+        func decode(_ object: [String: Any]) throws -> Song {
+            try JSONDecoder().decode(Song.self, from: JSONSerialization.data(withJSONObject: object))
+        }
+        let saved = try decode(original)
+        for item in try cases("measured-duration.json") {
+            let fields = original.merging(item["changed"] as? [String: Any] ?? [:]) { _, new in new }
+            let song = try decode(fields)
+            let result = song.displayDuration(measured: item["seconds"] as? Double,
+                                              copy: item["absent"] as? Bool == true ? nil : saved)
+            XCTAssertEqual(result, item["expected"] as? Double, item["name"] as? String ?? "")
+        }
+    }
+
+    func testImportKeepsDifferentRecordingsWithTheSameName() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let library = directory.appendingPathComponent("Music")
+        try FileManager.default.createDirectory(at: library, withIntermediateDirectories: true)
+        var importer = AudioFileImport(filesBySize: [:])
+        let source = directory.appendingPathComponent("Track.wav")
+        let target = library.appendingPathComponent("Track.wav")
+        try Data([1, 2, 3]).write(to: source)
+        XCTAssertTrue(try importer.copy(source, to: target, within: library))
+        XCTAssertFalse(try importer.copy(source, to: target, within: library))
+        XCTAssertFalse(try importer.copy(source, to: library.appendingPathComponent("Renamed.wav"), within: library))
+        try Data([3, 2, 1]).write(to: source)
+        XCTAssertTrue(try importer.copy(source, to: target, within: library))
+        XCTAssertFalse(try importer.copy(source, to: target, within: library))
+        XCTAssertEqual(try Data(contentsOf: target), Data([1, 2, 3]))
+        XCTAssertEqual(try Data(contentsOf: library.appendingPathComponent("Track 2.wav")), Data([3, 2, 1]))
     }
 
     func testDemoAudioResourcesAreDecodableAndMatchCatalog() async throws {
@@ -357,6 +407,23 @@ final class ContractTests: XCTestCase {
             }
             XCTAssertEqual(marks, item["expected"] as? [String], item["name"] as? String ?? "")
         }
+    }
+
+    @MainActor func testSwitchAccountWhileDownloadResumeIsPending() async {
+        let resumes = AccountDownloadResumes()
+        var started: [String] = []
+        await resumes.run(for: "A") {
+            started.append("A")
+            await resumes.run(for: "B") {
+                started.append("B")
+                await resumes.run(for: "A") { XCTFail("A is already pending") }
+                await resumes.run(for: "B") { XCTFail("B is already pending") }
+            }
+            await resumes.run(for: "B") { started.append("B") }
+            await resumes.run(for: "A") { XCTFail("A still owns its original request") }
+        }
+        await resumes.run(for: "A") { started.append("A") }
+        XCTAssertEqual(started, ["A", "B", "B", "A"])
     }
 
     func testOfflinePreparation() throws {

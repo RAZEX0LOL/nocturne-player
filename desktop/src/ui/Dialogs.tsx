@@ -53,6 +53,7 @@ function Dialog({ request }: { request: Request }) {
   const [text, setText] = useState(request.kind === 'text' ? request.initial : '')
   const input = useRef<HTMLInputElement>(null)
   const confirmButton = useRef<HTMLButtonElement>(null)
+  const cancelButton = useRef<HTMLButtonElement>(null)
 
   const close = (accepted: boolean) => {
     current = undefined
@@ -64,6 +65,7 @@ function Dialog({ request }: { request: Request }) {
   // Текст выделяется один раз при открытии — иначе каждая буква заменяла бы набранное.
   useEffect(() => {
     if (request.kind === 'text') input.current?.select()
+    else if (request.kind === 'confirm' && request.danger) cancelButton.current?.focus()
     else confirmButton.current?.focus()
   }, [request])
 
@@ -113,7 +115,7 @@ function Dialog({ request }: { request: Request }) {
           >
             {request.confirm}
           </button>
-          {request.kind !== 'info' && <button type="button" onClick={() => close(false)} className="btn min-w-24">
+          {request.kind !== 'info' && <button ref={cancelButton} type="button" onClick={() => close(false)} className="btn min-w-24">
             {t('Отмена')}
           </button>}
         </div>

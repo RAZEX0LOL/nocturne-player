@@ -33,6 +33,8 @@ AUDIO[SIMILAR["id"]] = wav(880)
 SONG_BY_ID = {s["id"]: s for s in SONGS + [SIMILAR]}
 PLAYLISTS = {}
 RATINGS = {}
+OFFLINE_ROUTES = set()
+EXPANDED_ALBUM_ROUTES = set()
 NATIVE_TOKEN = "mock-native-token"
 PLAY_QUEUE = {}
 STARRED = {"t0"}
@@ -79,7 +81,17 @@ class Handler(BaseHTTPRequestHandler):
                 p["name"] = body.get("name", p["name"]); p["rules"] = body.get("rules"); return self.reply(b"{}")
         return self.reply(b"{}", status=404)
 
-    def do_POST(self): return self.native("POST")
+    def do_POST(self):
+        # Отдельный путь позволяет одному тесту отключить свой сервер, пока другие клиенты онлайн.
+        parts = urlparse(self.path).path.strip("/").split("/")
+        if len(parts) == 3 and parts[0] == "__test" and parts[1] == "append-album-track" and parts[2]:
+            EXPANDED_ALBUM_ROUTES.add(parts[2])
+            return self.reply(b"ok", "text/plain")
+        if len(parts) == 3 and parts[0] == "__test" and parts[2] and parts[1] in ("online", "offline"):
+            if parts[1] == "offline": OFFLINE_ROUTES.add(parts[2])
+            else: OFFLINE_ROUTES.discard(parts[2])
+            return self.reply(b"ok", "text/plain")
+        return self.native("POST")
     def do_PUT(self): return self.native("PUT")
 
     @staticmethod
@@ -91,6 +103,13 @@ class Handler(BaseHTTPRequestHandler):
         return songs[: rules.get("limit") or len(songs)]
 
     def ok(self, **payload):
+        if self.path.startswith("/audit-duration-"):
+            # Каталог намеренно сообщает лишние 100 с; аудиофайл остаётся исходным.
+            for group, field in (("album", "song"), ("playlist", "entry")):
+                if group in payload and field in payload[group]:
+                    entries = [{**song, "duration": TRACK_SECONDS + 100} if song["id"] == "t0" else song
+                               for song in payload[group][field]]
+                    payload[group] = {**payload[group], field: entries}
         self.reply(json.dumps({"subsonic-response": {"status": "ok", "version": "1.16.1", **payload}}).encode())
 
     def failed(self, code, message):
@@ -107,6 +126,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         url = urlparse(self.path); q = {k: v[0] for k, v in parse_qs(url.query).items()}
+        if url.path.strip("/").split("/", 1)[0] in OFFLINE_ROUTES:
+            return self.reply(b"offline", "text/plain", status=503)
         endpoint = url.path.rsplit("/", 1)[-1].replace(".view", "")
         # Интернет-радио — чужой поток без подписи Subsonic и без CORS, как у настоящих станций.
         if url.path.startswith("/api/"): return self.native("GET")
@@ -157,7 +178,9 @@ class Handler(BaseHTTPRequestHandler):
         if endpoint == "getTopSongs": return self.ok(topSongs={"song": SONGS[::-1]})
         if endpoint == "getLyricsBySongId":
             return self.ok(lyricsList={"structuredLyrics": [{"lang": "rus", "synced": True, "line": [{"start": i * 5000, "value": f"Строка {i + 1}"} for i in range(8)]}]})
-        if endpoint == "getAlbum": return self.ok(album={**ALBUM, "song": SONGS})
+        if endpoint == "getAlbum":
+            extra_track = [{**SIMILAR, "albumId": ALBUM["id"], "album": ALBUM["name"]}] if url.path.strip("/").split("/", 1)[0] in EXPANDED_ALBUM_ROUTES else []
+            return self.ok(album={**ALBUM, "songCount": len(SONGS) + len(extra_track), "song": SONGS + extra_track})
         if endpoint == "savePlayQueue":
             PLAY_QUEUE.update(ids=parse_qs(url.query).get("id", []), current=q.get("current"), position=int(q.get("position", 0)),
                               changed=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), changedBy=q.get("c", "")); return self.ok()
@@ -167,12 +190,12 @@ class Handler(BaseHTTPRequestHandler):
                                       "position": PLAY_QUEUE["position"], "changed": PLAY_QUEUE["changed"], "changedBy": PLAY_QUEUE["changedBy"], "username": "test"})
         if endpoint == "getSimilarSongs2": return self.ok(similarSongs2={"song": [x for x in SONGS + [SIMILAR] if x["id"] != q.get("id")]})
         if endpoint == "createShare":
-            return self.ok(shares={"share": [{"id": "sh1", "url": f"http://127.0.0.1:4533/share/{q.get('id')}", "entry": []}]})
+            return self.ok(shares={"share": [{"id": "sh1", "url": f"http://127.0.0.1:{self.server.server_port}/share/{q.get('id')}", "entry": []}]})
         if endpoint == "getArtistInfo2":
             return self.ok(artistInfo2={"biography": "Mock Artist — вымышленный исполнитель для проверок. <a href=\"https://last.fm\">Read more on Last.fm</a>", "similarArtist": [{"id": "ar-2", "name": "Похожий исполнитель", "albumCount": 0}]})
         if endpoint == "getAlbumInfo2": return self.ok(albumInfo={"notes": "Альбом для проверок: три синусоиды разной частоты."})
         if endpoint == "getInternetRadioStations":
-            return self.ok(internetRadioStations={"internetRadioStation": [{"id": "rd1", "name": "Тестовое радио", "streamUrl": "http://127.0.0.1:4533/radio"}]})
+            return self.ok(internetRadioStations={"internetRadioStation": [{"id": "rd1", "name": "Тестовое радио", "streamUrl": f"http://127.0.0.1:{self.server.server_port}/radio"}]})
         if endpoint == "setRating": RATINGS[q.get("id")] = int(q.get("rating", 0)); return self.ok()
         if endpoint == "scrobble": return self.ok()
         if endpoint == "getCoverArt": return self.reply(png(140, 90, 200, min(int(q.get("size", 64)), 256)), "image/png")
@@ -194,4 +217,4 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(data))); self.cors(); self.end_headers(); self.wfile.write(data); return
         self.ok()
 
-ThreadingHTTPServer(("127.0.0.1", 4533), Handler).serve_forever()
+ThreadingHTTPServer(("127.0.0.1", int(os.environ.get("NOCTURNE_MOCK_PORT", 4533))), Handler).serve_forever()

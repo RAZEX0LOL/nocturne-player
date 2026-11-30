@@ -228,6 +228,18 @@ struct ListeningSession: Codable, Equatable, Sendable {
     }
 }
 
+/// Пока система перечисляет фоновые задачи A, переключение на B должно сразу запустить его очередь.
+@MainActor
+final class AccountDownloadResumes {
+    private var active: Set<String> = []
+
+    func run(for account: String, _ resume: () async -> Void) async {
+        guard active.insert(account).inserted else { return }
+        defer { active.remove(account) }
+        await resume()
+    }
+}
+
 enum OfflinePreparation {
     static func songs(_ songs: [Song], enabled: Bool, online: Bool, unmetered: Bool) -> [Song] {
         guard enabled, online, unmetered else { return [] }

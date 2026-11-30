@@ -17,7 +17,7 @@ const settings = () => page.evaluate(() => JSON.parse(localStorage.getItem('noct
 
 await page.goto('http://localhost:1431/'); await wait(700)
 const inputs = page.locator('input')
-await inputs.nth(0).fill('http://127.0.0.1:4533'); await inputs.nth(1).fill('test'); await inputs.nth(2).fill('demo')
+await inputs.nth(0).fill(process.env.SERVER ?? 'http://127.0.0.1:4533'); await inputs.nth(1).fill('test'); await inputs.nth(2).fill('demo')
 await page.locator('button[type=submit]').click()
 await page.locator('nav button', { hasText: 'Альбомы' }).waitFor({ timeout: 15000 }); await wait(800)
 
@@ -29,7 +29,7 @@ check(await html(() => getComputedStyle(document.body).backgroundColor) !== 'rgb
 await page.locator('.theme-tile', { hasText: 'OLED' }).click(); await wait(150)
 check(await html(() => getComputedStyle(document.body).backgroundColor) === 'rgb(0, 0, 0)', 'OLED-чёрная — настоящий #000')
 await page.locator('.theme-tile', { hasText: 'Тёмная' }).click(); await wait(150)
-await page.locator('.segment', { hasText: 'Свой' }).click(); await wait(100)
+await page.getByRole('radio', { name: 'Свой', exact: true }).check(); await wait(100)
 await page.locator('.swatch[title="#4ade80"]').click(); await wait(100)
 check(await html(() => document.documentElement.style.getPropertyValue('--accent')) === '#4ade80', 'свой цвет акцента')
 await page.locator('.segment', { hasText: '110%' }).click(); await wait(100)
@@ -65,7 +65,7 @@ const s2 = await settings()
 check(s2.lyricsScale === 1.2 && s2.lyricsAlign === 'center' && s2.hiddenPlayerButtons.includes('mini'), 'настройки текста и панели сохранены')
 await page.locator('nav button', { hasText: 'Главная' }).click(); await wait(800)
 const shelves = await page.locator('main h2').allInnerTexts()
-check(!shelves.includes('Случайные альбомы') && shelves.indexOf('Любимые треки') < shelves.indexOf('Недавно добавленные'), 'главная следует настройкам: ' + shelves.join(' | '))
+check(!shelves.includes('Случайные альбомы') && shelves.filter((name) => ['Недавно слушал', 'Недавно добавленные', 'Часто слушаю'].includes(name)).length === 1 && shelves[0] === 'Недавно слушал', 'главная следует настройкам: ' + shelves.join(' | '))
 
 // Звук: ReplayGain «Авто», пресеты эквалайзера
 await page.locator('nav button', { hasText: 'Настройки' }).click(); await wait(200)

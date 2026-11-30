@@ -4,6 +4,7 @@ import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -18,7 +19,6 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -27,6 +27,7 @@ import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -42,6 +43,9 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -59,81 +63,6 @@ import java.io.File
 import kotlin.math.sin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-
-/** Цвета темы: фон, карточки, приглушённый текст и основной текст («чернила»). */
-internal data class Palette(val background: Color, val surface: Color, val muted: Color, val ink: Color, val dark: Boolean)
-
-private val DarkPalette = Palette(Color(0xFF0E0E13), Color(0xFF1B1B23), Color(0xFF9C9CAA), Color.White, dark = true)
-private val OledPalette = Palette(Color.Black, Color(0xFF111115), Color(0xFF8E8E9C), Color.White, dark = true)
-private val LightPalette = Palette(Color(0xFFF6F6F9), Color.White, Color(0xFF66667A), Color(0xFF15151D), dark = false)
-
-internal val LocalPalette = staticCompositionLocalOf { DarkPalette }
-
-private val Background: Color @Composable get() = LocalPalette.current.background
-private val Surface: Color @Composable get() = LocalPalette.current.surface
-private val Muted: Color @Composable get() = LocalPalette.current.muted
-private val Ink: Color @Composable get() = LocalPalette.current.ink
-
-/** Множитель радиусов из настройки «Углы»: все скругления интерфейса идут через rounded(). */
-internal val LocalCornerScale = staticCompositionLocalOf { 1f }
-
-@Composable internal fun rounded(radius: Int) = RoundedCornerShape((radius * LocalCornerScale.current).dp)
-
-/**
- * Акцент из обложки: тот же оттенок, что выбрал бы iPhone, — пастельный на тёмном фоне.
- * hue/saturation — из CoverColor.vibrant.
- */
-internal fun coverAccent(hue: Float, saturation: Float): Color =
-    Color(android.graphics.Color.HSVToColor(floatArrayOf(hue * 360f, minOf(saturation, 0.5f), 0.98f)))
-
-@Composable internal fun NocturneTheme(
-    accent: AccentTheme = AccentTheme.violet,
-    theme: ThemeMode = ThemeMode.dark,
-    cover: Pair<Float, Float>? = null,
-    corners: Corners = Corners.normal,
-    content: @Composable () -> Unit,
-) {
-    val systemDark = androidx.compose.foundation.isSystemInDarkTheme()
-    val palette = when (theme) {
-        ThemeMode.dark -> DarkPalette
-        ThemeMode.oled -> OledPalette
-        ThemeMode.light -> LightPalette
-        ThemeMode.system -> if (systemDark) DarkPalette else LightPalette
-    }
-    // Пастельный акцент на белом не читается: в светлой теме он темнее.
-    val base = if (accent == AccentTheme.cover && cover != null) coverAccent(cover.first, cover.second) else Color(accent.color)
-    val color = if (palette.dark) base else androidx.compose.ui.graphics.lerp(base, Color.Black, 0.35f)
-    // Значки строки состояния и навигации — тёмные на светлом фоне, светлые на тёмном.
-    val view = androidx.compose.ui.platform.LocalView.current
-    if (!view.isInEditMode) {
-        SideEffect {
-            val window = (view.context as? android.app.Activity)?.window ?: return@SideEffect
-            androidx.core.view.WindowCompat.getInsetsController(window, view).apply {
-                isAppearanceLightStatusBars = !palette.dark
-                isAppearanceLightNavigationBars = !palette.dark
-            }
-        }
-    }
-    val scheme = if (palette.dark) {
-        darkColorScheme(
-            primary = color, onPrimary = palette.background, background = palette.background,
-            surface = palette.surface, onSurface = palette.ink, onSurfaceVariant = palette.muted,
-        )
-    } else {
-        lightColorScheme(
-            primary = color, onPrimary = Color.White, background = palette.background,
-            surface = palette.surface, onSurface = palette.ink, onSurfaceVariant = palette.muted,
-        )
-    }
-    val shapes = Shapes(
-        extraSmall = RoundedCornerShape((4 * corners.scale).dp), small = RoundedCornerShape((8 * corners.scale).dp),
-        medium = RoundedCornerShape((12 * corners.scale).dp), large = RoundedCornerShape((16 * corners.scale).dp),
-        extraLarge = RoundedCornerShape((28 * corners.scale).dp),
-    )
-    CompositionLocalProvider(LocalPalette provides palette, LocalCornerScale provides corners.scale) {
-        MaterialTheme(colorScheme = scheme, shapes = shapes, content = content)
-    }
-}
 
 /**
  * Обложки, скачанные рядом с треками. Через локальное значение, а не параметром: обложку рисуют
@@ -153,63 +82,88 @@ internal val LocalCoverFiles = staticCompositionLocalOf<Map<String, String>> { e
     } else {
         BackHandler(vm.detail != null) { vm.closeDetail() }
         val titles = if (vm.onDeviceOnly) listOf(tr("На телефоне"), tr("Медиатека"), tr("Поиск")) else listOf(tr("Главная"), tr("Медиатека"), tr("Поиск"))
-        Scaffold(containerColor = Background, topBar = {
-            LargeTopAppBar(
-                title = { Text(vm.detail?.title ?: titles[tab], fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                navigationIcon = { if (vm.detail != null) IconButton(onClick = vm::closeDetail) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, tr("Назад")) } },
-                actions = { IconButton(onClick = { settingsOpen = true }) { Icon(Icons.Rounded.Settings, tr("Настройки")) } },
-                colors = TopAppBarDefaults.largeTopAppBarColors(containerColor = Background),
-            )
-        }, bottomBar = {
-            Column {
-                // Над мини-плеером, а не поверх шапки: иначе плашка закрывает кнопку настроек.
-                vm.appUpdate?.let { update -> UpdateBanner(vm, update) }
-                vm.remoteQueue?.let { remote -> RemoteQueueBanner(vm, remote) }
-                vm.playback.current?.let { song ->
-                    Row(
-                        Modifier.padding(horizontal = 12.dp).clip(rounded(18)).background(Surface)
-                            .clickable { fullPlayer = true }.padding(10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Cover(song.coverArt, vm.client, Modifier.size(46.dp))
-                        Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-                            Text(song.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
-                            Text(tr(song.artist), color = Muted, maxLines = 1, style = MaterialTheme.typography.bodySmall)
-                        }
-                        PlayerButton(if (vm.playback.playing || vm.playback.buffering) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, tr("Воспроизведение / пауза"), vm::toggle)
-                        PlayerButton(Icons.Rounded.SkipNext, tr("Следующий трек"), vm::next)
-                    }
-                }
-                NavigationBar(containerColor = Background) {
-                    val icons = listOf(Icons.Rounded.Home, Icons.Rounded.LibraryMusic, Icons.Rounded.Search)
+        val icons = listOf(Icons.Rounded.Home, Icons.Rounded.LibraryMusic, Icons.Rounded.Search)
+        val screenState = rememberSaveableStateHolder()
+        val selectTab: (Int) -> Unit = { tab = it; vm.clearDetails() }
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            val rail = maxWidth >= 600.dp
+            Row {
+                if (rail) NavigationRail(containerColor = Surface) {
                     titles.forEachIndexed { index, title ->
-                        NavigationBarItem(
-                            selected = tab == index,
-                            onClick = { tab = index; vm.closeDetail() },
-                            icon = { Icon(icons[index], title) },
-                            label = { Text(title) },
+                        NavigationRailItem(
+                            selected = tab == index, onClick = { selectTab(index) },
+                            icon = { Icon(icons[index], null) }, label = { Text(title) },
                             modifier = Modifier.testTag("tab_$index"),
                         )
                     }
                 }
-            }
-        }) { padding ->
-            Box(Modifier.padding(padding)) {
-                val detail = vm.detail
-                if (detail != null) DetailScreen(vm, detail)
-                else when (tab) {
-                    0 -> HomeScreen(vm) { settingsOpen = true }
-                    1 -> LibraryScreen(vm)
-                    else -> SearchScreen(vm)
+                Scaffold(modifier = Modifier.weight(1f), containerColor = Background, topBar = {
+                    val detail = vm.detail
+                    CenterAlignedTopAppBar(
+                        title = { Text(detail?.kind?.let { tr(it) } ?: titles[tab], fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        navigationIcon = { if (detail != null) IconButton(onClick = vm::closeDetail) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, tr("Назад")) } },
+                        actions = { IconButton(onClick = { settingsOpen = true }) { Icon(Icons.Rounded.Settings, tr("Настройки")) } },
+                        colors = TopAppBarDefaults.centerAlignedTopAppBarColors(containerColor = Background),
+                    )
+                }, bottomBar = {
+                    Column {
+                        // Над мини-плеером, а не поверх шапки: иначе плашка закрывает кнопку настроек.
+                        vm.appUpdate?.let { update -> UpdateBanner(vm, update) }
+                        vm.remoteQueue?.let { remote -> RemoteQueueBanner(vm, remote) }
+                        vm.playback.current?.let { song ->
+                            Row(
+                                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp).clip(rounded(18)).background(Surface)
+                                    .clickable { fullPlayer = true }.padding(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Cover(song.coverArt, vm.client, Modifier.size(46.dp))
+                                Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                                    Text(song.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
+                                    Text(tr(song.artist), color = Muted, maxLines = 1, style = MaterialTheme.typography.bodySmall)
+                                }
+                                PlayerButton(if (vm.playback.playing || vm.playback.buffering) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, tr("Воспроизведение / пауза"), vm::toggle)
+                                PlayerButton(Icons.Rounded.SkipNext, tr("Следующий трек"), vm::next)
+                            }
+                        }
+                        if (rail) Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars))
+                        else NavigationBar(containerColor = Surface) {
+                            titles.forEachIndexed { index, title ->
+                                NavigationBarItem(
+                                    selected = tab == index,
+                                    onClick = { selectTab(index) },
+                                    icon = { Icon(icons[index], null) },
+                                    label = { Text(title) },
+                                    modifier = Modifier.testTag("tab_$index"),
+                                )
+                            }
+                        }
+                    }
+                }) { padding ->
+                    Box(Modifier.padding(padding)) {
+                        val detail = vm.detail
+                        if (detail != null) {
+                            // Сохраняем позицию исполнителя при переходе в его альбом.
+                            if (detail.kind == "Исполнитель") screenState.SaveableStateProvider("artist-" + detail.id) { DetailScreen(vm, detail) }
+                            else key(detail.kind, detail.id) { DetailScreen(vm, detail) }
+                        } else screenState.SaveableStateProvider(tab) {
+                            when (tab) {
+                                0 -> HomeScreen(vm) { settingsOpen = true }
+                                1 -> LibraryScreen(vm)
+                                else -> SearchScreen(vm)
+                            }
+                        }
+                    }
                 }
             }
         }
     }
 
-    if (settingsOpen) ModalBottomSheet(onDismissRequest = { if (!vm.connecting) settingsOpen = false }, containerColor = Background) {
+    if (settingsOpen) ModalBottomSheet(onDismissRequest = { if (!vm.connecting) settingsOpen = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = Surface) {
+        SystemBarIcons()
         SettingsScreen(vm) { settingsOpen = false }
     }
-    if (fullPlayer && vm.playback.current != null) Dialog(onDismissRequest = { fullPlayer = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    if (fullPlayer && vm.playback.current != null) Dialog(onDismissRequest = { fullPlayer = false }, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        SystemBarIcons()
         Surface(Modifier.fillMaxSize(), color = Background) { PlayerScreen(vm) { fullPlayer = false } }
     }
     vm.error?.let { message ->
@@ -237,8 +191,11 @@ internal val LocalCoverFiles = staticCompositionLocalOf<Map<String, String>> { e
         verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
         Icon(Icons.Rounded.GraphicEq, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 16.dp).size(64.dp))
-        Text(tr("Твоя музыка.\nТвоё пространство."), style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
-        Text(tr("Подключи Navidrome и забери любимую музыку с собой."), color = Muted)
+        Text("Nocturne Player", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
+        OutlinedButton(onClick = { vm.useOnDevice(); done() }, enabled = !vm.connecting, modifier = Modifier.fillMaxWidth()) {
+            Text(tr("Слушать музыку с телефона — без сервера"))
+        }
+        Text(tr("Подключить Navidrome"), style = MaterialTheme.typography.titleLarge)
         OutlinedTextField(server, { server = it }, label = { Text(tr("Адрес сервера")) }, placeholder = { Text("https://music.example.com") }, modifier = Modifier.fillMaxWidth(), singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri))
         OutlinedTextField(username, { username = it }, label = { Text(tr("Логин")) }, modifier = Modifier.fillMaxWidth(), singleLine = true)
         OutlinedTextField(password, { password = it }, label = { Text(tr("Пароль Navidrome")) }, modifier = Modifier.fillMaxWidth(), singleLine = true, visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
@@ -250,11 +207,8 @@ internal val LocalCoverFiles = staticCompositionLocalOf<Map<String, String>> { e
             if (vm.connecting) CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp) else Text(tr("Подключиться"), fontWeight = FontWeight.SemiBold)
         }
         Text(tr("Данные входа зашифрованы ключом из Android Keystore и исключены из резервной копии."), color = Muted, style = MaterialTheme.typography.bodySmall)
-        TextButton(onClick = { vm.useOnDevice(); done() }, enabled = !vm.connecting, modifier = Modifier.fillMaxWidth()) {
-            Text(tr("Слушать музыку с телефона — без сервера"))
-        }
         if (vm.client == null) TextButton(onClick = { vm.useDemo(); done() }, enabled = !vm.connecting, modifier = Modifier.fillMaxWidth()) { Text(tr("Посмотреть демоверсию")) }
-        Text("NOCTURNE PLAYER", letterSpacing = 5.sp, color = Muted, style = MaterialTheme.typography.labelSmall, modifier = Modifier.align(Alignment.CenterHorizontally).padding(16.dp))
+
     }
 }
 
@@ -318,7 +272,7 @@ internal val LocalCoverFiles = staticCompositionLocalOf<Map<String, String>> { e
         Modifier.fillMaxWidth().clip(rounded(16)).background(Surface).padding(14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(Icons.Rounded.CloudOff, null, tint = Color(0xFFFFB86B))
+        Icon(Icons.Rounded.CloudOff, null, tint = MaterialTheme.colorScheme.primary)
         Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
             Text(tr("Нет связи с сервером"), style = MaterialTheme.typography.titleSmall)
             Text(tr("Играет то, что на телефоне и в загрузках."), color = Muted, style = MaterialTheme.typography.bodySmall)
@@ -338,39 +292,46 @@ internal val LocalCoverFiles = staticCompositionLocalOf<Map<String, String>> { e
                     if (onDisk.isNotEmpty()) IconButton(onClick = { vm.play(onDisk, 0, shuffle = true) }) { Icon(Icons.Rounded.Shuffle, tr("Перемешать всё")) }
                 }
             }
-            if (onDisk.isEmpty()) item { EmptyState(tr("На телефоне пока нет музыки"), tr("Открой «Медиатека → На телефоне» и добавь файлы или папку.")) }
+            item { LocalControls(vm) }
+            if (onDisk.isEmpty()) item { Text(tr("На телефоне пока нет музыки"), color = Muted) }
             itemsIndexed(onDisk) { index, song -> SongRow(song, vm) { vm.play(onDisk, index) } }
         }
         return
     }
-    LazyVerticalGrid(GridCells.Fixed(2), contentPadding = PaddingValues(24.dp), horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(22.dp)) {
-        if (vm.demo) item(span = { GridItemSpan(2) }) {
+    LazyVerticalGrid(GridCells.Adaptive(148.dp), contentPadding = PaddingValues(24.dp), horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(22.dp)) {
+        if (vm.demo) item(span = { GridItemSpan(maxLineSpan) }) {
             Column(Modifier.fillMaxWidth().clip(rounded(18)).background(Surface).clickable(onClick = settings).padding(18.dp)) {
                 Text(tr("Твоя музыка будет здесь"), fontWeight = FontWeight.SemiBold)
                 Text(tr("Демоверсия · Подключить Navidrome"), color = Muted, style = MaterialTheme.typography.bodySmall)
             }
         }
         if (vm.starred.isNotEmpty()) {
-            item(span = { GridItemSpan(2) }) {
+            item(span = { GridItemSpan(maxLineSpan) }) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(tr("Любимые треки"), Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                     IconButton(onClick = { vm.play(vm.starred, 0) }) { Icon(Icons.Rounded.PlayArrow, tr("Слушать избранное")) }
                 }
             }
-            items(vm.starred.take(4), span = { GridItemSpan(2) }, key = { "starred-${it.id}" }) { song ->
+            items(vm.starred.take(4), span = { GridItemSpan(maxLineSpan) }, key = { "starred-${it.id}" }) { song ->
                 SongRow(song, vm) { vm.play(vm.starred, vm.starred.indexOf(song)) }
             }
         }
-        item(span = { GridItemSpan(2) }) {
+        item(span = { GridItemSpan(maxLineSpan) }) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(tr("Недавно добавлено"), Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                 IconButton(onClick = { vm.refresh() }, enabled = !vm.loading && !vm.demo) { Icon(Icons.Rounded.Refresh, tr("Обновить")) }
             }
         }
         items(vm.albums, key = { it.id }) { AlbumCard(it, vm) }
-        if (vm.loading) item(span = { GridItemSpan(2) }) { Loading() }
-        if (!vm.loading && vm.albums.isEmpty()) item(span = { GridItemSpan(2) }) { EmptyState(tr("Здесь пока тихо"), tr("Добавь музыку в Navidrome и обнови медиатеку.")) }
-        if (vm.hasMore) item(span = { GridItemSpan(2) }) { TextButton(onClick = { vm.refresh(more = true) }, enabled = !vm.loading) { Text(tr("Загрузить ещё")) } }
+        if (vm.recentSongs.isNotEmpty()) {
+            item(span = { GridItemSpan(maxLineSpan) }) { SectionTitle(tr(if (vm.recentSongs.any { it.created != null }) "Недавно добавленные треки" else "Треки альбома")) }
+            items(vm.recentSongs, key = { "recent-track-" + it.id }, span = { GridItemSpan(maxLineSpan) }) { song ->
+                SongRow(song, vm) { vm.play(vm.recentSongs, vm.recentSongs.indexOf(song)) }
+            }
+        }
+        if (vm.loading) item(span = { GridItemSpan(maxLineSpan) }) { Loading() }
+        if (!vm.loading && vm.albums.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) { EmptyState(tr("Здесь пока тихо"), tr("Добавь музыку в Navidrome и обнови медиатеку.")) }
+        if (vm.hasMore) item(span = { GridItemSpan(maxLineSpan) }) { TextButton(onClick = { vm.refresh(more = true) }, enabled = !vm.loading) { Text(tr("Загрузить ещё")) } }
     }
 }
 
@@ -385,7 +346,7 @@ internal val LocalCoverFiles = staticCompositionLocalOf<Map<String, String>> { e
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable private fun LibraryScreen(vm: MusicViewModel) {
     // Своё и скачанное — первыми: за ними лезут чаще всего, особенно когда сети нет.
-    val categories = remember(vm.onDeviceOnly, vm.offline) {
+    val categories = remember(vm.onDeviceOnly, vm.offline, vm.settings.language) {
         when {
             vm.onDeviceOnly -> listOf(tr("На телефоне"))
             vm.offline -> listOf(tr("На телефоне"), tr("Загрузки"), tr("Плейлисты"))
@@ -480,7 +441,9 @@ private fun androidx.compose.foundation.lazy.LazyListScope.downloadsSection(vm: 
             OutlinedButton(onClick = vm::rescan, enabled = !vm.importing) { Text(tr("Обновить")) }
         }
         if (vm.importing) Text(tr("Добавляю музыку…"), color = Muted, style = MaterialTheme.typography.bodySmall)
-        Text(tr("Папка на телефоне: {folder}", "folder" to vm.musicFolder), color = Muted, style = MaterialTheme.typography.bodySmall)
+        if (vm.importFailures.isNotEmpty()) TextButton(onClick = { vm.importMusic(vm.importFailures) }, enabled = !vm.importing) {
+            Text(tr("Повторить импорт: {n}", "n" to vm.importFailures.size))
+        }
     }
 }
 
@@ -498,49 +461,90 @@ private fun androidx.compose.foundation.lazy.LazyListScope.downloadsSection(vm: 
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable private fun DetailScreen(vm: MusicViewModel, detail: Detail) {
     var query by rememberSaveable(detail.title) { mutableStateOf("") }
     var order by remember(detail.title) { mutableStateOf(SongOrder.original) }
     var sorting by remember { mutableStateOf(false) }
     var selecting by remember(detail.title) { mutableStateOf(false) }
-    var selected by remember(detail.title) { mutableStateOf(setOf<String>()) }
+    var selected by remember(detail.songs) { mutableStateOf(setOf<Int>()) }
     var playlistPicker by remember { mutableStateOf(false) }
-    val songs = remember(detail.songs, query, order) { order.apply(detail.songs, query) }
-    val chosen = songs.filter { it.id in selected }
+    val entries = remember(detail.songs, query, order, vm.downloaded) { order.entries(detail.songs, query, vm::displayDuration) }
+    val songs = remember(entries) { entries.map { it.value } }
+    val chosen = entries.filter { it.index in selected }.map { it.value }
+    val playingId = vm.playback.current?.id
+    val playingIndex = remember(songs, playingId, vm.playback.queue, vm.playback.index) {
+        if (playingId == null) return@remember null
+        val occurrence = vm.playback.queue.take(vm.playback.index.coerceAtLeast(0)).count { it.id == playingId }
+        songs.indices.asSequence().filter { songs[it].id == playingId }.drop(occurrence).firstOrNull()
+    }
     val scroll = rememberLazyListState()
-    var reveal by remember { mutableIntStateOf(0) }
-    LaunchedEffect(reveal, songs) {
-        if (reveal > 0) {
-            val index = songs.indexOfFirst { it.id == vm.playback.current?.id }
+    var revealId by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(revealId, songs) {
+        revealId?.let { id ->
+            val index = if (id == vm.playback.current?.id) playingIndex ?: -1 else songs.indexOfFirst { it.id == id }
             if (index >= 0) scroll.animateScrollToItem(2 + detail.albums.size + (if (detail.loading) 1 else 0) + index)
-            reveal = 0
+            revealId = null
         }
     }
-    if (playlistPicker) AlertDialog(onDismissRequest = { playlistPicker = false }, title = { Text(tr("Добавить в плейлист")) }, text = {
-        Column(Modifier.verticalScroll(rememberScrollState())) {
-            vm.playlists.forEach { playlist -> TextButton(onClick = { vm.addToPlaylist(playlist, chosen); playlistPicker = false }) { Text(playlist.name) } }
-        }
-    }, confirmButton = { TextButton(onClick = { playlistPicker = false }) { Text(tr("Готово")) } })
-    LazyColumn(state = scroll, modifier = Modifier.testTag("detail_list"), contentPadding = PaddingValues(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+    if (playlistPicker) PlaylistPicker(vm, chosen) { playlistPicker = false }
+    var toolsOpen by rememberSaveable(detail.title) { mutableStateOf(false) }
+    LazyColumn(state = scroll, modifier = Modifier.fillMaxSize().testTag("detail_list"),
+        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         item {
-            Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(18.dp)) {
-                Cover(detail.cover, vm.client, Modifier.size(250.dp))
-                Text(detail.title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                if (detail.songs.isNotEmpty()) {
-                    Button(onClick = { vm.play(songs) }, modifier = Modifier.fillMaxWidth().height(52.dp)) {
-                        Icon(Icons.Rounded.PlayArrow, null); Spacer(Modifier.width(8.dp)); Text(tr("Слушать"))
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = { vm.play(songs, 0, shuffle = true) }) { Text(tr("Перемешать")) }
-                        val missing = detail.songs.filterNot(vm::isDownloaded)
-                        if (vm.client != null && !vm.offline) OutlinedButton(
-                            onClick = { vm.download(detail.songs) },
-                            enabled = missing.isNotEmpty() && vm.downloading.isEmpty(),
-                        ) {
-                            Icon(Icons.Rounded.Download, null); Spacer(Modifier.width(6.dp))
-                            Text(if (missing.isEmpty()) tr("Скачано") else tr("Скачать"))
+            BoxWithConstraints(Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
+                val coverSize = minOf(204.dp, maxWidth * .58f)
+                val wide = maxWidth >= 540.dp
+                val info: @Composable () -> Unit = {
+                    Column(horizontalAlignment = if (wide) Alignment.Start else Alignment.CenterHorizontally) {
+                        Text(detail.title, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold,
+                            textAlign = if (wide) TextAlign.Start else TextAlign.Center)
+                        detail.artist?.let { Text(tr(it), color = Muted, style = MaterialTheme.typography.titleMedium) }
+                        if (detail.kind == "Альбом" && vm.client != null) {
+                            detail.checkedAt?.let { time ->
+                                val stamp = android.text.format.DateFormat.getTimeFormat(LocalContext.current).format(java.util.Date(time))
+                                Text(tr(if (detail.cached) "Сохранённая версия от {time}" else "Проверено в {time}", "time" to stamp),
+                                    color = Muted, style = MaterialTheme.typography.bodySmall)
+                            }
+                            if (!detail.loading && !vm.offline) TextButton(onClick = vm::checkAlbum) { Text(tr("Проверить обновления")) }
+                            if (detail.addedIds.isNotEmpty()) TextButton(onClick = { query = ""; revealId = detail.addedIds.first() }) {
+                                Text(tr("Новых треков: {n} · Показать", "n" to detail.addedIds.size))
+                            }
+                        }
+                        if (detail.kind == "Плейлист" && vm.client != null && !detail.loading && detail.available) {
+                            val pinned = detail.id in vm.pinnedIds
+                            TextButton(onClick = vm::togglePin) {
+                                Text(tr(if (pinned) "Снять закрепление" else "Хранить на устройстве"))
+                            }
+                            if (pinned) {
+                                val ready = remember(detail.songs, vm.downloaded) {
+                                    val complete = vm.downloaded.mapTo(hashSetOf()) { it.id }
+                                    detail.songs.count { it.id in complete }
+                                }
+                                Text(tr("Готово {ready} из {total}", "ready" to ready, "total" to detail.songs.size),
+                                    color = Muted, style = MaterialTheme.typography.bodySmall)
+                                if (ready < detail.songs.size) TextButton(onClick = vm::retryPin) { Text(vm.pinStatus()) }
+                            }
+                        }
+                        if (detail.songs.isNotEmpty()) {
+                            Spacer(Modifier.height(14.dp))
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Button(onClick = { vm.play(songs, songs.indexOfFirst(vm::isPlayable)) }, enabled = vm.demo || songs.any(vm::isPlayable), modifier = Modifier.heightIn(min = 48.dp)) {
+                                    Icon(Icons.Rounded.PlayArrow, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text(tr("Слушать"))
+                                }
+                                FilledTonalButton(onClick = { vm.play(songs, songs.indexOfFirst(vm::isPlayable), shuffle = true) }, enabled = vm.demo || songs.any(vm::isPlayable), modifier = Modifier.heightIn(min = 48.dp)) {
+                                    Icon(Icons.Rounded.Shuffle, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text(tr("Перемешать"))
+                                }
+                            }
                         }
                     }
+                }
+                if (wide) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(24.dp)) {
+                    Cover(detail.cover, vm.client, Modifier.size(192.dp))
+                    Box(Modifier.weight(1f)) { info() }
+                } else Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Cover(detail.cover, vm.client, Modifier.size(coverSize))
+                    info()
                 }
             }
         }
@@ -548,59 +552,96 @@ private fun androidx.compose.foundation.lazy.LazyListScope.downloadsSection(vm: 
         items(detail.albums, key = { it.id }) { AlbumRow(it, vm) }
         if (detail.songs.isNotEmpty()) item {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(query, { query = it }, label = { Text(tr("Поиск в списке")) }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("album_filter"))
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Box {
-                        TextButton(onClick = { sorting = true }) { Text(tr(order.label)) }
-                        DropdownMenu(expanded = sorting, onDismissRequest = { sorting = false }) {
-                            SongOrder.entries.forEach { value -> DropdownMenuItem(text = { Text(tr(value.label)) }, onClick = { order = value; sorting = false }) }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        SectionTitle(tr("Треки"))
+                        val duration = remember(songs, vm.downloaded) { songs.sumOf { vm.displayDuration(it) ?: 0.0 } }
+                        Text(tr("Треков: {n}", "n" to songs.size) + if (duration > 0) " · ${timeLabel((duration * 1000).toLong())}" else "",
+                            style = MaterialTheme.typography.bodySmall, color = Muted)
+                    }
+                    if (vm.client != null && !vm.offline) {
+                        val missing = detail.songs.any { !vm.isDownloaded(it) }
+                        IconButton(onClick = { vm.download(detail.songs) }, enabled = missing && vm.downloading.isEmpty()) {
+                            Icon(if (missing) Icons.Rounded.Download else Icons.Rounded.DownloadDone, tr(if (missing) "Скачать" else "Скачано"))
                         }
                     }
-                    TextButton(onClick = { query = ""; reveal++ }, enabled = detail.songs.any { it.id == vm.playback.current?.id }) { Text(tr("Текущий трек")) }
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("${songs.size} / ${detail.songs.size}", color = Muted, modifier = Modifier.weight(1f))
-                    TextButton(onClick = { selecting = !selecting; selected = emptySet() }) { Text(tr(if (selecting) "Готово" else "Выбрать")) }
-                    if (selecting) TextButton(onClick = { selected = songs.map { it.id }.toSet() }) { Text(tr("Выбрать все")) }
-                }
-                if (selecting) {
-                    Text(tr("Выбрано: {n}", "n" to chosen.size), color = Muted)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = { vm.appendToQueue(chosen) }, enabled = chosen.isNotEmpty()) { Text(tr("В очередь")) }
-                        OutlinedButton(onClick = { vm.download(chosen) }, enabled = chosen.isNotEmpty() && vm.client != null && !vm.offline) { Text(tr("Скачать")) }
+                    IconToggleButton(checked = toolsOpen, onCheckedChange = { toolsOpen = it }) {
+                        Icon(Icons.Rounded.Tune, tr("Порядок треков"))
                     }
-                    OutlinedButton(onClick = { playlistPicker = true }, enabled = chosen.isNotEmpty() && vm.playlists.isNotEmpty() && !vm.offline) { Text(tr("Добавить в плейлист")) }
+                }
+                if (toolsOpen) {
+                    OutlinedTextField(query, { query = it }, label = { Text(tr("Поиск в списке")) }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("album_filter"))
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Box {
+                            TextButton(onClick = { sorting = true }) { Text(tr(order.label)) }
+                            DropdownMenu(expanded = sorting, onDismissRequest = { sorting = false }) {
+                                SongOrder.entries.forEach { value -> DropdownMenuItem(text = { Text(tr(value.label)) }, onClick = { order = value; sorting = false }) }
+                            }
+                        }
+                        TextButton(onClick = { query = ""; revealId = vm.playback.current?.id }, enabled = detail.songs.any { it.id == vm.playback.current?.id }) { Text(tr("Текущий трек")) }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("${songs.size} / ${detail.songs.size}", color = Muted, modifier = Modifier.weight(1f))
+                        TextButton(onClick = { selecting = !selecting; selected = emptySet() }) { Text(tr(if (selecting) "Готово" else "Выбрать")) }
+                        if (selecting) TextButton(onClick = { selected = entries.map { it.index }.toSet() }) { Text(tr("Выбрать все")) }
+                    }
+                    if (selecting) {
+                        Text(tr("Выбрано: {n}", "n" to chosen.size), color = Muted)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(onClick = { vm.appendToQueue(chosen) }, enabled = chosen.isNotEmpty()) { Text(tr("В очередь")) }
+                            OutlinedButton(onClick = { vm.download(chosen) }, enabled = chosen.isNotEmpty() && vm.client != null && !vm.offline) { Text(tr("Скачать")) }
+                        }
+                        OutlinedButton(onClick = { playlistPicker = true }, enabled = chosen.isNotEmpty() && vm.playlists.isNotEmpty() && !vm.offline) { Text(tr("Добавить в плейлист")) }
+                    }
                 }
             }
         }
-        itemsIndexed(songs) { index, song ->
+        itemsIndexed(entries, key = { _, entry -> "track-" + entry.index }) { index, entry ->
+            val song = entry.value
             Row(verticalAlignment = Alignment.CenterVertically) {
-                if (selecting) Checkbox(checked = song.id in selected, onCheckedChange = { selected = if (it) selected + song.id else selected - song.id })
-                Box(Modifier.weight(1f)) { SongRow(song, vm) { vm.play(songs, index) } }
+                if (selecting) Checkbox(modifier = Modifier.testTag("select_song_${song.id}"), checked = entry.index in selected,
+                    onCheckedChange = { selected = if (it) selected + entry.index else selected - entry.index })
+                Box(Modifier.weight(1f)) { SongRow(song, vm, number = index + 1, current = index == playingIndex, rowTag = "song_entry_" + entry.index) { vm.play(songs, index) } }
             }
         }
         if (!detail.loading && detail.albums.isEmpty() && detail.songs.isEmpty()) item { EmptyState(tr("Пока пусто"), tr("Здесь появится твоя музыка.")) }
     }
 }
 
-@Composable private fun SongRow(song: Song, vm: MusicViewModel, action: () -> Unit) {
+@Composable private fun PlaylistPicker(vm: MusicViewModel, songs: List<Song>, close: () -> Unit) {
+    AlertDialog(onDismissRequest = close, title = { Text(tr("Добавить в плейлист")) }, text = {
+        Column(Modifier.verticalScroll(rememberScrollState())) {
+            vm.playlists.forEach { playlist ->
+                TextButton(onClick = { vm.addToPlaylist(playlist, songs); close() }) { Text(playlist.name) }
+            }
+        }
+    }, confirmButton = { TextButton(onClick = close) { Text(tr("Готово")) } })
+}
+
+@Composable private fun SongRow(song: Song, vm: MusicViewModel, number: Int? = null, current: Boolean = vm.playback.current?.id == song.id, rowTag: String? = null, action: () -> Unit) {
     var menu by remember { mutableStateOf(false) }
     var information by remember { mutableStateOf(false) }
+    var playlistPicker by remember { mutableStateOf(false) }
+    if (playlistPicker) PlaylistPicker(vm, listOf(song)) { playlistPicker = false }
     if (information) SongInformationDialog(song, vm) { information = false }
     val playable = vm.isPlayable(song)
     val accent = MaterialTheme.colorScheme.primary
     Row(
-        Modifier.fillMaxWidth().clickable { if (playable) action() else vm.notice = tr("Трек не скачан — недоступен без сети") }
+        Modifier.fillMaxWidth().then(if (rowTag == null) Modifier else Modifier.testTag(rowTag)).heightIn(min = 48.dp).clickable { if (playable) action() else vm.notice = tr("Трек не скачан — недоступен без сети") }
             .alpha(if (playable) 1f else 0.4f).padding(vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Cover(song.coverArt, vm.client, Modifier.size(48.dp))
+        if (number == null) Cover(song.coverArt, vm.client, Modifier.size(48.dp))
+        else Box(Modifier.width(30.dp), contentAlignment = Alignment.Center) {
+            if (current) Icon(Icons.Rounded.GraphicEq, tr("Текущий трек"), tint = accent, modifier = Modifier.size(20.dp))
+            else Text(number.toString().padStart(2, '0'), color = Muted, style = MaterialTheme.typography.labelMedium)
+        }
         Column(Modifier.weight(1f).padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(song.title, color = if (vm.playback.current?.id == song.id) accent else Ink, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
+            Text(song.title, color = if (current) accent else Ink, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
             Text(tr(song.artist), color = Muted, maxLines = 1, style = MaterialTheme.typography.bodySmall)
         }
         if (vm.isDownloaded(song)) Icon(Icons.Rounded.DownloadDone, tr("Скачано"), tint = Muted, modifier = Modifier.size(18.dp))
-        Text(timeLabel(((song.duration ?: 0.0) * 1000).toLong()), color = Muted, style = MaterialTheme.typography.bodySmall)
+        Text(timeLabel(((vm.displayDuration(song) ?: 0.0) * 1000).toLong()), color = Muted, style = MaterialTheme.typography.bodySmall)
         Box {
             IconButton(onClick = { menu = true }) { Icon(Icons.Rounded.MoreVert, tr("Действия с треком"), tint = Muted) }
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
@@ -611,6 +652,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.downloadsSection(vm: 
                 DropdownMenuItem(text = { Text(tr("Сыграть следующим")) }, onClick = { menu = false; vm.playNext(listOf(song)) })
                 DropdownMenuItem(text = { Text(tr("В конец очереди")) }, onClick = { menu = false; vm.appendToQueue(listOf(song)) })
                 if (!isLocalId(song.id) && !song.id.startsWith("radio:") && vm.client != null && !vm.offline) {
+                    if (vm.playlists.isNotEmpty()) DropdownMenuItem(text = { Text(tr("Добавить в плейлист")) }, onClick = { menu = false; playlistPicker = true })
                     DropdownMenuItem(text = { Text(tr("Микс по треку")) }, onClick = { menu = false; vm.playMix(song) })
                     DropdownMenuItem(text = { Text(tr("Поделиться")) }, onClick = { menu = false; vm.share(song) })
                     DropdownMenuItem(
@@ -629,7 +671,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.downloadsSection(vm: 
 
 @Composable private fun SearchScreen(vm: MusicViewModel) {
     var query by rememberSaveable { mutableStateOf("") }
-    LaunchedEffect(query) { vm.search(query.trim()) }
+    LaunchedEffect(query, vm.local, vm.downloaded, vm.offline) { vm.search(query.trim()) }
     LazyColumn(contentPadding = PaddingValues(24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         item {
             OutlinedTextField(
@@ -639,15 +681,21 @@ private fun androidx.compose.foundation.lazy.LazyListScope.downloadsSection(vm: 
             )
         }
         if (query.isBlank()) item { EmptyState(tr("Найди своё звучание"), tr("Альбомы, исполнители и любимые треки.")) }
-        else if (vm.searchLoading) item { Loading() }
         else {
+            if (vm.searchLoading) item { Loading() }
+            if (vm.searchFailed) item {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(tr("Нет связи с сервером"), Modifier.weight(1f), color = Muted)
+                    TextButton(onClick = { vm.search(query.trim()) }) { Text(tr("Повторить")) }
+                }
+            }
             if (vm.search.artists.isNotEmpty()) item { SectionTitle(tr("Исполнители")) }
             items(vm.search.artists) { artist -> MusicRow(artist.name, tr("Исполнитель"), artist.coverArt, vm.client) { vm.openArtist(artist) } }
             if (vm.search.albums.isNotEmpty()) item { SectionTitle(tr("Альбомы")) }
             items(vm.search.albums) { AlbumRow(it, vm) }
             if (vm.search.songs.isNotEmpty()) item { SectionTitle(tr("Треки")) }
             itemsIndexed(vm.search.songs) { index, song -> SongRow(song, vm) { vm.play(vm.search.songs, index) } }
-            if (vm.search == SearchResult()) item { EmptyState(tr("Ничего не найдено"), tr("Попробуй другое название или исполнителя.")) }
+            if (!vm.searchLoading && !vm.searchFailed && vm.search == SearchResult()) item { EmptyState(tr("Ничего не найдено"), tr("Попробуй другое название или исполнителя.")) }
         }
     }
 }
@@ -660,46 +708,99 @@ private fun androidx.compose.foundation.lazy.LazyListScope.downloadsSection(vm: 
     if (showInformation) SongInformationDialog(song, vm) { showInformation = false }
     var showQueue by remember { mutableStateOf(false) }
     var showLyrics by remember { mutableStateOf(false) }
-    var sleepMenu by remember { mutableStateOf(false) }
-    val timerOn = vm.sleepAt != null || vm.sleepAtTrackEnd
-    var scrub by remember(song.id) { mutableFloatStateOf(-1f) }
     val accent = MaterialTheme.colorScheme.primary
 
     // Фон — по настройке: градиент акцента, размытая обложка или просто фон темы.
     Box(Modifier.fillMaxSize().background(Background)) {
-    when (vm.settings.playerBackground) {
-        PlayerBackground.gradient -> Box(Modifier.matchParentSize().background(Brush.verticalGradient(listOf(accent.copy(alpha = .22f), Background))))
-        // Размытие есть с Android 12; на старых обложка просто сильно притушена — читаемость та же.
-        PlayerBackground.cover -> {
-            Cover(song.coverArt, vm.client, Modifier.matchParentSize().blur(80.dp).alpha(.6f))
-            Box(Modifier.matchParentSize().background(Background.copy(alpha = if (Build.VERSION.SDK_INT >= 31) .45f else .75f)))
+        when (vm.settings.playerBackground) {
+            PlayerBackground.gradient -> Box(Modifier.matchParentSize().background(Brush.verticalGradient(listOf(accent.copy(alpha = .22f), Background))))
+            // Размытие есть с Android 12; на старых обложка просто сильно притушена — читаемость та же.
+            PlayerBackground.cover -> {
+                Cover(song.coverArt, vm.client, Modifier.matchParentSize().blur(80.dp).alpha(.6f))
+                Box(Modifier.matchParentSize().background(Background.copy(alpha = .80f)))
+            }
+            PlayerBackground.solid -> Unit
         }
-        PlayerBackground.solid -> Unit
+        BoxWithConstraints(Modifier.fillMaxSize().systemBarsPadding().padding(horizontal = 20.dp)) {
+            val wide = maxWidth >= 560.dp && maxHeight >= 300.dp
+            val artSize = if (wide) minOf(maxWidth * .40f, maxHeight - 78.dp, 400.dp)
+                else minOf(maxWidth * .82f, maxHeight * .34f, 336.dp)
+            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    PlayerButton(Icons.AutoMirrored.Rounded.ArrowBack, tr("Свернуть"), close)
+                    Text(tr("Сейчас играет"), Modifier.weight(1f), textAlign = TextAlign.Center, style = MaterialTheme.typography.titleMedium)
+                    PlayerButton(Icons.AutoMirrored.Rounded.QueueMusic, tr("Очередь"), { showQueue = true })
+                }
+                val controls: @Composable () -> Unit = {
+                    PlayerControls(vm, song, wide, showQueue = { showQueue = true }, showLyrics = { showLyrics = true; vm.loadLyrics(song) },
+                        showInformation = { showInformation = true })
+                }
+                if (wide) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(32.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Cover(song.coverArt, vm.client, Modifier.size(artSize))
+                        Box(Modifier.weight(1f)) { controls() }
+                    }
+                } else {
+                    Cover(song.coverArt, vm.client, Modifier.size(artSize).align(Alignment.CenterHorizontally))
+                    controls()
+                }
+                Spacer(Modifier.height(8.dp))
+            }
+        }
     }
-    Column(
-        Modifier.fillMaxSize()
-            .verticalScroll(rememberScrollState()).padding(24.dp).systemBarsPadding(),
-        verticalArrangement = Arrangement.spacedBy(20.dp),
-    ) {
+
+    if (showQueue) ModalBottomSheet(onDismissRequest = { showQueue = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = Surface) {
+        SystemBarIcons()
+        val upcoming = state.queue.drop(state.index + 1)
+        val earlier = state.queue.take(state.index)
+        LazyColumn(contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            item {
+                SectionTitle(tr("Очередь"))
+                Text(tr("Сейчас играет"), Modifier.padding(top = 12.dp, bottom = 6.dp), color = Muted, style = MaterialTheme.typography.labelMedium)
+                Row(Modifier.fillMaxWidth().clip(rounded(16)).background(LocalPalette.current.raised).padding(horizontal = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.weight(1f)) { SongRow(song, vm) { showQueue = false } }
+                    PlayerButton(if (state.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, tr("Воспроизведение / пауза"), vm::toggle, accent)
+                    IconButton(onClick = { vm.removeFromQueue(state.index) }) { Icon(Icons.Rounded.Close, tr("Убрать из очереди"), tint = Muted) }
+                }
+            }
+            item {
+                Text(tr("Дальше"), Modifier.padding(top = 8.dp), color = Muted, style = MaterialTheme.typography.labelMedium)
+                if (upcoming.isEmpty()) Text(tr("Это последний трек в очереди."), color = Muted, style = MaterialTheme.typography.bodyMedium)
+            }
+            itemsIndexed(upcoming) { index, entry -> QueueSongRow(entry, vm, state.index + 1 + index) }
+            if (earlier.isNotEmpty()) item { Text(tr("Ранее"), Modifier.padding(top = 8.dp), color = Muted, style = MaterialTheme.typography.labelMedium) }
+            itemsIndexed(earlier) { index, entry -> QueueSongRow(entry, vm, index) }
+        }
+    }
+    if (showLyrics) ModalBottomSheet(onDismissRequest = { showLyrics = false }, containerColor = Background) {
+        SystemBarIcons()
+        LyricsSheet(vm)
+    }
+}
+
+@Composable private fun PlayerControls(vm: MusicViewModel, song: Song, wide: Boolean, showQueue: () -> Unit, showLyrics: () -> Unit, showInformation: () -> Unit) {
+    val state = vm.playback
+    val accent = MaterialTheme.colorScheme.primary
+    var scrub by remember(song.id) { mutableFloatStateOf(-1f) }
+    var sleepMenu by remember { mutableStateOf(false) }
+    val timerOn = vm.sleepAt != null || vm.sleepAtTrackEnd
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            PlayerButton(Icons.Rounded.KeyboardArrowDown, tr("Свернуть"), close)
-            Text(tr("СЕЙЧАС ИГРАЕТ"), Modifier.weight(1f), style = MaterialTheme.typography.labelSmall, letterSpacing = 2.sp)
+            Column(Modifier.weight(1f)) {
+                Text(song.title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                Text(tr(song.artist), color = Muted, style = MaterialTheme.typography.titleMedium)
+            }
             if (!isLocalId(song.id) && vm.client != null) PlayerButton(
                 if (vm.isStarred(song)) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                tr("В избранное"), { vm.toggleStar(song) }, if (vm.isStarred(song)) accent else Ink,
+                tr(if (vm.isStarred(song)) "Убрать из избранного" else "В избранное"), { vm.toggleStar(song) }, if (vm.isStarred(song)) accent else Ink,
             )
-            PlayerButton(Icons.Rounded.Info, tr("Информация о треке"), { showInformation = true })
-            PlayerButton(Icons.AutoMirrored.Rounded.QueueMusic, tr("Очередь"), { showQueue = true })
-        }
-        Cover(song.coverArt, vm.client, Modifier.fillMaxWidth().aspectRatio(1f))
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(song.title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-            Text(tr(song.artist), color = Muted, style = MaterialTheme.typography.titleMedium)
         }
         Column {
             Slider(
                 value = if (scrub >= 0) scrub else state.position.toFloat().coerceIn(0f, state.duration.coerceAtLeast(1).toFloat()),
                 onValueChange = { scrub = it },
+                modifier = Modifier.semantics { contentDescription = tr("Позиция воспроизведения") },
                 onValueChangeFinished = { vm.seek(scrub.toLong()); scrub = -1f },
                 valueRange = 0f..state.duration.coerceAtLeast(1).toFloat(),
             )
@@ -713,10 +814,10 @@ private fun androidx.compose.foundation.lazy.LazyListScope.downloadsSection(vm: 
             PlayerButton(Icons.Rounded.Shuffle, tr("Перемешивать"), vm::toggleShuffle, if (state.shuffle) accent else Ink)
             PlayerButton(Icons.Rounded.SkipPrevious, tr("Предыдущий трек"), vm::previous)
             FilledIconButton(
-                onClick = vm::toggle, modifier = Modifier.size(80.dp),
-                colors = IconButtonDefaults.filledIconButtonColors(containerColor = Ink.copy(alpha = .12f), contentColor = Ink),
+                onClick = vm::toggle, modifier = Modifier.size(68.dp),
+                colors = IconButtonDefaults.filledIconButtonColors(containerColor = accent, contentColor = MaterialTheme.colorScheme.onPrimary),
             ) {
-                if (state.buffering) CircularProgressIndicator(Modifier.size(30.dp))
+                if (state.buffering) CircularProgressIndicator(Modifier.size(30.dp), color = MaterialTheme.colorScheme.onPrimary)
                 else Icon(if (state.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, tr("Воспроизведение / пауза"), Modifier.size(38.dp))
             }
             PlayerButton(Icons.Rounded.SkipNext, tr("Следующий трек"), vm::next)
@@ -726,7 +827,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.downloadsSection(vm: 
             )
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-            TextButton(onClick = { showLyrics = true; vm.loadLyrics(song) }) { Text(tr("Текст")) }
+            TextButton(onClick = showLyrics) { Text(tr("Текст")) }
             Box {
                 var speedMenu by remember { mutableStateOf(false) }
                 val speed = vm.settings.speed
@@ -751,29 +852,28 @@ private fun androidx.compose.foundation.lazy.LazyListScope.downloadsSection(vm: 
                     }
                 }
             }
-            TextButton(onClick = { showQueue = true }) { Text(tr("Очередь · {n}", "n" to state.queue.size)) }
+            PlayerButton(Icons.Rounded.Info, tr("Информация о треке"), showInformation, Muted)
         }
-    }
-    }
-
-    if (showQueue) ModalBottomSheet(onDismissRequest = { showQueue = false }, containerColor = Background) {
-        LazyColumn(contentPadding = PaddingValues(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            item { SectionTitle(tr("Очередь")) }
-            itemsIndexed(state.queue) { index, entry ->
-                // Что уже сыграло — «Ранее» и приглушено; дальше — «Сейчас» и «Дальше».
-                when (index) {
-                    0 -> if (state.index > 0) Text(tr("Ранее"), color = Muted, style = MaterialTheme.typography.labelMedium)
-                    state.index + 1 -> Text(tr("Дальше"), color = Muted, style = MaterialTheme.typography.labelMedium)
-                }
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.alpha(if (index < state.index) 0.55f else 1f)) {
-                    Box(Modifier.weight(1f)) { SongRow(entry, vm) { vm.selectQueue(index) } }
-                    IconButton(onClick = { vm.removeFromQueue(index) }) { Icon(Icons.Rounded.Close, tr("Убрать из очереди"), tint = Muted) }
+        val nextSongs = state.queue.drop(state.index + 1).take(if (wide) 4 else 1)
+        Row(Modifier.fillMaxWidth().clip(rounded(16)).background(Surface).clickable(onClick = showQueue)
+            .heightIn(min = 64.dp).padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.AutoMirrored.Rounded.QueueMusic, null, tint = accent)
+            Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                Text(tr("Дальше"), color = Muted, style = MaterialTheme.typography.labelMedium)
+                if (nextSongs.isEmpty()) Text(tr("Это последний трек в очереди."), style = MaterialTheme.typography.titleSmall)
+                nextSongs.forEach { next ->
+                    Text(next.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
                 }
             }
+            Icon(Icons.Rounded.ChevronRight, null, tint = Muted)
         }
     }
-    if (showLyrics) ModalBottomSheet(onDismissRequest = { showLyrics = false }, containerColor = Background) {
-        LyricsSheet(vm)
+}
+
+@Composable private fun QueueSongRow(song: Song, vm: MusicViewModel, index: Int) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.weight(1f)) { SongRow(song, vm, current = false) { vm.selectQueue(index) } }
+        IconButton(onClick = { vm.removeFromQueue(index) }) { Icon(Icons.Rounded.Close, tr("Убрать из очереди"), tint = Muted) }
     }
 }
 
@@ -787,6 +887,29 @@ private fun androidx.compose.foundation.lazy.LazyListScope.downloadsSection(vm: 
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(tr("Настройки"), Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
             TextButton(onClick = close) { Text(tr("Готово")) }
+        }
+
+        SectionTitle(tr("Сервер"))
+        when {
+            vm.client != null -> {
+                Text(vm.client?.credentials?.account.orEmpty(), color = Muted, style = MaterialTheme.typography.bodySmall)
+                TextButton(onClick = { vm.disconnect(); close() }) { Text(tr("Отключить сервер"), color = MaterialTheme.colorScheme.error) }
+            }
+            else -> TextButton(onClick = { vm.showConnect(); close() }) { Text(tr("Подключить Navidrome")) }
+        }
+
+        SectionTitle(tr("Оформление"))
+        ChipRow(tr("Тема"), ThemeMode.entries, settings.theme, { tr(it.title) }, settings::chooseTheme)
+        AccentPicker(settings)
+        ChipRow(tr("Язык"), AppLanguage.entries, settings.language, { tr(it.title) }, settings::chooseLanguage)
+        ChipRow(tr("Углы"), Corners.entries, settings.corners, { tr(it.title) }, settings::chooseCorners)
+        ChipRow(tr("Фон плеера"), PlayerBackground.entries, settings.playerBackground, { tr(it.title) }, settings::choosePlayerBackground)
+        ChipRow(tr("Размер текста песни"), listOf(0.85f, 1f, 1.2f, 1.45f), settings.lyricsScale, {
+            when (it) { 0.85f -> tr("Мелкий"); 1f -> tr("Обычный"); 1.2f -> tr("Крупный"); else -> tr("Огромный") }
+        }, settings::chooseLyricsScale)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(tr("Текст песни по центру"), Modifier.weight(1f))
+            Switch(checked = settings.lyricsCenter, onCheckedChange = settings::useLyricsCenter)
         }
 
         SectionTitle(tr("Качество потока"))
@@ -877,28 +1000,6 @@ private fun androidx.compose.foundation.lazy.LazyListScope.downloadsSection(vm: 
             }
         }
 
-        SectionTitle(tr("Оформление"))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
-            ThemeMode.entries.forEach { theme ->
-                FilterChip(selected = settings.theme == theme, onClick = { settings.chooseTheme(theme) }, label = { Text(tr(theme.title)) })
-            }
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
-            AccentTheme.entries.forEach { theme ->
-                FilterChip(selected = settings.accent == theme, onClick = { settings.chooseAccent(theme) }, label = { Text(tr(theme.title)) })
-            }
-        }
-        ChipRow(tr("Язык"), AppLanguage.entries, settings.language, { tr(it.title) }, settings::chooseLanguage)
-        ChipRow(tr("Углы"), Corners.entries, settings.corners, { tr(it.title) }, settings::chooseCorners)
-        ChipRow(tr("Фон плеера"), PlayerBackground.entries, settings.playerBackground, { tr(it.title) }, settings::choosePlayerBackground)
-        ChipRow(tr("Размер текста песни"), listOf(0.85f, 1f, 1.2f, 1.45f), settings.lyricsScale, {
-            when (it) { 0.85f -> tr("Мелкий"); 1f -> tr("Обычный"); 1.2f -> tr("Крупный"); else -> tr("Огромный") }
-        }, settings::chooseLyricsScale)
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(tr("Текст песни по центру"), Modifier.weight(1f))
-            Switch(checked = settings.lyricsCenter, onCheckedChange = settings::useLyricsCenter)
-        }
-
         SectionTitle(tr("Приложение"))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
@@ -908,14 +1009,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.downloadsSection(vm: 
             TextButton(onClick = { vm.checkForAppUpdate(manual = true) }) { Text(tr("Проверить")) }
         }
 
-        SectionTitle(tr("Сервер"))
-        when {
-            vm.client != null -> {
-                Text(vm.client?.credentials?.account.orEmpty(), color = Muted, style = MaterialTheme.typography.bodySmall)
-                TextButton(onClick = { vm.disconnect(); close() }) { Text(tr("Отключить сервер"), color = MaterialTheme.colorScheme.error) }
-            }
-            else -> TextButton(onClick = { vm.showConnect(); close() }) { Text(tr("Подключить Navidrome")) }
-        }
+
     }
 }
 
@@ -950,7 +1044,6 @@ private fun androidx.compose.foundation.lazy.LazyListScope.downloadsSection(vm: 
 
 @Composable private fun Cover(id: String?, client: NavidromeClient?, modifier: Modifier = Modifier) {
     val shape = rounded(12)
-    val accent = MaterialTheme.colorScheme.primary
     if (id?.startsWith("demo-") == true) {
         val seed = id.last().digitToIntOrNull() ?: 0
         val palettes = listOf(Color(0xFF95647E), Color(0xFFC8AB78), Color(0xFF7FA9B8), Color(0xFFA66B83), Color(0xFF78619C), Color(0xFF58928A))
@@ -977,8 +1070,8 @@ private fun androidx.compose.foundation.lazy.LazyListScope.downloadsSection(vm: 
         val request = remember(source) {
             ImageRequest.Builder(context).data(source).diskCachePolicy(CachePolicy.DISABLED).crossfade(true).build()
         }
-        Box(modifier.clip(shape).background(Surface), contentAlignment = Alignment.Center) {
-            Icon(Icons.Rounded.MusicNote, null, tint = accent, modifier = Modifier.fillMaxSize(.35f))
+        Box(modifier.clip(shape).background(LocalPalette.current.raised), contentAlignment = Alignment.Center) {
+            Icon(Icons.Rounded.MusicNote, null, tint = Muted, modifier = Modifier.fillMaxSize(.35f))
             AsyncImage(request, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         }
     }
@@ -1059,16 +1152,17 @@ private fun coverSource(id: String?, client: NavidromeClient?, saved: Map<String
 
 /**
  * Цвет обложки играющего трека — для акцента «Из обложки». Считается по копии 24×24, как на iPhone.
- * Пока грузится новая обложка, остаётся прежний цвет: акцент не мигает фиолетовым между треками.
+ * Пока грузится новая обложка, остаётся прежний цвет: акцент не мигает базовым цветом между треками.
  */
 @Composable internal fun rememberCoverHue(id: String?, client: NavidromeClient?, saved: Map<String, String>, enabled: Boolean): Pair<Float, Float>? {
     val context = LocalContext.current
     var hue by remember { mutableStateOf<Pair<Float, Float>?>(null) }
-    LaunchedEffect(id, enabled) {
+    LaunchedEffect(id, client, saved[id], enabled) {
         if (!enabled || id == null || id.startsWith("demo-")) { hue = null; return@LaunchedEffect }
-        val source = coverSource(id, client, saved) ?: return@LaunchedEffect
+        val source = coverSource(id, client, saved) ?: run { hue = null; return@LaunchedEffect }
         val request = ImageRequest.Builder(context).data(source).size(24).allowHardware(false).build()
-        val bitmap = (context.imageLoader.execute(request).drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap ?: return@LaunchedEffect
+        val bitmap = (context.imageLoader.execute(request).drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap
+        if (bitmap == null) { hue = null; return@LaunchedEffect }
         val pixels = IntArray(bitmap.width * bitmap.height)
         bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
         hue = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { app.nocturne.core.CoverColor.vibrant(pixels) }
@@ -1076,7 +1170,56 @@ private fun coverSource(id: String?, client: NavidromeClient?, saved: Map<String
     return hue
 }
 
-/** Подпись и ряд вариантов-чипов с прокруткой: длинные русские названия не сминаются в столбик. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable private fun AccentPicker(settings: Settings) {
+    val main = listOf(AccentTheme.indigo, AccentTheme.cobalt, AccentTheme.iris, AccentTheme.custom)
+    var expanded by rememberSaveable { mutableStateOf(settings.accent !in main) }
+    var edit by rememberSaveable { mutableStateOf(false) }
+    Column {
+        Text(tr("Цвет акцента"), style = MaterialTheme.typography.bodyMedium)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            AccentTheme.entries.filter { (it in main || expanded) && (it != AccentTheme.system || Build.VERSION.SDK_INT >= 31) }.forEach { choice ->
+                val selected = settings.accent == choice
+                val swatch = accentColor(choice, LocalPalette.current, customAccent = settings.customAccent)
+                FilterChip(selected = selected, onClick = {
+                    if (choice == AccentTheme.custom) edit = true else settings.chooseAccent(choice)
+                }, leadingIcon = {
+                    Box(Modifier.size(18.dp).background(swatch, CircleShape), contentAlignment = Alignment.Center) {
+                        if (selected) Icon(Icons.Rounded.Check, null, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onPrimary)
+                    }
+                }, label = { Text(tr(choice.title)) })
+            }
+            TextButton(onClick = { expanded = !expanded }) {
+                Text(tr("Другие цвета")); Icon(if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, null)
+            }
+        }
+    }
+    if (edit) {
+        var hex by rememberSaveable { mutableStateOf("%06X".format(settings.customAccent)) }
+        val value = hex.takeIf { it.length == 6 }?.toIntOrNull(16)
+        val rgb = value ?: settings.customAccent
+        AlertDialog(onDismissRequest = { edit = false }, title = { Text(tr("Свой цвет")) }, text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                OutlinedTextField(hex, { input ->
+                    val digits = input.removePrefix("#")
+                    if (digits.length <= 6 && digits.all { it.digitToIntOrNull(16) != null }) hex = digits.uppercase()
+                }, label = { Text("HEX") }, prefix = { Text("#") }, singleLine = true, trailingIcon = {
+                    Box(Modifier.size(24.dp).background(Color(0xFF000000.toInt() or rgb), CircleShape))
+                })
+                listOf("Красный" to 16, "Зелёный" to 8, "Синий" to 0).forEach { (name, shift) ->
+                    val channel = (rgb shr shift) and 255
+                    Text(tr(name), style = MaterialTheme.typography.labelMedium)
+                    Slider(channel.toFloat(), { new ->
+                        val updated = (rgb and (255 shl shift).inv()) or (new.toInt() shl shift)
+                        hex = "%06X".format(updated)
+                    }, valueRange = 0f..255f, modifier = Modifier.semantics { contentDescription = tr(name) })
+                }
+            }
+        }, confirmButton = { TextButton(enabled = value != null, onClick = { value?.let(settings::chooseCustomAccent); edit = false }) { Text(tr("Готово")) } },
+            dismissButton = { TextButton(onClick = { edit = false }) { Text(tr("Отмена")) } })
+    }
+}
+
 @Composable private fun <T> ChipRow(title: String, options: List<T>, selected: T, label: (T) -> String, choose: (T) -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(title, style = MaterialTheme.typography.bodyMedium)

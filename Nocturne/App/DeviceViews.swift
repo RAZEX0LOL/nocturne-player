@@ -122,7 +122,12 @@ struct OnDeviceHomeSection: View {
                     ContentUnavailableView {
                         Label(String(localized: "Добавь свою музыку"), systemImage: "music.note.house")
                     } description: {
-                        Text(String(localized: "Нажми «+» вверху: файлы, папка, ссылка или браузер. Или подключи сервер Navidrome в настройках."))
+                        Text(String(localized: "Выбери аудиофайлы или папку на устройстве."))
+                    } actions: {
+                        HStack {
+                            Button(String(localized: "Файлы")) { AddMusicCoordinator.shared.request = .files }
+                            Button(String(localized: "Папка")) { AddMusicCoordinator.shared.request = .folder }
+                        }.buttonStyle(.bordered)
                     }
                 }
             } else {

@@ -22,19 +22,18 @@ export function Connect() {
     <div className="flex h-full items-center justify-center p-8">
       <form onSubmit={submit} className="card flyout w-full max-w-md space-y-5 p-8">
         <div className="space-y-2">
-          <h1 className="page-title">
-            {t('Твоя музыка.')}
-            <br />
-            {t('Твоё пространство.')}
-          </h1>
-          <p className="text-sm text-secondary">{t('Подключи Navidrome и слушай свою библиотеку на компьютере.')}</p>
+          <h1 className="page-title">Nocturne Player</h1>
+          <button type="button" onClick={() => void store.useOnDevice()} className="btn w-full">
+            {t('Слушать музыку с компьютера — без сервера')}
+          </button>
         </div>
+        <h2 className="section-title">{t('Подключить Navidrome')}</h2>
 
         <label className="block space-y-1.5">
           <span className="text-xs text-secondary">{t('Адрес сервера')}</span>
           <input className={field} value={server} onChange={(e) => setServer(e.target.value)} placeholder="https://music.example.com" autoFocus />
         </label>
-        <p className="text-xs text-secondary">{t('HTTP без шифрования разрешён только для домашней сети: 192.168.x.x, 10.x.x.x, *.local.')}</p>
+        {server.trim().startsWith('http://') && <p className="text-xs text-secondary">{t('HTTP без шифрования разрешён только для домашней сети: 192.168.x.x, 10.x.x.x, *.local.')}</p>}
 
         <label className="block space-y-1.5">
           <span className="text-xs text-secondary">{t('Логин')}</span>
@@ -56,9 +55,7 @@ export function Connect() {
           {busy ? t('Подключаюсь…') : t('Подключиться')}
         </button>
         <p className="text-center text-xs text-secondary">{t('Пароль хранится в системном хранилище этого компьютера.')}</p>
-        <button type="button" onClick={() => void store.useOnDevice()} className="btn btn-subtle w-full text-accent-text">
-          {t('Слушать музыку с компьютера — без сервера')}
-        </button>
+
       </form>
     </div>
   )

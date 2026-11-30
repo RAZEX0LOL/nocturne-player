@@ -161,12 +161,22 @@ const symbols: Record<IconName, string> = {
 }
 
 let symbolImages: Partial<Record<IconName, string>> = {}
+let windowsIconsAvailable = false
 
 /**
  * Значки Mac рисует AppKit (Rust, sf_symbols.rs) — их загружают один раз до первого кадра, чтобы
  * интерфейс не мигал заменой. Не вышло (браузер, старая macOS) — остаются векторы Lucide.
  */
 export async function loadSystemSymbols() {
+  if (isWindows) {
+    // Без системного шрифта приватные кодовые точки отображаются пустыми квадратами.
+    try {
+      const font = new FontFace('Nocturne Windows Icons', 'local("Segoe Fluent Icons"), local("Segoe MDL2 Assets")')
+      document.fonts.add(await font.load())
+      windowsIconsAvailable = true
+    } catch { windowsIconsAvailable = false }
+    return
+  }
   if (!isMac || !('__TAURI_INTERNALS__' in window)) return
   try {
     const { invoke } = await import('@tauri-apps/api/core')
@@ -181,7 +191,7 @@ export async function loadSystemSymbols() {
 
 export function Icon({ name, size = 16, className = '' }: { name: IconName; size?: number; className?: string }) {
   const [glyph, Vector] = icons[name]
-  if (isWindows) {
+  if (isWindows && windowsIconsAvailable) {
     return (
       <span aria-hidden className={`fluent-icon ${className}`} style={{ fontSize: size, width: size, height: size }}>
         {glyph}

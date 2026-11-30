@@ -4,8 +4,9 @@
 //! проводника. Загрузки с сервера — в данных приложения, каждая рядом со своими метаданными,
 //! чтобы библиотека собиралась после перезапуска без обращения к серверу.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::io::{self, BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
 use futures_util::StreamExt;
@@ -49,6 +50,7 @@ pub struct Download {
     cover: Option<String>,
     automatic: bool,
     size: u64,
+    measured_duration: Option<f64>,
 }
 
 fn error(context: &str, error: impl std::fmt::Display) -> String {
@@ -56,8 +58,20 @@ fn error(context: &str, error: impl std::fmt::Display) -> String {
 }
 
 pub fn music_folder(app: &AppHandle) -> Result<PathBuf, String> {
-    let folder = app.path().audio_dir().map_err(|e| error("папка музыки", e))?.join("Nocturne");
+    let base = app.path().audio_dir();
+    // Минимальный профиль Linux может обходиться без XDG_MUSIC_DIR.
+    #[cfg(target_os = "linux")]
+    let (base, fallback) = match base {
+        Ok(path) => (Ok(path), false),
+        Err(_) => (app.path().home_dir().map(|home| home.join("Music")), true),
+    };
+    let folder = base.map_err(|e| error("папка музыки", e))?.join("Nocturne");
     fs::create_dir_all(&folder).map_err(|e| error("папка музыки", e))?;
+    #[cfg(target_os = "linux")]
+    if fallback {
+        // При отсутствии $AUDIO разрешаем плееру читать только созданную папку библиотеки.
+        app.asset_protocol_scope().allow_directory(&folder, true).map_err(|e| error("доступ к папке музыки", e))?;
+    }
     Ok(folder)
 }
 
@@ -96,9 +110,10 @@ fn audio_files(root: &Path) -> Vec<PathBuf> {
         let Ok(entries) = fs::read_dir(&dir) else { continue };
         for entry in entries.flatten() {
             let path = entry.path();
-            if path.is_dir() {
+            let Ok(kind) = entry.file_type() else { continue };
+            if kind.is_dir() {
                 stack.push(path);
-            } else if is_audio(&path) {
+            } else if kind.is_file() && is_audio(&path) {
                 found.push(path);
             }
         }
@@ -177,7 +192,7 @@ pub async fn local_library(app: AppHandle) -> Result<LocalLibrary, String> {
                     artist: download.song.get("artist").and_then(Value::as_str).map(str::to_string),
                     album: download.song.get("album").and_then(Value::as_str).map(str::to_string),
                     track: download.song.get("track").and_then(Value::as_u64).map(|n| n as u32),
-                    duration: download.song.get("duration").and_then(Value::as_f64), cover: download.cover });
+                    duration: download.measured_duration.or_else(|| download.song.get("duration").and_then(Value::as_f64)), cover: download.cover });
             }
         }
         LocalLibrary { folder: root.to_string_lossy().to_string(), tracks }
@@ -186,70 +201,153 @@ pub async fn local_library(app: AppHandle) -> Result<LocalLibrary, String> {
     .map_err(|e| error("сканирование", e))
 }
 
-fn unique_path(path: PathBuf) -> PathBuf {
-    if !path.exists() {
-        return path;
+#[derive(Default, Serialize)]
+pub struct ImportResult {
+    added: usize,
+    skipped: usize,
+    failed: Vec<String>,
+}
+
+fn same_recording(source: &Path, target: &Path) -> io::Result<bool> {
+    if fs::metadata(source)?.len() != fs::metadata(target)?.len() { return Ok(false); }
+    let mut a = BufReader::new(fs::File::open(source)?);
+    let mut b = BufReader::new(fs::File::open(target)?);
+    loop {
+        let left = a.fill_buf()?;
+        let right = b.fill_buf()?;
+        let count = left.len().min(right.len());
+        if count == 0 { return Ok(left.is_empty() && right.is_empty()); }
+        if left[..count] != right[..count] { return Ok(false); }
+        a.consume(count);
+        b.consume(count);
     }
-    let stem = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-    let extension = path.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
-    let parent = path.parent().map(Path::to_path_buf).unwrap_or_default();
-    (2..)
-        .map(|index| parent.join(format!("{stem} {index}{extension}")))
-        .find(|candidate| !candidate.exists())
-        .expect("бесконечный ряд имён всегда найдёт свободное")
 }
 
-/// Копирует выбранные файлы и папки целиком в папку музыки; возвращает, сколько треков добавлено.
-#[tauri::command]
-pub async fn import_items(app: AppHandle, paths: Vec<String>) -> Result<usize, String> {
-    let root = music_folder(&app)?;
-    tauri::async_runtime::spawn_blocking(move || {
-        let mut added = 0;
-        for raw in paths {
-            let source = PathBuf::from(raw);
-            // Уже лежит в папке — копировать нечего.
-            if source.starts_with(&root) {
-                continue;
-            }
-            if source.is_dir() {
-                let name = source.file_name().map(|n| n.to_os_string()).unwrap_or_default();
-                let target = unique_path(root.join(name));
-                for file in audio_files(&source) {
-                    let relative = file.strip_prefix(&source).unwrap_or(&file);
-                    let destination = target.join(relative);
-                    if let Some(parent) = destination.parent() {
-                        let _ = fs::create_dir_all(parent);
-                    }
-                    if fs::copy(&file, &destination).is_ok() {
-                        added += 1;
-                    }
-                }
-            } else if is_audio(&source) {
-                let name = source.file_name().map(|n| n.to_os_string()).unwrap_or_default();
-                if fs::copy(&source, unique_path(root.join(name))).is_ok() {
-                    added += 1;
-                }
-            }
+fn copy_recording(source: &Path, target: &Path, root: &Path) -> io::Result<Option<PathBuf>> {
+    let parent = target.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    // Папка назначения могла быть заменена пользователем на ссылку.
+    for ancestor in parent.ancestors().take_while(|p| *p != root) {
+        if fs::symlink_metadata(ancestor).is_ok_and(|item| item.is_symlink()) {
+            return Err(io::Error::from(io::ErrorKind::InvalidInput));
         }
-        added
-    })
-    .await
-    .map_err(|e| error("импорт", e))
+    }
+    fs::create_dir_all(parent)?;
+    let stem = target.file_stem().ok_or(io::ErrorKind::InvalidInput)?.to_string_lossy();
+    let ext = target.extension().ok_or(io::ErrorKind::InvalidInput)?.to_string_lossy();
+    let mut index = 1;
+    let mut staged = None;
+    loop {
+        let candidate = if index == 1 { target.to_path_buf() } else { parent.join(format!("{stem} {index}.{ext}")) };
+        match fs::symlink_metadata(&candidate) {
+            Ok(item) if item.is_file() && same_recording(source, &candidate)? => return Ok(None),
+            Ok(_) => { index += 1; continue; }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err),
+        }
+        let file = match staged.take() {
+            Some(file) => file,
+            None => {
+                let mut file = tempfile::NamedTempFile::new_in(parent)?;
+                io::copy(&mut fs::File::open(source)?, &mut file)?;
+                file
+            }
+        };
+        match file.persist_noclobber(&candidate) {
+            Ok(_) => return Ok(Some(candidate)),
+            Err(err) if err.error.kind() == io::ErrorKind::AlreadyExists => staged = Some(err.file),
+            Err(err) => return Err(err.error),
+        }
+    }
 }
 
-/// Удаляет файл, только если он действительно внутри папки музыки: путь приходит из окна.
+fn import_music(root: &Path, paths: Vec<String>) -> ImportResult {
+    let mut result = ImportResult::default();
+    let mut by_size: HashMap<u64, Vec<PathBuf>> = HashMap::new();
+    for existing in audio_files(root) {
+        if let Ok(meta) = fs::metadata(&existing) { by_size.entry(meta.len()).or_default().push(existing); }
+    }
+    let mut pending: Vec<_> = paths.into_iter().map(PathBuf::from).filter_map(|path| {
+        let name = path.file_name()?.to_owned();
+        Some((path, root.join(name)))
+    }).collect();
+    while let Some((source, target)) = pending.pop() {
+        let mut read = || -> io::Result<()> {
+            let kind = fs::symlink_metadata(&source)?.file_type();
+            if kind.is_symlink() { return Ok(()); }
+            if source.canonicalize()?.starts_with(root) {
+                if kind.is_file() && is_audio(&source) { result.skipped += 1; }
+            } else if kind.is_dir() {
+                for entry in fs::read_dir(&source)? {
+                    let entry = entry?;
+                    pending.push((entry.path(), target.join(entry.file_name())));
+                }
+            } else if kind.is_file() && is_audio(&source) {
+                // При импорте папки после выбора отдельных файлов пути уже различаются.
+                let size = fs::metadata(&source)?.len();
+                let candidates = by_size.entry(size).or_default();
+                if candidates.iter().any(|file| same_recording(&source, file).unwrap_or(false)) {
+                    result.skipped += 1;
+                } else if let Some(added) = copy_recording(&source, &target, root)? {
+                    candidates.push(added);
+                    result.added += 1;
+                } else {
+                    result.skipped += 1;
+                }
+            }
+            Ok(())
+        };
+        if read().is_err() { result.failed.push(source.to_string_lossy().into_owned()); }
+    }
+    result
+}
+
+#[tauri::command]
+pub async fn import_items(app: AppHandle, paths: Vec<String>) -> Result<ImportResult, String> {
+    let root = music_folder(&app)?.canonicalize().map_err(|e| error("папка музыки", e))?;
+    static IMPORT: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = IMPORT.lock().unwrap_or_else(|err| err.into_inner());
+        import_music(&root, paths)
+    }).await.map_err(|e| error("импорт", e))
+}
+
+#[cfg(target_os = "macos")]
+fn move_to_mac_trash(path: &Path) -> Result<Option<PathBuf>, String> {
+    use objc2_foundation::{NSFileManager, NSString, NSURL};
+    let name = path.to_str().ok_or("нечитаемое имя файла")?;
+    let source = NSURL::fileURLWithPath(&NSString::from_str(name));
+    let mut trashed = None;
+    NSFileManager::defaultManager().trashItemAtURL_resultingItemURL_error(&source, Some(&mut trashed))
+        .map_err(|err| error("корзина", err))?;
+    Ok(trashed.and_then(|url| url.path()).map(|path| PathBuf::from(path.to_string())))
+}
+
+#[cfg(target_os = "macos")]
+fn trash_files(paths: &[PathBuf]) -> Result<(), String> {
+    for path in paths { move_to_mac_trash(path)?; }
+    Ok(())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn trash_files(paths: &[PathBuf]) -> Result<(), String> {
+    trash::delete_all(paths).map_err(|err| error("корзина", err))
+}
+
 #[tauri::command]
 pub fn remove_local(app: AppHandle, path: String) -> Result<(), String> {
     let root = music_folder(&app)?.canonicalize().map_err(|e| error("папка музыки", e))?;
     let target = PathBuf::from(path).canonicalize().map_err(|e| error("файл", e))?;
-    if !target.starts_with(&root) {
-        let legacy = app.path().app_local_data_dir().map_err(|e| error("загрузки", e))?.join("downloads").canonicalize().map_err(|e| error("загрузки", e))?;
-        // Только файл непосредственно в старом корне; новые аккаунтные папки сюда не входят.
-        if target.parent() != Some(legacy.as_path()) { return Err("файл вне папки музыки".into()); }
-        let stem = target.file_stem().and_then(|stem| stem.to_str()).ok_or("неверный файл")?;
-        return remove_files_of(&legacy, stem);
+    if !target.is_file() { return Err("нужен файл".into()); }
+    if target.starts_with(&root) && is_audio(&target) {
+        return trash_files(&[target]);
     }
-    fs::remove_file(target).map_err(|e| error("удаление", e))
+    let legacy = app.path().app_local_data_dir().map_err(|e| error("загрузки", e))?.join("downloads");
+    if target.parent() != legacy.canonicalize().ok().as_deref() { return Err("файл вне папки музыки".into()); }
+    let items = collect_downloads(&legacy)?;
+    let item = items.iter().find(|item| Path::new(&item.path) == target).ok_or("неизвестный файл")?;
+    let mut files = vec![target.clone(), target.with_extension("json")];
+    if let Some(cover) = &item.cover { files.push(PathBuf::from(cover)); }
+    trash_files(&files)
 }
 
 /// Идентификатор сервера превращаем в безопасное имя файла.
@@ -290,7 +388,7 @@ pub async fn download_track(
     let folder = downloads_folder(&app, &account)?;
     let stem = file_stem_for(&id);
     let response = reqwest::get(&url).await.map_err(|e| error("загрузка", e))?;
-    if !response.status().is_success() {
+    if response.status() != reqwest::StatusCode::OK {
         return Err(format!("сервер ответил {}", response.status()));
     }
     let content_type = response
@@ -331,10 +429,12 @@ pub async fn download_track(
         let _ = tokio::fs::remove_file(&partial).await;
         return Err("получен неполный аудиофайл".into());
     }
-    if Probe::open(&partial).and_then(|probe| Ok(probe.guess_file_type()?)).and_then(|probe| probe.read())
-        .map(|audio| audio.properties().duration().is_zero()).unwrap_or(true) {
+    let Some(seconds) = audio_duration(&partial) else {
         let _ = tokio::fs::remove_file(&partial).await;
         return Err("не удалось прочитать аудиофайл".into());
+    };
+    if let Some(stamp) = audio_stamp(&partial) {
+        song["_nocturneMeasurement"] = serde_json::json!({"file": stamp, "seconds": seconds});
     }
     let target = folder.join(format!("{stem}.{}", extension_for(&content_type)));
     let meta = serde_json::to_vec(&song).map_err(|e| error("метаданные", e))?;
@@ -357,7 +457,7 @@ pub async fn download_track(
         Some(address) => save_cover(&folder.join(format!("{stem}.cover")), &address).await,
         None => None,
     };
-    Ok(Download { id, path: target.to_string_lossy().to_string(), song, cover, automatic, size })
+    Ok(Download { id, path: target.to_string_lossy().to_string(), song, cover, automatic, size, measured_duration: Some(seconds) })
 }
 
 /// Обложка — украшение: не дошла, и ничего страшного, трек всё равно скачан.
@@ -374,6 +474,18 @@ async fn save_cover(target: &Path, url: &str) -> Option<String> {
 #[tauri::command]
 pub fn downloads(app: AppHandle, account: String) -> Result<Vec<Download>, String> {
     collect_downloads(&downloads_folder(&app, &account)?)
+}
+
+fn audio_duration(path: &Path) -> Option<f64> {
+    let audio = Probe::open(path).ok()?.guess_file_type().ok()?.read().ok()?;
+    let seconds = audio.properties().duration().as_secs_f64();
+    (seconds > 0.0).then_some(seconds)
+}
+
+fn audio_stamp(path: &Path) -> Option<String> {
+    let meta = fs::metadata(path).ok()?;
+    let modified = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+    Some(format!("{}:{}", meta.len(), modified.as_nanos()))
 }
 
 fn collect_downloads(folder: &Path) -> Result<Vec<Download>, String> {
@@ -394,7 +506,11 @@ fn collect_downloads(folder: &Path) -> Result<Vec<Download>, String> {
         let cover = cover.exists().then(|| cover.to_string_lossy().to_string());
         let automatic = song.get("_nocturneAutomatic").and_then(Value::as_bool).unwrap_or(false);
         let size = fs::metadata(path).map(|meta| meta.len()).unwrap_or(0);
-        result.push(Download { id, path: path.to_string_lossy().to_string(), song, cover, automatic, size });
+        let measured_duration = song.get("_nocturneMeasurement").and_then(|saved| {
+            let stamp = audio_stamp(path)?;
+            (saved["file"].as_str()? == stamp).then(|| saved["seconds"].as_f64()).flatten()
+        }).filter(|value| value.is_finite() && *value > 0.).or_else(|| audio_duration(path));
+        result.push(Download { id, path: path.to_string_lossy().to_string(), song, cover, automatic, size, measured_duration });
     }
     Ok(result)
 }
@@ -426,6 +542,51 @@ fn remove_files_of(folder: &Path, stem: &str) -> Result<(), String> {
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "проверяет системную корзину на двух временных файлах"]
+    fn mac_trash_restores_both_selected_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut files = Vec::new();
+        for name in ["first.wav", "second.wav"] {
+            let path = dir.path().join(name);
+            fs::write(&path, name).unwrap();
+            let trashed = move_to_mac_trash(&path).unwrap().expect("системный путь в корзине");
+            assert!(!path.exists());
+            files.push((name, path, trashed));
+        }
+        for (name, path, trashed) in files {
+            fs::rename(&trashed, &path).unwrap();
+            assert_eq!(fs::read_to_string(path).unwrap(), name);
+        }
+    }
+
+    #[test]
+    fn import_repeats_only_new_recordings_and_preserves_name_collisions() {
+        let area = tempfile::tempdir().unwrap();
+        let root = area.path().join("library");
+        let source = area.path().join("source");
+        fs::create_dir(&root).unwrap();
+        fs::create_dir(&source).unwrap();
+        fs::write(source.join("A.mp3"), b"first").unwrap();
+        let first = || import_music(&root, vec![source.to_string_lossy().into_owned()]);
+        assert_eq!(first().added, 1);
+        fs::write(source.join("B.mp3"), b"new").unwrap();
+        let second = first();
+        assert_eq!((second.added, second.skipped), (1, 1));
+        fs::write(source.join("A.mp3"), b"other").unwrap();
+        assert_eq!(first().added, 1);
+        assert_eq!(first().skipped, 2);
+        assert_eq!(fs::read(root.join("source/A.mp3")).unwrap(), b"first");
+        assert_eq!(fs::read(root.join("source/A 2.mp3")).unwrap(), b"other");
+        let renamed = area.path().join("renamed.mp3");
+        fs::copy(source.join("B.mp3"), &renamed).unwrap();
+        let repeated = import_music(&root, vec![renamed.to_string_lossy().into_owned()]);
+        assert_eq!((repeated.added, repeated.skipped), (0, 1));
+        let missing = source.join("missing.mp3").to_string_lossy().into_owned();
+        assert_eq!(import_music(&root, vec![missing.clone()]).failed, [missing]);
+    }
+
     #[test]
     fn track_number_comes_from_the_file_name() {
         assert_eq!(split_track_number("03 - Title"), (Some(3), "Title".into()));
@@ -434,6 +595,45 @@ mod tests {
         assert_eq!(split_track_number("1999"), (None, "1999".into()));
         assert_eq!(split_track_number("2024 Year Of"), (None, "2024 Year Of".into()));
         assert_eq!(split_track_number("Plain"), (None, "Plain".into()));
+    }
+
+    #[test]
+    fn downloaded_wav_duration_survives_reload_and_file_replacement() {
+        fn write_wav(path: &Path, seconds: u32) {
+            let sample_rate = 8000_u32;
+            let samples = seconds * sample_rate;
+            let mut data = Vec::new();
+            data.extend_from_slice(b"RIFF");
+            data.extend_from_slice(&(samples + 36).to_le_bytes());
+            data.extend_from_slice(b"WAVEfmt ");
+            data.extend_from_slice(&16_u32.to_le_bytes());
+            data.extend_from_slice(&1_u16.to_le_bytes());
+            data.extend_from_slice(&1_u16.to_le_bytes());
+            data.extend_from_slice(&sample_rate.to_le_bytes());
+            data.extend_from_slice(&sample_rate.to_le_bytes());
+            data.extend_from_slice(&1_u16.to_le_bytes());
+            data.extend_from_slice(&8_u16.to_le_bytes());
+            data.extend_from_slice(b"data");
+            data.extend_from_slice(&samples.to_le_bytes());
+            data.resize(44 + samples as usize, 128);
+            fs::write(path, data).unwrap();
+        }
+        let area = tempfile::tempdir().unwrap();
+        let wav = area.path().join("recording.wav");
+        let index = area.path().join("recording.json");
+        write_wav(&wav, 100);
+        fs::write(&index, br#"{"id":"s1","title":"Track","duration":192}"#).unwrap();
+        let copy = collect_downloads(area.path()).unwrap().pop().unwrap();
+        assert_eq!(copy.measured_duration, Some(100.0));
+        assert_eq!(copy.song["duration"], 192);
+        let cached = serde_json::json!({"id": "s1", "duration": 192,
+            "_nocturneMeasurement": {"file": audio_stamp(&wav), "seconds": 100}});
+        fs::write(&index, cached.to_string()).unwrap();
+        assert_eq!(collect_downloads(area.path()).unwrap()[0].measured_duration, Some(100.0));
+        write_wav(&wav, 60);
+        assert_eq!(collect_downloads(area.path()).unwrap()[0].measured_duration, Some(60.0));
+        fs::rename(wav, area.path().join("recording.part")).unwrap();
+        assert!(collect_downloads(area.path()).unwrap().is_empty());
     }
 
     #[test]

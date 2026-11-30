@@ -46,8 +46,8 @@ struct AddMusicPresenter: ViewModifier {
                 coordinator.request = nil
                 guard case .success(let urls) = result else { return }
                 Task {
-                    let added = await LocalLibrary.shared.importItems(urls)
-                    player.show(added > 0 ? String(localized: "Добавлено на \(Device.name): \(added)") : String(localized: "Новых треков не найдено"))
+                    let result = await LocalLibrary.shared.importItems(urls)
+                    player.show(result.message)
                 }
             }
             .sheet(isPresented: Binding(get: { coordinator.request == .link }, set: { if !$0 { coordinator.request = nil } })) {

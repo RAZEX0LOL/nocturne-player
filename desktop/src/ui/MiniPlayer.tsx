@@ -57,7 +57,7 @@ export function MiniPlayer() {
       onDoubleClick={() => void backToMain()}
       className="relative flex h-full select-none items-center gap-3 overflow-hidden p-3 text-white"
       style={{
-        background: `linear-gradient(135deg, ${first ?? '#2a2340'}, ${second ?? first ?? '#16161f'})`,
+        background: `linear-gradient(135deg, ${first ?? '#292c3a'}, ${second ?? first ?? '#151720'})`,
       }}
     >
       <div className="pointer-events-none absolute inset-0 bg-black/45" />
@@ -95,7 +95,7 @@ export function MiniPlayer() {
           </button>
         </div>
         <div className="h-1 overflow-hidden rounded-full bg-white/20">
-          <div className="h-full rounded-full bg-white transition-[width] duration-500 ease-linear" style={{ width: `${progress * 100}%` }} />
+          <div className="h-full rounded-full bg-accent transition-[width] duration-500 ease-linear" style={{ width: `${progress * 100}%` }} />
         </div>
       </div>
     </div>

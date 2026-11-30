@@ -10,13 +10,14 @@ import app.nocturne.core.ReplayGainMode
 import app.nocturne.core.StreamQuality
 import app.nocturne.core.qualityForNetwork
 
-/**
- * Оформление: тёмная база одна, меняется акцент — как на iPhone.
- * Название хранится по-русски: это ключ перевода, английский берётся при показе.
- */
-enum class AccentTheme(val title: String, val color: Long) {
-    /** Цвет играющей обложки; пока её нет — фиолетовый. */
-    cover("Из обложки", 0xFFA78BFA),
+/** Имена сохраняются в настройках, включая пресеты из предыдущих выпусков. */
+enum class AccentTheme(val title: String, val color: Long, val light: Long? = null) {
+    indigo("Индиго", 0xFF9698FF, 0xFF514BCA),
+    cobalt("Кобальт", 0xFF7EACFF, 0xFF2855B6),
+    iris("Ирис", 0xFFB59AFF, 0xFF6D3FB2),
+    custom("Свой цвет", 0xFF9698FF),
+    cover("Из обложки", 0xFF9698FF, 0xFF514BCA),
+    system("Системный акцент", 0xFF9698FF, 0xFF514BCA),
     violet("Фиолетовый", 0xFFA78BFA),
     mint("Мятный", 0xFF5EEAD4),
     dawn("Рассвет", 0xFFFDA4AF),
@@ -61,7 +62,9 @@ class Settings(context: Context) {
         private set
     var replayGain by mutableStateOf(enum(store.getString("replayGain", null), ReplayGainMode.off))
         private set
-    var accent by mutableStateOf(enum(store.getString("accent", null), AccentTheme.violet))
+    var accent by mutableStateOf(enum(store.getString("accent", null), AccentTheme.indigo))
+        private set
+    var customAccent by mutableStateOf(store.getInt("appearance.customAccent", 0x9698FF))
         private set
     var theme by mutableStateOf(enum(store.getString("theme", null), ThemeMode.dark))
         private set
@@ -97,7 +100,7 @@ class Settings(context: Context) {
     }
     var corners by mutableStateOf(enum(store.getString("appearance.corners", null), Corners.normal))
         private set
-    var playerBackground by mutableStateOf(enum(store.getString("appearance.playerBackground", null), PlayerBackground.gradient))
+    var playerBackground by mutableStateOf(enum(store.getString("appearance.playerBackground", null), PlayerBackground.solid))
         private set
     /** Текст песни: размер (1 — обычный) и строки по центру. */
     var lyricsScale by mutableStateOf(store.getFloat("lyrics.scale", 1f))
@@ -112,6 +115,11 @@ class Settings(context: Context) {
     fun chooseSpeed(value: Float) { speed = value; store.edit().putFloat("playback.speed", value).apply() }
     fun useEndless(value: Boolean) { endless = value; store.edit().putBoolean("playback.endless", value).apply() }
     fun chooseAccent(value: AccentTheme) { accent = value; store.edit().putString("accent", value.name).apply() }
+    fun chooseCustomAccent(rgb: Int) {
+        customAccent = rgb and 0xFFFFFF
+        accent = AccentTheme.custom
+        store.edit().putInt("appearance.customAccent", customAccent).putString("accent", accent.name).apply()
+    }
     fun chooseFadeSeconds(value: Float) { fadeSeconds = value; store.edit().putFloat("playback.fade", value).apply() }
     fun enableEqualizer(value: Boolean) { equalizerEnabled = value; store.edit().putBoolean("eq.enabled", value).apply() }
     fun prepareQueue(value: Boolean) { prepareQueue = value; store.edit().putBoolean("downloads.prepareQueue", value).apply() }

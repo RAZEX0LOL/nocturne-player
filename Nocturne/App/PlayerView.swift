@@ -1,6 +1,8 @@
 import SwiftUI
 
 struct MiniPlayer: View {
+    var nativeAccessory = false
+    var openQueue: (() -> Void)?
     let open: () -> Void
     @Environment(PlayerStore.self) private var player
 
@@ -9,7 +11,7 @@ struct MiniPlayer: View {
             HStack(spacing: 12) {
                 Button(action: open) {
                     HStack(spacing: 12) {
-                        Cover(id: song.coverArt, size: 44)
+                        Cover(id: song.coverArt, size: nativeAccessory ? 36 : 42)
                         VStack(alignment: .leading, spacing: 4) {
                             Text(song.title).font(.subheadline.weight(.medium)).foregroundStyle(Theme.primary).lineLimit(1)
                             Text(song.artist ?? "").font(.caption).foregroundStyle(Theme.secondary).lineLimit(1)
@@ -22,6 +24,10 @@ struct MiniPlayer: View {
                     if player.isBuffering { ProgressView().frame(width: 44, height: 44) }
                     else { Image(systemName: player.isPlaying ? "pause.fill" : "play.fill").frame(width: 44, height: 44) }
                 }.accessibilityLabel(player.isPlaying ? String(localized: "Пауза") : String(localized: "Воспроизвести"))
+                if let openQueue {
+                    Button(action: openQueue) { Image(systemName: "list.bullet").frame(width: 40, height: 44) }
+                        .accessibilityLabel(String(localized: "Очередь")).accessibilityIdentifier("mini.queue")
+                }
                 if Appearance.shared.miniButton == .forward15 {
                     Button { player.seek(player.elapsed + 15) } label: { Image(systemName: "goforward.15").frame(width: 36, height: 44) }
                         .accessibilityLabel(String(localized: "Вперёд на 15 секунд"))
@@ -29,15 +35,33 @@ struct MiniPlayer: View {
                     Button { player.advance() } label: { Image(systemName: "forward.end.fill").frame(width: 36, height: 44) }
                         .accessibilityLabel(String(localized: "Следующий трек"))
                 }
-            }.padding(10).foregroundStyle(Theme.primary)
-                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: Theme.radius(18)))
-                .overlay(RoundedRectangle(cornerRadius: Theme.radius(18)).stroke(Theme.primary.opacity(0.08)))
+            }.padding(.horizontal, 12).padding(.vertical, nativeAccessory ? 0 : 5)
+                .buttonStyle(.plain).foregroundStyle(Theme.primary)
+                .background {
+                    if !nativeAccessory {
+                        RoundedRectangle(cornerRadius: Theme.radius(16)).fill(Theme.surface)
+                            .overlay { RoundedRectangle(cornerRadius: Theme.radius(16)).strokeBorder(Theme.divider, lineWidth: 1) }
+                    }
+                }
         }
     }
 }
 
 #if targetEnvironment(macCatalyst)
+private struct TransportChrome: ViewModifier {
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    func body(content: Content) -> some View {
+        if #available(macCatalyst 26.0, *), !reduceTransparency {
+            content.glassEffect(.regular, in: .capsule)
+        } else {
+            content.background(Theme.raised, in: Capsule())
+        }
+    }
+}
+
 struct MacPlayerBar: View {
+    let openQueue: () -> Void
     let open: () -> Void
     @Environment(PlayerStore.self) private var player
     @Environment(LibraryStore.self) private var library
@@ -45,8 +69,7 @@ struct MacPlayerBar: View {
     @State private var scrubbing = false
     @State private var position = 0.0
     @State private var saving = false
-    @State private var panel: Panel?
-    enum Panel: String, Identifiable { case queue, lyrics; var id: String { rawValue } }
+    @State private var lyrics = false
 
     var body: some View {
         GeometryReader { geometry in
@@ -60,13 +83,8 @@ struct MacPlayerBar: View {
         .background(Theme.surface)
         .foregroundStyle(Theme.primary)
         .buttonStyle(.plain)
-        .sheet(item: $panel) { which in
-            Group {
-                switch which {
-                case .queue: QueueView()
-                case .lyrics: LyricsView()
-                }
-            }.frame(minWidth: 650, minHeight: 600).appStores(library, player, downloads)
+        .sheet(isPresented: $lyrics) {
+            LyricsView().frame(minWidth: 650, minHeight: 600).appStores(library, player, downloads)
         }
     }
 
@@ -98,7 +116,7 @@ struct MacPlayerBar: View {
             } label: {
                 Image(systemName: player.current.map { library.isStarred($0) } == true ? "heart.fill" : "heart")
                     .foregroundStyle(Theme.accent).frame(width: 30, height: 36)
-            }.disabled(player.current == nil || library.client == nil || saving)
+            }.disabled(saving || player.current.map { !library.canStar($0) } != false)
                 .accessibilityLabel(player.current.map { library.isStarred($0) } == true ? String(localized: "Убрать из избранного") : String(localized: "В избранное"))
         }
     }
@@ -107,8 +125,9 @@ struct MacPlayerBar: View {
         VStack(spacing: 5) {
             HStack(spacing: 22) {
                 Button { player.shuffle.toggle() } label: {
-                    Image(systemName: "shuffle").foregroundStyle(player.shuffle ? Theme.accent : Theme.secondary)
+                    Image(systemName: player.shuffle ? "shuffle.circle.fill" : "shuffle").foregroundStyle(player.shuffle ? Theme.accent : Theme.secondary)
                 }.accessibilityLabel(player.shuffle ? String(localized: "Выключить перемешивание") : String(localized: "Перемешивать"))
+                .accessibilityAddTraits(player.shuffle ? .isSelected : [])
                 Button { player.previous() } label: { Image(systemName: "backward.end.fill") }
                     .accessibilityLabel(String(localized: "Предыдущий трек"))
                 Button { player.toggle() } label: {
@@ -122,10 +141,11 @@ struct MacPlayerBar: View {
                 Button { player.advance() } label: { Image(systemName: "forward.end.fill") }
                     .accessibilityLabel(String(localized: "Следующий трек")).accessibilityIdentifier("player.next")
                 Button { player.cycleRepeat() } label: {
-                    Image(systemName: player.repeatMode == .one ? "repeat.1" : "repeat")
+                    Image(systemName: player.repeatMode == .one ? "repeat.1" : player.repeatMode == .all ? "repeat.circle.fill" : "repeat")
                         .foregroundStyle(player.repeatMode == .off ? Theme.secondary : Theme.accent)
                 }.accessibilityLabel(player.repeatMode == .off ? String(localized: "Повтор выключен") : player.repeatMode == .one ? String(localized: "Повтор одного трека") : String(localized: "Повтор всей очереди"))
-            }.font(.system(size: 20))
+            }.font(.system(size: 20)).padding(.horizontal, 14).padding(.vertical, 2)
+                .modifier(TransportChrome())
             HStack(spacing: 10) {
                 Text(timeLabel(scrubbing ? position : player.elapsed)).frame(width: 42, alignment: .trailing)
                     .accessibilityIdentifier("player.elapsed")
@@ -143,9 +163,9 @@ struct MacPlayerBar: View {
         VStack(alignment: .trailing, spacing: 8) {
             HStack(spacing: 14) {
                 SpeedMenu()
-                Button { panel = .lyrics } label: { Image(systemName: "quote.bubble") }
+                Button { lyrics = true } label: { Image(systemName: "quote.bubble") }
                     .accessibilityLabel(String(localized: "Текст песни")).disabled(player.current == nil)
-                Button { panel = .queue } label: { Image(systemName: "list.bullet") }
+                Button(action: openQueue) { Image(systemName: "list.bullet") }
                     .accessibilityLabel(String(localized: "Очередь")).accessibilityIdentifier("mac.queue")
                 RoutePicker().frame(width: 30, height: 30).accessibilityLabel(String(localized: "Выбрать аудиоустройство"))
             }.font(.system(size: 18))
@@ -164,6 +184,10 @@ struct PlayerView: View {
     @Environment(LibraryStore.self) private var library
     @Environment(DownloadStore.self) private var downloads
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    @State private var sideQueue = false
     /// One sheet at a time: Mac Catalyst drops input when several .sheet modifiers sit on one view.
     enum Modal: String, Identifiable { case queue, lyrics, playlist, information; var id: String { rawValue } }
     @State private var modal: Modal?
@@ -198,7 +222,7 @@ struct PlayerView: View {
         DragGesture(minimumDistance: 20)
             .onChanged { value in
                 guard abs(value.translation.width) > abs(value.translation.height) else { return }
-                swipeOffset = value.translation.width * 0.6
+                if !reduceMotion { swipeOffset = value.translation.width * 0.6 }
             }
             .onEnded { value in
                 let width = value.translation.width
@@ -225,12 +249,12 @@ struct PlayerView: View {
                         Menu {
                             if let song = player.current { SongActions(songs: [song], showInformation: { _ in modal = .information }, addToPlaylist: Binding(get: { modal == .playlist }, set: { modal = $0 ? .playlist : nil })) }
                         } label: { Image(systemName: "ellipsis").frame(width: 44, height: 44) }
-                            .accessibilityLabel(String(localized: "Действия с треком")).disabled(library.client == nil)
+                            .accessibilityLabel(String(localized: "Действия с треком")).disabled(player.current == nil)
                     }
                     Cover(id: player.current?.coverArt, size: coverSize(in: geometry))
                         .shadow(color: .black.opacity(0.35), radius: 25, y: 18)
-                        .scaleEffect(appearance.animateCover && !player.isPlaying ? 0.86 : 1)
-                        .animation(.spring(duration: 0.45, bounce: 0.3), value: player.isPlaying)
+                        .scaleEffect(!reduceMotion && appearance.animateCover && !player.isPlaying ? 0.86 : 1)
+                        .animation(reduceMotion ? nil : .spring(duration: 0.45, bounce: 0.3), value: player.isPlaying)
                         .offset(x: swipeOffset)
                         .rotationEffect(.degrees(Double(swipeOffset) / 40))
                         .onTapGesture { modal = .lyrics }
@@ -243,20 +267,21 @@ struct PlayerView: View {
                             Text(player.current?.artist ?? "").font(.title3).foregroundStyle(Theme.secondary).lineLimit(1)
                         }
                         Spacer()
-                        Button {
-                            guard let song = player.current else { return }
-                            saving = true
-                            Task {
-                                do {
-                                    try await library.setStarred(song, !starred)
-                                    starred.toggle()
-                                    let value = starred ? "local" : nil
-                                    player.updateSong(id: song.id) { $0.starred = value }
-                                } catch { player.error = LibraryStore.message(error) }
-                                saving = false
-                            }
-                        } label: { Image(systemName: starred ? "heart.fill" : "heart").font(.title2).frame(width: 44, height: 44).foregroundStyle(Theme.accent) }
-                            .disabled(saving).accessibilityLabel(starred ? String(localized: "Убрать из избранного") : String(localized: "В избранное"))
+                        if let song = player.current, library.canStar(song) {
+                            Button {
+                                saving = true
+                                Task {
+                                    do {
+                                        try await library.setStarred(song, !starred)
+                                        starred.toggle()
+                                        let value = starred ? "local" : nil
+                                        player.updateSong(id: song.id) { $0.starred = value }
+                                    } catch { player.error = LibraryStore.message(error) }
+                                    saving = false
+                                }
+                            } label: { Image(systemName: starred ? "heart.fill" : "heart").font(.title2).frame(width: 44, height: 44).foregroundStyle(Theme.accent) }
+                                .disabled(saving).accessibilityLabel(starred ? String(localized: "Убрать из избранного") : String(localized: "В избранное"))
+                        }
                     }
                     if player.isLive {
                         HStack(spacing: 8) {
@@ -281,16 +306,17 @@ struct PlayerView: View {
                     }
                     }
                     HStack {
-                        Button { player.shuffle.toggle() } label: { Image(systemName: "shuffle").frame(width: 44, height: 44).foregroundStyle(player.shuffle ? Theme.accent : Theme.primary) }
+                        Button { player.shuffle.toggle() } label: { Image(systemName: player.shuffle ? "shuffle.circle.fill" : "shuffle").frame(width: 44, height: 44).foregroundStyle(player.shuffle ? Theme.accent : Theme.primary) }
                             .accessibilityLabel(player.shuffle ? String(localized: "Выключить перемешивание") : String(localized: "Перемешивать"))
+                            .accessibilityAddTraits(player.shuffle ? .isSelected : [])
                         Spacer()
                         Button { player.previous() } label: { Image(systemName: "backward.end.fill").font(.title).frame(width: 44, height: 44) }.accessibilityLabel(String(localized: "Предыдущий трек"))
                         Spacer()
                         Button { player.toggle() } label: {
                             ZStack {
-                                Circle().fill(Theme.primary.opacity(0.13)).frame(width: 80, height: 80)
-                                if player.isBuffering { ProgressView() }
-                                else { Image(systemName: player.isPlaying ? "pause.fill" : "play.fill").font(.system(size: 31)) }
+                                Circle().fill(Theme.accent).frame(width: 72, height: 72)
+                                if player.isBuffering { ProgressView().tint(Theme.onAccent) }
+                                else { Image(systemName: player.isPlaying ? "pause.fill" : "play.fill").font(.system(size: 29)).foregroundStyle(Theme.onAccent) }
                             }
                         }.accessibilityLabel(player.isPlaying ? String(localized: "Пауза") : String(localized: "Воспроизвести"))
                             .accessibilityIdentifier("player.toggle")
@@ -298,7 +324,7 @@ struct PlayerView: View {
                         Button { player.advance() } label: { Image(systemName: "forward.end.fill").font(.title).frame(width: 44, height: 44) }.accessibilityLabel(String(localized: "Следующий трек")).accessibilityIdentifier("player.next")
                         Spacer()
                         Button { player.cycleRepeat() } label: {
-                            Image(systemName: player.repeatMode == .one ? "repeat.1" : "repeat").frame(width: 44, height: 44).foregroundStyle(player.repeatMode == .off ? Theme.primary : Theme.accent)
+                            Image(systemName: player.repeatMode == .one ? "repeat.1" : player.repeatMode == .all ? "repeat.circle.fill" : "repeat").frame(width: 44, height: 44).foregroundStyle(player.repeatMode == .off ? Theme.primary : Theme.accent)
                         }.accessibilityLabel(player.repeatMode == .off ? String(localized: "Повтор выключен") : player.repeatMode == .one ? String(localized: "Повтор одного трека") : String(localized: "Повтор всей очереди"))
                     }.buttonStyle(.plain)
                     VolumeSlider().frame(height: 30).accessibilityLabel(String(localized: "Громкость"))
@@ -316,8 +342,8 @@ struct PlayerView: View {
                         Spacer()
                         RoutePicker().frame(width: 44, height: 44).accessibilityLabel(String(localized: "Выбрать аудиоустройство"))
                         Spacer()
-                        Button { modal = .queue } label: { Image(systemName: "list.bullet").frame(width: 44, height: 44) }
-                            .accessibilityLabel(String(localized: "Очередь"))
+                        Button { if sizeClass == .regular { sideQueue.toggle() } else { modal = .queue } } label: { Image(systemName: "list.bullet").frame(width: 44, height: 44) }
+                            .accessibilityLabel(String(localized: "Очередь")).accessibilityIdentifier("player.queue")
                     }.font(.title3).foregroundStyle(Theme.secondary)
                 }.padding(.horizontal, 28).padding(.top, 34).padding(.bottom, 12)
                     // Natural height before the min-height frame; the cover is subtracted, the rest is what it must leave room for.
@@ -329,7 +355,7 @@ struct PlayerView: View {
             }.scrollBounceBehavior(.basedOnSize).background {
                 ZStack(alignment: .top) {
                     Theme.background
-                    switch appearance.playerBackground {
+                    switch reduceTransparency ? .solid : appearance.playerBackground {
                     case .blur:
                         Cover(id: player.current?.coverArt, size: geometry.size.width).blur(radius: 90).opacity(0.35).allowsHitTesting(false)
                     case .gradient:
@@ -346,6 +372,10 @@ struct PlayerView: View {
             }
             .sensoryFeedback(.impact(weight: .light), trigger: player.isPlaying) { _, _ in appearance.haptics }
             .sensoryFeedback(.selection, trigger: player.current?.id) { _, _ in appearance.haptics }
+            .inspector(isPresented: $sideQueue) {
+                QueueView(onClose: { sideQueue = false }).appStores(library, player, downloads)
+                    .inspectorColumnWidth(min: 280, ideal: 320, max: 400)
+            }
             .modalOrPanel($modal) { which, close in
                 Group {
                     switch which {
@@ -390,39 +420,85 @@ struct QueueView: View {
     @Environment(\.dismiss) private var dismiss
     /// Set when the view is shown as a panel instead of a sheet (Mac), where `dismiss` would close the player.
     var onClose: (() -> Void)?
+    @State private var editMode: EditMode = .inactive
+    @State private var removal: (before: PlaybackQueue, after: PlaybackQueue)?
     private func close() { if let onClose { onClose() } else { dismiss() } }
+    private func move(_ id: UUID, by distance: Int) {
+        let upcoming = Array(player.queue.upcoming)
+        guard let i = upcoming.firstIndex(where: { $0.id == id }), upcoming.indices.contains(i + distance) else { return }
+        player.moveUpcoming(from: IndexSet(integer: i), to: i + distance + (distance > 0 ? 1 : 0))
+    }
 
     var body: some View {
         NavigationStack {
             List {
                 if let entry = player.queue.current {
-                    Section(String(localized: "Сейчас играет")) { SongRow(song: entry.song) {} }
+                    Section(String(localized: "Сейчас играет")) { SongRow(song: entry.song) {}.listRowBackground(Theme.raised) }
                 }
                 Section(player.queue.upcoming.isEmpty ? String(localized: "Дальше ничего нет") : String(localized: "Далее")) {
                     ForEach(player.queue.upcoming) { entry in
-                        SongRow(song: entry.song) { player.select(entry.id) }
+                        HStack {
+                            SongRow(song: entry.song) { player.select(entry.id) }
+                                .accessibilityActions {
+                                    if entry.id != player.queue.upcoming.first?.id {
+                                        Button(String(localized: "Выше")) { move(entry.id, by: -1) }
+                                    }
+                                    if entry.id != player.queue.upcoming.last?.id {
+                                        Button(String(localized: "Ниже")) { move(entry.id, by: 1) }
+                                    }
+                                }
+                            if editMode.isEditing && player.queue.upcoming.count > 1 {
+                                Menu {
+                                    Button(String(localized: "Выше"), systemImage: "arrow.up") { move(entry.id, by: -1) }
+                                        .disabled(entry.id == player.queue.upcoming.first?.id)
+                                    Button(String(localized: "Ниже"), systemImage: "arrow.down") { move(entry.id, by: 1) }
+                                        .disabled(entry.id == player.queue.upcoming.last?.id)
+                                } label: { Image(systemName: "arrow.up.arrow.down") }
+                                    .buttonStyle(.borderless).accessibilityLabel(String(localized: "Порядок треков"))
+                            }
+                        }.listRowBackground(Theme.surface).listRowSeparatorTint(Theme.divider)
                     }
                     .onMove { player.moveUpcoming(from: $0, to: $1) }
                     .onDelete { offsets in
                         let upcoming = Array(player.queue.upcoming)
+                        let before = player.queue
                         for index in offsets { player.remove(upcoming[index].id) }
+                        removal = (before, player.queue)
                     }
                 }
             }
             .listStyle(.plain).scrollContentBackground(.hidden).background(Theme.background)
-            .environment(\.editMode, .constant(.active))
+            .environment(\.editMode, $editMode)
+            .safeAreaInset(edge: .bottom) {
+                if let removal, removal.after == player.queue {
+                    Button(String(localized: "Отменить удаление")) {
+                        player.undoRemoval(previous: removal.before, expected: removal.after)
+                        self.removal = nil
+                    }.buttonStyle(.bordered).padding(6)
+                }
+            }
             .navigationTitle(String(localized: "Очередь")).navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    HStack {
-                        Button { player.shuffle.toggle() } label: { Image(systemName: "shuffle").foregroundStyle(player.shuffle ? Theme.accent : Theme.primary) }
-                            .accessibilityLabel(player.shuffle ? String(localized: "Выключить перемешивание") : String(localized: "Перемешивать"))
+                    Menu {
+                        Button { player.shuffle.toggle() } label: {
+                            Label(player.shuffle ? String(localized: "Выключить перемешивание") : String(localized: "Перемешивать"),
+                                  systemImage: player.shuffle ? "shuffle.circle.fill" : "shuffle")
+                        }
                         Button { player.cycleRepeat() } label: {
-                            Image(systemName: player.repeatMode == .one ? "repeat.1" : "repeat").foregroundStyle(player.repeatMode == .off ? Theme.primary : Theme.accent)
-                        }.accessibilityLabel(String(localized: "Режим повтора"))
-                    }
+                            Label(player.repeatMode == .off ? String(localized: "Повтор выключен") : player.repeatMode == .one ? String(localized: "Повтор одного трека") : String(localized: "Повтор всей очереди"),
+                                  systemImage: player.repeatMode == .one ? "repeat.1" : player.repeatMode == .all ? "repeat.circle.fill" : "repeat")
+                        }
+                    } label: { Image(systemName: "slider.horizontal.3") }
+                        .accessibilityLabel(String(localized: "Режим воспроизведения"))
                 }
-                ToolbarItem(placement: .topBarTrailing) { Button(String(localized: "Готово")) { close() } }
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button { editMode = editMode.isEditing ? .inactive : .active } label: {
+                        Image(systemName: editMode.isEditing ? "checkmark.circle.fill" : "pencil")
+                    }.accessibilityLabel(editMode.isEditing ? String(localized: "Завершить редактирование") : String(localized: "Изменить"))
+                        .disabled(player.queue.upcoming.isEmpty)
+                    Button(String(localized: "Готово")) { close() }
+                }
             }
         }
     }

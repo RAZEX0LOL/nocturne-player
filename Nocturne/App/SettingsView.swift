@@ -28,7 +28,7 @@ struct SettingsView: View {
                     ForEach(library.accounts, id: \.self) { account in
                         let parts = account.split(separator: "@", maxSplits: 1).map(String.init)
                         Button {
-                            Task { player.stop(); await library.switchTo(account) }
+                            Task { await library.switchTo(account) }
                         } label: {
                             HStack {
                                 VStack(alignment: .leading, spacing: 3) {
@@ -39,14 +39,17 @@ struct SettingsView: View {
                                 if account == library.client?.credentials.account { Image(systemName: "checkmark").foregroundStyle(Theme.accent) }
                             }
                         }.accessibilityAddTraits(account == library.client?.credentials.account ? .isSelected : [])
+                            .accessibilityIdentifier(account == library.client?.credentials.account ? "settings.active-server" : "settings.saved-server")
                     }
                     if let credentials = library.client?.credentials {
                         if credentials.isInsecure {
                             Label(String(localized: "Соединение без шифрования (HTTP). Используй только в домашней сети."), systemImage: "exclamationmark.triangle")
                                 .font(.footnote).foregroundStyle(.orange)
                         }
-                    } else {
+                    } else if library.isDemo {
                         Text(String(localized: "Демоверсия")).foregroundStyle(Theme.secondary)
+                    } else if library.onDeviceOnly {
+                        Text(String(localized: "Только на устройстве")).foregroundStyle(Theme.secondary)
                     }
                     Button(library.isConnected ? String(localized: "Добавить сервер") : String(localized: "Подключить Navidrome")) { connection = true }
                     if library.isConnected {
@@ -79,7 +82,8 @@ struct SettingsView: View {
                         ForEach([1.0, 2, 5, 10, 20], id: \.self) { Text(String(localized: "\(Int($0)) ГБ")).tag($0) }
                     }
                     LabeledContent(String(localized: "Скачано"), value: "\(downloads.items.count) · \(ByteCountFormatter.string(fromByteCount: Int64(downloads.totalSize), countStyle: .file))")
-                    Button(String(localized: "Удалить все загрузки"), role: .destructive) { confirmRemoveDownloads = true }.disabled(downloads.items.isEmpty)
+                    Button(String(localized: "Удалить все загрузки"), role: .destructive) { confirmRemoveDownloads = true }
+                        .disabled(downloads.items.isEmpty && downloads.active.isEmpty && library.pinnedPlaylists.isEmpty)
                 } header: { Text(String(localized: "Загрузки")) } footer: {
                     Text(String(localized: "Скачанные треки играют без сети. Подготовка очереди сохраняет до трёх следующих треков на неограниченной сети, до 256 МБ. Ручные загрузки не удаляются."))
                 }
@@ -128,6 +132,7 @@ struct SettingsView: View {
             .navigationTitle(String(localized: "Настройки")).navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .topBarTrailing) { Button(String(localized: "Готово")) { dismiss() } } }
             .task { cacheSize = await ArtworkCache.shared.diskUsage() }
+            .onChange(of: limitGB) { Task { await downloads.resumePending() } }
             .onChange(of: library.isConnected) { _, connected in if !connected && !library.isDemo { dismiss() } }
             .sheet(isPresented: $connection) { ConnectionView(isInitial: false, adding: true) }
             .confirmationDialog(String(localized: "Отключить сервер?"), isPresented: $confirmDisconnect, titleVisibility: .visible) {
@@ -138,7 +143,7 @@ struct SettingsView: View {
             } message: { Text(String(localized: "Логин и пароль будут удалены с устройства. Загрузки этого сервера останутся.")) }
             .confirmationDialog(String(localized: "Удалить все загрузки?"), isPresented: $confirmRemoveDownloads, titleVisibility: .visible) {
                 Button(String(localized: "Удалить"), role: .destructive) { downloads.removeAll() }
-            }
+            } message: { if !library.pinnedPlaylists.isEmpty { Text(String(localized: "Закрепление плейлистов будет снято.")) } }
         }
     }
 

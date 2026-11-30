@@ -17,7 +17,7 @@ final class DownloadStore {
     static let defaultQuality = StreamQuality.mp3High
     static let sessionIdentifier = "app.nocturne.downloads"
 
-    enum State: Equatable { case queued, downloading(Double), failed }
+    enum State: Equatable { case queued, downloading(Double), waitingForSpace, failed }
 
     struct Item: Codable, Sendable {
         var song: Song
@@ -25,6 +25,7 @@ final class DownloadStore {
         var size: Int
         var date: Date
         var automatic: Bool? = nil
+        var measuredDuration: Double? = nil
     }
 
     /// A transfer handed to the system; persisted so results can be filed after a relaunch.
@@ -33,6 +34,8 @@ final class DownloadStore {
         var account: String
         var quality: StreamQuality? = nil
         var automatic: Bool? = nil
+        var playlistOnly: Bool? = nil
+        var requiredBytes: Int64? = nil
     }
 
     private(set) var items: [String: Item] = [:]
@@ -44,8 +47,9 @@ final class DownloadStore {
     @ObservationIgnored private var directory: URL?
     @ObservationIgnored private var transfers: [String: Transfer] = [:]
     @ObservationIgnored private var expectedSizes: [String: Int64] = [:]
-    @ObservationIgnored private var resuming = false
+    @ObservationIgnored private let resumes = AccountDownloadResumes()
     @ObservationIgnored private var foregroundFallbacks: Set<String> = []
+    @ObservationIgnored private var foregroundDownloads: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var session: URLSession!
     @ObservationIgnored private let delegate = BackgroundDelegate()
     /// Handed over by the app delegate when iOS relaunches us to finish background transfers.
@@ -76,7 +80,10 @@ final class DownloadStore {
 
     /// Switches to the account's folder; called whenever the connected server changes.
     func use(_ client: NavidromeClient?) {
-        guard client?.credentials.account != self.client?.credentials.account else { return }
+        guard client?.credentials.account != self.client?.credentials.account else {
+            self.client = client
+            return
+        }
         self.client = client
         items = [:]; active = [:]
         guard let client else { directory = nil; return }
@@ -94,6 +101,20 @@ final class DownloadStore {
     func localURL(for songID: String) -> URL? {
         guard let item = items[songID], let directory else { return nil }
         return directory.appendingPathComponent(item.file)
+    }
+
+    func displayDuration(_ song: Song) -> Double? {
+        let item = items[song.id]
+        return song.displayDuration(measured: item?.measuredDuration, copy: item?.song)
+    }
+
+    // Старый индекс без измерения заполняется при первом проигрывании именно этого файла.
+    func recordDuration(_ seconds: Double, songID: String, url: URL) {
+        guard seconds.isFinite, seconds > 0, var item = items[songID],
+              item.measuredDuration == nil, url == localURL(for: songID) else { return }
+        item.measuredDuration = seconds
+        items[songID] = item
+        saveIndex()
     }
 
     // Старая копия остаётся доступной, пока новая не скачана и не проверена.
@@ -118,6 +139,7 @@ final class DownloadStore {
         // AVFoundation не распознаёт некоторые корректные контейнеры с расширением .tmp.
         let asset = AVURLAsset(url: staged)
         guard !(try await asset.loadTracks(withMediaType: .audio)).isEmpty else { throw URLError(.cannotDecodeContentData) }
+        let measured = (try? await asset.load(.duration))?.seconds
         try Task.checkCancellation()
         guard self.client?.credentials.account == account, active[song.id] != nil else { throw CancellationError() }
         let old = items[song.id]
@@ -126,7 +148,8 @@ final class DownloadStore {
         let destination = directory.appendingPathComponent(file)
         try FileManager.default.moveItem(at: staged, to: destination)
         var updated = items
-        updated[song.id] = Item(song: song, file: file, size: size, date: Date(), automatic: false)
+        updated[song.id] = Item(song: song, file: file, size: size, date: Date(), automatic: false,
+                                measuredDuration: measured.flatMap { $0.isFinite && $0 > 0 ? $0 : nil })
         do { try JSONEncoder().encode(updated).write(to: directory.appendingPathComponent("index.json"), options: .atomic) }
         catch { try? FileManager.default.removeItem(at: destination); throw error }
         items = updated
@@ -136,20 +159,26 @@ final class DownloadStore {
     func isDownloaded(_ song: Song) -> Bool { items[song.id] != nil }
     func state(of song: Song) -> State? { active[song.id] }
 
-    func download(_ songs: [Song], automatic: Bool = false) {
+    func download(_ songs: [Song], automatic: Bool = false, forPlaylist: Bool = false) {
         guard let client else { return }
         let quality = UserDefaults.standard.string(forKey: Self.qualityKey).flatMap(StreamQuality.init) ?? Self.defaultQuality
         for song in songs where !LocalLibrary.isLocal(song.id) {
             if var item = items[song.id] {
-                if !automatic { item.automatic = false; items[song.id] = item; saveIndex() }
+                if !automatic && item.automatic == true { item.automatic = false; items[song.id] = item; saveIndex() }
                 continue
             }
             let key = UUID().uuidString
             if let existing = transfers.first(where: { $0.value.account == client.credentials.account && $0.value.song.id == song.id }) {
-                if !automatic { var pinned = existing.value; pinned.automatic = false; transfers[existing.key] = pinned }
+                if !automatic {
+                    var transfer = existing.value
+                    if !forPlaylist { transfer.playlistOnly = false }
+                    else if transfer.automatic == true { transfer.playlistOnly = true }
+                    transfer.automatic = false
+                    transfers[existing.key] = transfer
+                }
                 continue
             }
-            transfers[key] = Transfer(song: song, account: client.credentials.account, quality: quality, automatic: automatic)
+            transfers[key] = Transfer(song: song, account: client.credentials.account, quality: quality, automatic: automatic, playlistOnly: forPlaylist)
             active[song.id] = .queued
         }
         saveTransfers()
@@ -165,17 +194,23 @@ final class DownloadStore {
     }
 
     func resumePending() async {
-        guard let client, NetworkMonitor.shared.isOnline, !resuming else { return }
-        resuming = true
-        defer { resuming = false }
+        guard let client, NetworkMonitor.shared.isOnline else { return }
+        await resumes.run(for: client.credentials.account) { await resumePending(for: client) }
+    }
+
+    private func resumePending(for client: NavidromeClient) async {
         let tasks = await session.allTasks
         guard self.client?.credentials.account == client.credentials.account else { return }
         let running = Set(tasks.compactMap(\.taskDescription))
         for (key, transfer) in transfers where transfer.account == client.credentials.account && !running.contains(key) && !foregroundFallbacks.contains(key) {
             let automatic = transfer.automatic == true
             if automatic && (!UserDefaults.standard.bool(forKey: Self.prepareQueueKey) || (NetworkMonitor.shared.isExpensive || NetworkMonitor.shared.isConstrained)) { continue }
-            guard availableBytes(automatic: automatic) > 0,
-                  let request = Self.request(for: transfer.song, client: client, quality: transfer.quality ?? Self.defaultQuality, automatic: automatic) else { continue }
+            let available = Int64(availableBytes(automatic: automatic))
+            guard available > 0, (transfer.requiredBytes ?? 0) <= available else {
+                active[transfer.song.id] = .waitingForSpace
+                continue
+            }
+            guard let request = Self.request(for: transfer.song, client: client, quality: transfer.quality ?? Self.defaultQuality, automatic: automatic) else { continue }
             let task = session.downloadTask(with: request)
             task.taskDescription = key
             active[transfer.song.id] = .queued
@@ -193,10 +228,6 @@ final class DownloadStore {
         let keys = Set(transfers.filter { $0.value.account == account && $0.value.automatic == true && !keep.contains($0.value.song.id) }.keys)
         cancelTransfers { keys.contains($0) }
         download(wanted, automatic: true)
-    }
-
-    nonisolated private static func transferKey(account: String, songID: String) -> String {
-        SHA256.hash(data: Data((account + "\u{0}" + songID).utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
     private static func request(for song: Song, client: NavidromeClient, quality: StreamQuality, automatic: Bool = false) -> URLRequest? {
@@ -220,7 +251,7 @@ final class DownloadStore {
         active[transfer.song.id] = .downloading(0)
         do {
             let (temporary, response) = try await client.session.download(for: request)
-            guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
+            guard (response as? HTTPURLResponse)?.statusCode == 200, Self.completeFile(temporary, response: response) else { throw URLError(.badServerResponse) }
             let ext = Self.fileExtension(for: response)
             let staged = Self.staging.appendingPathComponent("\(SHA256.hash(data: Data(songID.utf8)).map { String(format: "%02x", $0) }.joined()).\(ext)")
             try? FileManager.default.removeItem(at: staged)
@@ -229,7 +260,17 @@ final class DownloadStore {
         } catch { failed(songID, error) }
     }
 
+    func cancelOrphanedPlaylistTransfers(keeping ids: Set<String>, account: String) {
+        guard self.client?.credentials.account == account else { return }
+        let keys = Set(transfers.filter {
+            $0.value.account == account && $0.value.playlistOnly == true && !ids.contains($0.value.song.id)
+        }.keys)
+        if !keys.isEmpty { cancelTransfers { keys.contains($0) } }
+    }
+
     func remove(_ songs: [Song]) {
+        let protected = LibraryStore.shared.pinnedSongIDs
+        let songs = songs.filter { !protected.contains($0.id) }
         let ids = Set(songs.map(\.id))
         let account = client?.credentials.account
         let keys = Set(transfers.filter { $0.value.account == account && ids.contains($0.value.song.id) }.keys)
@@ -243,6 +284,7 @@ final class DownloadStore {
     }
 
     func removeAll() {
+        LibraryStore.shared.clearPlaylistPins()
         remove(items.values.map(\.song) + transfers.values.filter { $0.account == client?.credentials.account }.map(\.song))
         // Обложки больше ни к чему не относятся: удаляем вместе с последними загрузками.
         guard let directory, let files = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) else { return }
@@ -250,7 +292,11 @@ final class DownloadStore {
     }
 
     private func cancelTransfers(where match: @escaping @Sendable (String) -> Bool) {
-        for id in transfers.keys where match(id) { if let song = transfers[id]?.song { active[song.id] = nil }; transfers[id] = nil }
+        for id in transfers.keys where match(id) {
+            if let song = transfers[id]?.song { active[song.id] = nil }
+            transfers[id] = nil; expectedSizes[id] = nil
+            foregroundDownloads[id]?.cancel()
+        }
         saveTransfers()
         let session = session!
         Task {
@@ -266,7 +312,9 @@ final class DownloadStore {
         let reserved = expectedSizes.filter { key, _ in key != songID && transfers[key]?.account == transfer.account }.values.reduce(0, +)
         if incoming > max(0, Int64(availableBytes(automatic: transfer.automatic == true)) - reserved) {
             expectedSizes[songID] = nil
-            active[transfer.song.id] = .failed
+            transfers[songID]?.requiredBytes = incoming
+            active[transfer.song.id] = .waitingForSpace
+            saveTransfers()
             Task { for task in await session.allTasks where task.taskDescription == songID { task.cancel() } }
             return
         }
@@ -278,21 +326,21 @@ final class DownloadStore {
     fileprivate func finished(_ songID: String, staged: URL, fileExtension: String) {
         defer { saveTransfers() }
         expectedSizes[songID] = nil
-        guard let transfer = transfers.removeValue(forKey: songID) else { try? FileManager.default.removeItem(at: staged); return }
         foregroundFallbacks.remove(songID)
+        guard let transfer = transfers.removeValue(forKey: songID) else { try? FileManager.default.removeItem(at: staged); return }
         if transfer.account == client?.credentials.account { active[transfer.song.id] = nil }
         let folder = Self.folder(for: transfer.account)
-        let file = "\(Self.transferKey(account: transfer.account, songID: transfer.song.id)).\(fileExtension)"
+        let file = "\(UUID().uuidString).\(fileExtension)"
         let destination = folder.appendingPathComponent(file)
         let incoming = (try? staged.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
         if transfer.account == client?.credentials.account, incoming > availableBytes(automatic: transfer.automatic == true) {
             try? FileManager.default.removeItem(at: staged)
-            active[transfer.song.id] = .failed
+            active[transfer.song.id] = .waitingForSpace
             transfers[songID] = transfer
+            transfers[songID]?.requiredBytes = Int64(incoming)
             return
         }
         do {
-            try? FileManager.default.removeItem(at: destination)
             try FileManager.default.moveItem(at: staged, to: destination)
         } catch {
             Log.library.error("Download move failed: \(Log.describe(error), privacy: .public)")
@@ -308,6 +356,11 @@ final class DownloadStore {
         if transfer.account == client?.credentials.account {
             items[transfer.song.id] = item
             saveIndex()
+            Task {
+                guard let measured = try? await AVURLAsset(url: destination).load(.duration).seconds,
+                      items[transfer.song.id]?.date == item.date else { return }
+                recordDuration(measured, songID: transfer.song.id, url: destination)
+            }
         } else {
             // Finished for a server that isn't active right now: file it into that server's index.
             var index = (try? Data(contentsOf: folder.appendingPathComponent("index.json")))
@@ -319,17 +372,22 @@ final class DownloadStore {
 
     fileprivate func failed(_ songID: String, _ error: Error?) {
         expectedSizes[songID] = nil
-        guard let transfer = transfers[songID] else { return }
+        guard let transfer = transfers[songID] else { foregroundFallbacks.remove(songID); return }
         let code = (error as? URLError)?.code
         if code == .unknown || code == .backgroundSessionRequiresSharedContainer || code == .backgroundSessionWasDisconnected,
            !foregroundFallbacks.contains(songID) {
             foregroundFallbacks.insert(songID)
-            Task { await downloadInForeground(songID) }
+            foregroundDownloads[songID] = Task {
+                defer { foregroundDownloads[songID] = nil }
+                await downloadInForeground(songID)
+            }
             return
         }
         foregroundFallbacks.remove(songID)
         if (error as? URLError)?.code == .cancelled {
-            if transfer.account == client?.credentials.account { active[transfer.song.id] = nil }
+            if transfer.account == client?.credentials.account, active[transfer.song.id] != .waitingForSpace {
+                active[transfer.song.id] = nil
+            }
         } else {
             Log.library.error("Download failed: \(Log.describe(error), privacy: .public)")
             if transfer.account == client?.credentials.account { active[transfer.song.id] = .failed }
@@ -371,6 +429,11 @@ final class DownloadStore {
         try? data.write(to: Self.transfersURL, options: .atomic)
     }
 
+    nonisolated fileprivate static func completeFile(_ url: URL, response: URLResponse) -> Bool {
+        guard let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size > 0 else { return false }
+        return response.expectedContentLength <= 0 || response.expectedContentLength == Int64(size)
+    }
+
     /// AVPlayer picks the decoder by file extension, so it must match the actual format.
     nonisolated fileprivate static func fileExtension(for response: URLResponse?) -> String {
         let known = ["audio/flac": "flac", "audio/x-flac": "flac", "audio/mp4": "m4a", "audio/m4a": "m4a", "audio/x-m4a": "m4a",
@@ -398,7 +461,7 @@ private final class BackgroundDelegate: NSObject, URLSessionDownloadDelegate, @u
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
         guard let id = downloadTask.taskDescription else { return }
-        guard let http = downloadTask.response as? HTTPURLResponse, http.statusCode == 200 else {
+        guard let http = downloadTask.response as? HTTPURLResponse, http.statusCode == 200, DownloadStore.completeFile(location, response: http) else {
             let status = URLError(.badServerResponse)
             Task { @MainActor [weak store] in store?.failed(id, status) }
             return

@@ -2,6 +2,7 @@ import type { Song } from '../core/models'
 import { replayGainVolume, type ReplayGainMode } from '../core/replaygain'
 import { debugLog } from '../debug'
 import { t } from '../i18n'
+import { platformName } from '../native'
 
 /** Те же полосы, что в приложении на iPhone, чтобы настройки звучали одинаково. */
 export const EQ_BANDS = [60, 150, 400, 1000, 2400, 6000, 15000] as const
@@ -39,11 +40,70 @@ class Deck {
     if (shared) this.element.crossOrigin = 'anonymous'
   }
 
+  private request?: AbortController
+  private objectURL?: string
+  private asset?: string
+  private failed = false
+  ready?: Promise<boolean>
+
+  get fetching() { return !!this.request }
+
   hold(songID: string, url: string) {
+    this.clearLocalSource()
     this.songID = songID
-    // load() сбрасывает скорость к defaultPlaybackRate — она уже выставлена движком.
-    this.element.src = url
-    this.element.load()
+    if (platformName === 'linux' && url.startsWith('asset://localhost/')) {
+      // WebKitGTK загружает asset: через Tauri, но GStreamer не открывает этот протокол как src аудио.
+      if (this.element.hasAttribute('src')) {
+        this.element.removeAttribute('src')
+        this.element.load()
+      }
+      this.asset = url
+      this.request = new AbortController()
+      this.ready = this.loadLocalSource(url, this.request)
+    } else {
+      this.element.src = url
+      this.element.load()
+    }
+  }
+
+  private async loadLocalSource(url: string, request: AbortController): Promise<boolean> {
+    try {
+      const response = await fetch(url, { signal: request.signal })
+      if (!response.ok) throw new Error(String(response.status))
+      const blob = await response.blob()
+      if (request.signal.aborted) return false
+      this.objectURL = URL.createObjectURL(blob)
+      this.element.src = this.objectURL
+      this.element.load()
+      return true
+    } catch {
+      if (!request.signal.aborted) this.discardFailedSource()
+      return false
+    } finally {
+      if (this.request === request) this.request = undefined
+    }
+  }
+
+  discardFailedSource() {
+    if (!this.asset) return
+    this.failed = true
+    if (this.objectURL) URL.revokeObjectURL(this.objectURL)
+    this.objectURL = undefined
+  }
+
+  readyForPlay() {
+    if (this.failed && this.asset && this.songID) this.hold(this.songID, this.asset)
+    return this.ready
+  }
+
+  private clearLocalSource() {
+    this.request?.abort()
+    this.request = undefined
+    if (this.objectURL) URL.revokeObjectURL(this.objectURL)
+    this.objectURL = undefined
+    this.asset = undefined
+    this.ready = undefined
+    this.failed = false
   }
 
   release() {
@@ -51,6 +111,7 @@ class Deck {
     this.element.pause()
     this.element.removeAttribute('src')
     this.element.load()
+    this.clearLocalSource()
   }
 }
 
@@ -151,6 +212,7 @@ export class AudioEngine {
       if (!mine()) return
       // Движок окна может сам остановить звук — например, когда окно свернули. Музыка при этом
       // должна продолжаться, поэтому чужую паузу снимаем сразу же.
+      if (!element.hasAttribute('src')) return
       if (!this.pausedOnPurpose && !element.ended) {
         debugLog('unexpected pause, resuming')
         void element.play().catch(() => this.onStateChange?.(false, false))
@@ -165,6 +227,8 @@ export class AudioEngine {
       )
     }
     element.addEventListener('error', () => {
+      if (!element.error) return
+      deck.discardFailedSource()
       if (!mine()) return
       this.onError?.(t('Не удалось воспроизвести трек. Проверь связь с сервером.'))
     })
@@ -249,6 +313,7 @@ export class AudioEngine {
     this.setLevel(this.deck, this.deck.trackVolume)
     this.setVolume(this.volume)
     if (autoplay) await this.play()
+    else if (this.deck.ready) await this.deck.ready
   }
 
   // MARK: - Переходы между треками
@@ -368,14 +433,42 @@ export class AudioEngine {
     this.spare.hold(song.id, url)
   }
 
+  clearPrepared() {
+    this.pendingPrepare = undefined
+    if (!this.transition && this.spare.songID) this.spare.release()
+  }
+
+  reset() {
+    this.pendingPrepare = undefined
+    this.pause()
+    for (const deck of this.decks) {
+      if (deck.songID) deck.release()
+    }
+    this.active = 0
+  }
+
   async play() {
+    const deck = this.deck
+    const songID = deck.songID
+    const ready = deck.readyForPlay()
     this.pausedOnPurpose = false
     this.ensureGraph()
     this.startClock()
+    if (ready && deck.fetching) this.onStateChange?.(true, true)
     if (this.context?.state === 'suspended') await this.context.resume()
+    const loaded = ready ? await ready : true
+    if (this.pausedOnPurpose || deck !== this.deck || deck.songID !== songID || deck.ready !== ready) return
+    if (!loaded) {
+      this.onStateChange?.(false, false)
+      this.onError?.(t('Не удалось открыть аудиофайл на компьютере.'))
+      return
+    }
+    const element = deck.element
     try {
-      await this.element.play()
-    } catch {
+      await element.play()
+    } catch (error) {
+      // Браузер отменяет ещё не завершившийся play(), если пользователь уже нажал паузу или сменил источник.
+      if (error instanceof DOMException && error.name === 'AbortError') return
       this.onError?.(t('Не удалось начать воспроизведение.'))
     }
   }
@@ -386,6 +479,7 @@ export class AudioEngine {
     this.finishTransition()
     this.stopClock()
     this.element.pause()
+    if (this.deck.fetching) this.onStateChange?.(false, false)
   }
 
   seek(position: number) {
@@ -407,7 +501,7 @@ export class AudioEngine {
   }
 
   get playing() {
-    return !this.element.paused
+    return !this.element.paused || (this.deck.fetching && !this.pausedOnPurpose)
   }
 
   private rate = 1

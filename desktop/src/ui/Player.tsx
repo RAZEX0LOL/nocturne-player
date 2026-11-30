@@ -43,10 +43,10 @@ export function Player({
   }
 
   return (
-    <footer className="grid grid-cols-[minmax(0,1fr)_minmax(0,2fr)_minmax(0,1fr)] items-center gap-4 border-t border-stroke px-4 py-2.5">
+    <footer className="playback-bar">
       <div className="flex min-w-0 items-center gap-3">
         <button onClick={onExpand} className="group relative shrink-0" title={t('Сейчас играет')} aria-label={t('Сейчас играет')}>
-          <Cover id={song.coverArt} size={56} rounded="rounded-[var(--radius-card)]" />
+          <Cover id={song.coverArt} size={46} rounded="rounded-[var(--radius-card)]" />
           <span className="absolute inset-0 grid place-items-center rounded-[var(--radius-card)] bg-black/50 text-white opacity-0 transition-opacity group-hover:opacity-100">
             <Icon name="expand" size={16} />
           </span>
@@ -106,7 +106,7 @@ export function Player({
         <button onClick={toggleMute} className="icon-btn" title={muted ? t('Включить звук') : t('Выключить звук')} aria-label={muted ? t('Включить звук') : t('Выключить звук')}>
           <Icon name={muted ? 'mute' : 'volume'} />
         </button>
-        <Slider value={settings.volume} max={1} step={0.01} onChange={(volume) => store.update({ volume })} label={t('Громкость')} className="w-24" />
+        <Slider value={settings.volume} max={1} step={0.01} onChange={(volume) => store.update({ volume })} label={t('Громкость')} className="volume-slider" />
       </div>
     </footer>
   )
