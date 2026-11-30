@@ -348,6 +348,7 @@ struct PlayerView: View {
     var openSourcePlaylist: (() -> Void)? = nil
     @AppStorage("appearance.playerRecord") private var usesRecord = true
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .footnote) private var stageRouteHeight: CGFloat = StageToolMetrics.minimumHeight
     private var phone: Bool { UIDevice.current.userInterfaceIdiom == .phone }
     @Environment(PlayerStore.self) private var player
     @Environment(LibraryStore.self) private var library
@@ -365,11 +366,6 @@ struct PlayerView: View {
     @State private var saving = false
     @State private var swipeOffset: CGFloat = 0
     private var appearance: Appearance { Appearance.shared }
-    private func stackedCover(in size: CGSize) -> CGFloat {
-        let heightFraction: CGFloat = dynamicTypeSize.isAccessibilitySize ? 0.20 : 0.32
-        return min(phone ? 300 : 410, size.width * 0.70, max(132, size.height * heightFraction))
-    }
-
     /// Horizontal swipe on the cover: left = next track, right = previous.
     private var coverSwipe: some Gesture {
         DragGesture(minimumDistance: 20)
@@ -386,11 +382,17 @@ struct PlayerView: View {
             }
     }
 
-    private var header: some View {
+    @ViewBuilder private var header: some View {
+        if phone && dynamicTypeSize.isAccessibilitySize {
+            headerControls.labelStyle(.iconOnly)
+        } else { headerControls }
+    }
+
+    private var headerControls: some View {
         HStack {
             Button(action: onClose) {
                 Label(String(localized: "Свернуть"), systemImage: "chevron.down")
-                    .font(.subheadline.weight(.semibold)).frame(minHeight: 44)
+                    .font(.subheadline.weight(.semibold)).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
             }.accessibilityLabel(String(localized: "Свернуть плеер"))
             Spacer()
             queueButton
@@ -400,12 +402,13 @@ struct PlayerView: View {
     private var moreActions: some View {
         Menu {
             Button(String(localized: "Режим воспроизведения"), systemImage: "slider.horizontal.3") { modal = .playback }
-            Button(String(localized: "Текст песни"), systemImage: "quote.bubble") { modal = .lyrics }
             if let song = player.current {
                 SongActions(songs: [song], showInformation: { _ in modal = .information },
                             addToPlaylist: Binding(get: { modal == .playlist }, set: { modal = $0 ? .playlist : nil }))
             }
-        } label: { Image(systemName: "ellipsis").frame(width: 44, height: 44).contentShape(Rectangle()) }
+        } label: {
+            StageToolLabel(title: String(localized: "Ещё")) { Image(systemName: "ellipsis") }
+        }.menuIndicator(.hidden)
             .accessibilityLabel(String(localized: "Действия с треком")).accessibilityIdentifier("player.more")
     }
 
@@ -418,7 +421,7 @@ struct PlayerView: View {
             if panelQueue { panelQueue = false } else { openQueue() }
         } label: {
             Label(String(localized: "Очередь"), systemImage: "list.bullet")
-                .font(.subheadline.weight(.medium)).padding(.horizontal, 8).frame(minWidth: 44, minHeight: 44)
+                .font(.subheadline.weight(.medium)).padding(.horizontal, 8).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
         }.accessibilityLabel(String(localized: "Очередь")).accessibilityIdentifier("player.queue")
             .accessibilityAddTraits(panelQueue || modal == .queue ? .isSelected : [])
     }
@@ -429,7 +432,7 @@ struct PlayerView: View {
                 HStack(spacing: 5) {
                     Text(String(localized: "Из плейлиста «\(playlist.name)»")).lineLimit(1).truncationMode(.middle)
                     Image(systemName: "arrow.up.right")
-                }.font(Theme.listeningMono(.caption, weight: .medium)).fontDesign(nil).foregroundStyle(Theme.accent)
+                }.font(Theme.listeningMono(.footnote, weight: .medium)).fontDesign(nil).foregroundStyle(Theme.accent)
                     .frame(minHeight: 44).contentShape(Rectangle())
             }.buttonStyle(.plain).accessibilityIdentifier("player.sourcePlaylist")
         } else if let song = player.current, let name = song.album, !name.isEmpty {
@@ -439,11 +442,11 @@ struct PlayerView: View {
                     openAlbum(album)
                 } label: {
                     HStack(spacing: 8) { Text(name.uppercased()).lineLimit(1); Image(systemName: "arrow.up.right") }
-                        .font(Theme.listeningMono(.caption2, weight: .semibold)).fontDesign(nil)
-                        .tracking(1).foregroundStyle(Theme.secondary).frame(minHeight: 36).contentShape(Rectangle())
+                        .font(Theme.listeningMono(.footnote, weight: .semibold)).fontDesign(nil)
+                        .tracking(1).foregroundStyle(Theme.secondary).frame(minHeight: 44).contentShape(Rectangle())
                 }.buttonStyle(.plain).accessibilityIdentifier("player.sourceAlbum")
             } else {
-                Text(name.uppercased()).font(Theme.listeningMono(.caption2, weight: .semibold)).fontDesign(nil)
+                Text(name.uppercased()).font(Theme.listeningMono(.footnote, weight: .semibold)).fontDesign(nil)
                     .tracking(1).foregroundStyle(Theme.secondary).lineLimit(1)
             }
         }
@@ -487,21 +490,21 @@ struct PlayerView: View {
     private func artworkChoice(_ title: String, record: Bool) -> some View {
         let selected = usesRecord == record
         return Button { usesRecord = record } label: {
-            Text(title).font(Theme.listeningMono(.caption, weight: .medium)).fontDesign(nil)
+            Text(title).font(Theme.listeningMono(.footnote, weight: .medium)).fontDesign(nil)
                 .foregroundStyle(selected ? Theme.primary : Theme.secondary)
-                .padding(.horizontal, 12).frame(minWidth: 44, minHeight: 38)
+                .padding(.horizontal, 12).frame(minWidth: 44, minHeight: 44)
                 .background { if selected { RoundedRectangle(cornerRadius: 4).fill(Theme.raised) } }
                 .contentShape(Rectangle())
         }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : [])
             .accessibilityIdentifier(record ? "player.record" : "player.cover")
     }
 
-    @ViewBuilder private var listeningControls: some View {
+    @ViewBuilder private func listeningControls(compact: Bool) -> some View {
         HStack(alignment: .center) {
-            VStack(alignment: .leading, spacing: 7) {
-                source
-                Text(player.current?.title ?? String(localized: "Ничего не играет")).font(Theme.listeningDisplay(phone ? 40 : 46)).fontDesign(nil).tracking(-1.8)
-                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 3)
+            VStack(alignment: .leading, spacing: compact ? 2 : 4) {
+                if !compact { source }
+                Text(player.current?.title ?? String(localized: "Ничего не играет")).font(Theme.listeningDisplay(compact ? 26 : phone ? 36 : 44)).fontDesign(nil).tracking(-1.8)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : compact ? 1 : 2)
                     .accessibilityIdentifier("player.title")
                 Text(player.current?.artist ?? "").font(phone ? .body : .title3).foregroundStyle(Theme.secondary).lineLimit(1)
             }
@@ -527,39 +530,44 @@ struct PlayerView: View {
         if player.isLive {
             HStack(spacing: 8) {
                 Circle().fill(.red).frame(width: 8, height: 8)
-                Text(String(localized: "ПРЯМОЙ ЭФИР")).font(.caption.weight(.semibold)).tracking(1.5)
+                Text(String(localized: "ПРЯМОЙ ЭФИР")).font(.footnote.weight(.semibold)).tracking(1.5)
                 Spacer()
-                Text(timeLabel(player.elapsed)).font(.caption.monospacedDigit())
+                Text(timeLabel(player.elapsed)).font(.footnote.monospacedDigit())
             }.foregroundStyle(Theme.secondary).frame(height: 44)
         } else {
-            VStack(spacing: 0) {
-                let samples = waveform?.url == player.waveformFile ? waveform?.amplitudes ?? [] : []
-                WaveformSeekBar(amplitudes: samples, duration: player.duration, elapsed: player.elapsed,
+            let samples = waveform?.url == player.waveformFile ? waveform?.amplitudes ?? [] : []
+            let rail = WaveformSeekBar(amplitudes: samples, duration: player.duration, elapsed: player.elapsed,
                                 scrubbing: $scrubbing, position: $position, seek: player.seek)
                     .frame(height: 44)
-                HStack {
-                    Text(timeLabel(scrubbing ? position : player.elapsed)).accessibilityIdentifier("player.elapsed")
-                    Spacer()
-                    Text(timeLabel(player.duration)).accessibilityIdentifier("player.duration")
-                }.font(Theme.listeningMono(.caption)).fontDesign(nil).foregroundStyle(Theme.secondary)
-            }
+            let elapsed = Text(timeLabel(scrubbing ? position : player.elapsed)).accessibilityIdentifier("player.elapsed")
+            let duration = Text(timeLabel(player.duration)).accessibilityIdentifier("player.duration")
+            Group {
+                if compact {
+                    HStack(spacing: 8) { elapsed; rail; duration }
+                } else {
+                    VStack(spacing: 0) {
+                        rail
+                        HStack { elapsed; Spacer(); duration }
+                    }
+                }
+            }.font(Theme.listeningMono(.footnote)).fontDesign(nil).foregroundStyle(Theme.secondary)
         }
         HStack(spacing: 18) {
             Button { player.previous() } label: { stepIcon("backward.end.fill") }.accessibilityLabel(String(localized: "Предыдущий трек"))
             Button { player.toggle() } label: {
                 ZStack {
-                    Circle().fill(Theme.accent).frame(width: phone ? 68 : 72, height: phone ? 68 : 72)
+                    Circle().fill(Theme.accent).frame(width: compact ? 49 : phone ? 62 : 72, height: compact ? 49 : phone ? 62 : 72)
                     if player.isBuffering { ProgressView().tint(Theme.onAccent) }
-                    else { Image(systemName: player.isPlaying ? "pause.fill" : "play.fill").font(.system(size: 29)).foregroundStyle(Theme.onAccent) }
+                    else { Image(systemName: player.isPlaying ? "pause.fill" : "play.fill").font(.system(size: compact ? 23 : 29)).foregroundStyle(Theme.onAccent) }
                 }
             }.accessibilityLabel(player.isPlaying ? String(localized: "Пауза") : String(localized: "Воспроизвести"))
                 .accessibilityIdentifier("player.toggle")
             Button { player.advance() } label: { stepIcon("forward.end.fill") }.accessibilityLabel(String(localized: "Следующий трек")).accessibilityIdentifier("player.next")
-        }.buttonStyle(.plain).padding(.vertical, 8)
+        }.buttonStyle(.plain).padding(.vertical, compact ? 0 : 3)
         if !player.isLive, let next = player.queue.nextPosition(automatic: true) {
             Button(action: openQueue) {
                 HStack(spacing: 12) {
-                    Text(String(localized: "Дальше").uppercased()).font(Theme.listeningMono(.caption2, weight: .semibold)).fontDesign(nil).foregroundStyle(Theme.accent)
+                    Text(String(localized: "Дальше").uppercased()).font(Theme.listeningMono(.footnote, weight: .semibold)).fontDesign(nil).foregroundStyle(Theme.accent)
                     Text(player.queue.items[next].song.title).font(Theme.listeningMono(.subheadline, weight: .medium)).fontDesign(nil).lineLimit(1)
                     Spacer(minLength: 0)
                     Image(systemName: "chevron.right").font(.caption).foregroundStyle(Theme.secondary)
@@ -581,56 +589,85 @@ struct PlayerView: View {
         }.font(.subheadline).frame(minHeight: 44)
     }
 
-    private var utilities: some View {
-        HStack {
-            Button { modal = .lyrics } label: { Image(systemName: "quote.bubble").frame(width: 44, height: 44) }
-                .accessibilityLabel(String(localized: "Текст песни"))
-            Spacer()
-            SpeedMenu()
-            SleepTimerMenu()
-            Spacer()
-            RoutePicker().frame(width: 44, height: 44).accessibilityLabel(String(localized: "Выбрать аудиоустройство"))
-        }.font(.title3).foregroundStyle(Theme.secondary)
+    private var stageLyrics: some View {
+        Button { modal = .lyrics } label: {
+            StageToolLabel(title: String(localized: "Текст")) { Image(systemName: "quote.bubble") }
+        }.accessibilityLabel(String(localized: "Текст песни")).accessibilityIdentifier("player.lyrics")
+            .disabled(player.current == nil)
     }
 
-    /// Широкая очередь и полноэкранный плеер делят доступный размер окна, в том числе в Stage Manager.
-    private func playerPage(size: CGSize, wide: Bool) -> some View {
-        ScrollView {
-            VStack(spacing: phone ? 8 : 16) {
-                header
-                if wide {
-                    let artWidth = min(size.width * 0.40, size.height * 0.64, 510)
-                    HStack(alignment: .center, spacing: min(52, size.width * 0.04)) {
-                        VStack(spacing: 10) {
-                            artwork(size: artWidth)
-                            artworkMode
-                        }.frame(width: artWidth)
-                        VStack(spacing: 12) {
-                            listeningControls
-                            moreActions.frame(maxWidth: .infinity, alignment: .trailing)
-                        }.frame(maxWidth: 500)
-                    }.frame(maxWidth: .infinity, minHeight: max(0, size.height - 106))
-                } else if phone, size.width > size.height, !dynamicTypeSize.isAccessibilitySize {
-                    HStack(alignment: .top, spacing: 26) {
-                        VStack(spacing: 2) {
-                            artwork(size: min(size.width * 0.26, size.height * 0.48))
-                            artworkMode
-                            moreActions.frame(maxWidth: .infinity, alignment: .trailing)
-                        }.frame(width: size.width * 0.32)
-                        VStack(spacing: 8) { listeningControls }
-                    }
-                } else {
-                    VStack(spacing: phone ? 13 : 16) {
-                        artwork(size: stackedCover(in: size)).padding(.top, phone ? 8 : 0)
-                        artworkMode.padding(.bottom, 4)
-                        listeningControls
-                        moreActions.frame(maxWidth: .infinity, alignment: .trailing)
-                    }.frame(maxWidth: 550)
-                        .frame(maxWidth: .infinity, minHeight: phone ? nil : max(0, size.height - 110))
+    private var stageSpeed: some View {
+        SpeedMenu(showsCaption: true).accessibilityIdentifier("player.speed")
+    }
+
+    private var stageOutput: some View {
+        StageOutputPicker().frame(minWidth: 44, maxWidth: .infinity)
+            .frame(height: max(StageToolMetrics.minimumHeight, stageRouteHeight))
+    }
+
+    private var stageUtilityBar: some View {
+        Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                Grid(horizontalSpacing: 4, verticalSpacing: 0) {
+                    GridRow { stageLyrics; stageSpeed }
+                    GridRow { stageOutput; moreActions }
                 }
-            }.padding(.horizontal, phone ? 22 : 28).padding(.top, phone ? 8 : 14).padding(.bottom, 12)
-                .frame(minHeight: size.height, alignment: .top)
-        }.scrollBounceBehavior(.basedOnSize).background {
+            } else {
+                HStack(spacing: 2) { stageLyrics; stageSpeed; stageOutput; moreActions }
+            }
+        }.buttonStyle(.plain).foregroundStyle(Theme.secondary)
+    }
+
+    /// Остаток между панелями отдаём обложке, чтобы длинное название не выталкивало кнопки за экран.
+    private func flexibleArtwork(maximum: CGFloat) -> some View {
+        GeometryReader { bounds in
+            let side = max(0, min(maximum, bounds.size.width, bounds.size.height))
+            artwork(size: side).frame(width: bounds.size.width, height: bounds.size.height)
+        }.frame(minHeight: 42)
+    }
+
+    @ViewBuilder private func stageContent(size: CGSize, wide: Bool, reading: Bool) -> some View {
+        let landscapePhone = phone && size.width > size.height && !reading
+        if wide || landscapePhone {
+            HStack(spacing: landscapePhone ? 16 : min(46, size.width * 0.04)) {
+                VStack(spacing: landscapePhone ? 2 : 10) {
+                    if landscapePhone { source }
+                    flexibleArtwork(maximum: landscapePhone ? 240 : 510)
+                    artworkMode
+                }.frame(width: min(510, size.width * (landscapePhone ? 0.33 : 0.37)))
+                VStack(spacing: landscapePhone ? 2 : 10) {
+                    listeningControls(compact: landscapePhone)
+                }.frame(maxWidth: 520)
+            }.frame(maxWidth: .infinity)
+        } else {
+            VStack(spacing: reading ? 12 : 6) {
+                if reading {
+                    artwork(size: min(180, size.width * 0.40))
+                } else {
+                    flexibleArtwork(maximum: min(phone ? 300 : 420, size.width * 0.74))
+                }
+                artworkMode
+                listeningControls(compact: false)
+            }.frame(maxWidth: 550).frame(maxWidth: .infinity)
+        }
+    }
+
+    private func playerPage(size: CGSize, wide: Bool) -> some View {
+        VStack(spacing: size.height < 425 ? 2 : 6) {
+            header
+            ViewThatFits(in: .vertical) {
+                if !dynamicTypeSize.isAccessibilitySize {
+                    stageContent(size: size, wide: wide, reading: false)
+                }
+                ScrollView {
+                    stageContent(size: size, wide: false, reading: true).padding(.vertical, 6)
+                }.accessibilityIdentifier("player.readingScroll")
+            }
+            stageUtilityBar
+        }
+        .padding(.horizontal, phone ? 18 : 24).padding(.vertical, size.height < 425 ? 0 : 4)
+        .frame(width: size.width, height: size.height)
+        .background {
             ZStack(alignment: .top) {
                 Theme.background
                 switch reduceTransparency ? .solid : appearance.playerBackground {
@@ -700,8 +737,14 @@ struct PlayerView: View {
                                 Button(String(localized: "Готово"), action: close)
                             }
                             playbackModes
+                            #if !targetEnvironment(macCatalyst)
                             VolumeSlider().frame(height: 44).accessibilityLabel(String(localized: "Громкость"))
-                            utilities
+                            #endif
+                            HStack {
+                                Text(String(localized: "Таймер сна"))
+                                Spacer()
+                                SleepTimerMenu()
+                            }
                         }.padding(22).presentationDetents([.height(270), .large])
                     case .lyrics: LyricsView(onClose: close)
                     case .playlist: if let song = player.current { PlaylistPicker(songs: [song], onClose: close) }
@@ -809,10 +852,10 @@ struct QueueView: View {
         HStack(spacing: 12) {
             Cover(id: entry.song.coverArt, size: 52)
             VStack(alignment: .leading, spacing: 3) {
-                Text(String(localized: "В плеере")).font(Theme.listeningMono(.caption2, weight: .semibold)).fontDesign(nil)
+                Text(String(localized: "В плеере")).font(Theme.listeningMono(.footnote, weight: .semibold)).fontDesign(nil)
                     .fontDesign(nil).foregroundStyle(Theme.accent)
                 Text(entry.song.title).font(Theme.listeningMono(.subheadline, weight: .semibold)).fontDesign(nil).lineLimit(2)
-                if let artist = entry.song.artist { Text(artist).font(.caption).foregroundStyle(Theme.secondary).lineLimit(1) }
+                if let artist = entry.song.artist { Text(artist).font(.footnote).foregroundStyle(Theme.secondary).lineLimit(1) }
             }.frame(maxWidth: .infinity, alignment: .leading)
             Button { player.toggle() } label: {
                 Image(systemName: player.isPlaying ? "pause.fill" : "play.fill").frame(width: 44, height: 44)
@@ -830,8 +873,8 @@ struct QueueView: View {
                 HStack(spacing: 8) {
                     Cover(id: entry.song.coverArt, size: 34)
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(entry.song.title).font(Theme.listeningMono(.footnote, weight: .semibold)).fontDesign(nil).lineLimit(2)
-                        if let artist = entry.song.artist { Text(artist).font(.caption).foregroundStyle(Theme.secondary).lineLimit(1) }
+                        Text(entry.song.title).font(Theme.listeningMono(.subheadline, weight: .semibold)).fontDesign(nil).lineLimit(2)
+                        if let artist = entry.song.artist { Text(artist).font(.footnote).foregroundStyle(Theme.secondary).lineLimit(1) }
                     }
                 }.frame(maxWidth: .infinity, minHeight: 54, alignment: .leading).contentShape(Rectangle())
             }.buttonStyle(.plain).songActions([entry.song])
@@ -865,7 +908,7 @@ struct QueueView: View {
                 Spacer()
                 if !player.queue.upcoming.isEmpty {
                     Text(String(localized: "Треков: \(player.queue.upcoming.count)"))
-                        .font(Theme.listeningMono(.caption)).fontDesign(nil).foregroundStyle(Theme.secondary)
+                        .font(Theme.listeningMono(.footnote)).fontDesign(nil).foregroundStyle(Theme.secondary)
                 }
             }.padding(.horizontal, 16).padding(.top, 3)
             List {
@@ -887,12 +930,57 @@ struct QueueView: View {
     }
 }
 
+private enum StageToolMetrics {
+    #if targetEnvironment(macCatalyst)
+    // Catalyst с iPad-интерфейсом масштабирует координаты до 77%: 58 pt дают 44 pt на экране Mac.
+    static let minimumHeight: CGFloat = 58
+    static var caption: Font { .body }
+    #else
+    static let minimumHeight: CGFloat = 48
+    static var caption: Font { .footnote }
+    #endif
+}
+
+private struct StageToolLabel<Icon: View>: View {
+    let title: String
+    @ViewBuilder let icon: () -> Icon
+
+    var body: some View {
+        VStack(spacing: 2) {
+            icon().font(.body.weight(.medium)).frame(minHeight: 20)
+            Text(title).font(StageToolMetrics.caption).lineLimit(1).fixedSize(horizontal: true, vertical: false)
+        }.frame(minWidth: 44, maxWidth: .infinity, minHeight: StageToolMetrics.minimumHeight).contentShape(Rectangle())
+    }
+}
+
+private struct StageOutputPicker: View {
+    @State private var name = ""
+    @State private var external = false
+
+    private func updateRoute() {
+        let outputs = AVAudioSession.sharedInstance().currentRoute.outputs
+        name = outputs.map(\.portName).joined(separator: ", ")
+        external = outputs.contains { $0.portType != .builtInSpeaker && $0.portType != .builtInReceiver }
+    }
+
+    var body: some View {
+        StageToolLabel(title: String(localized: "Вывод")) {
+            Image(systemName: "airplayaudio").foregroundStyle(external ? Theme.accent : Theme.secondary)
+        }.accessibilityHidden(true)
+            .overlay { RoutePicker(customLabel: true, routeName: name) }
+            .onAppear(perform: updateRoute)
+            .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification)
+                .receive(on: RunLoop.main)) { _ in updateRoute() }
+    }
+}
+
 /// Скорость для аудиокниг и длинных миксов: 0,5–2×, голос не становится «мультяшным».
 struct SpeedMenu: View {
+    var showsCaption = false
     @Environment(PlayerStore.self) private var player
     private static let speeds: [Float] = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2]
     private func label(_ value: Float) -> String {
-        (value == value.rounded() ? String(Int(value)) : String(format: "%g", value).replacingOccurrences(of: ".", with: ",")) + "×"
+        value.formatted(.number.precision(.fractionLength(0...2))) + "×"
     }
     var body: some View {
         Menu {
@@ -902,10 +990,16 @@ struct SpeedMenu: View {
                 }
             }
         } label: {
-            Text(label(player.speedValue)).font(.caption.weight(.semibold).monospacedDigit())
-                .frame(minWidth: 44, minHeight: 44)
-                .foregroundStyle(player.speedValue == 1 ? Theme.secondary : Theme.accent)
-        }.accessibilityLabel(String(localized: "Скорость воспроизведения"))
+            if showsCaption {
+                StageToolLabel(title: String(localized: "Скорость")) {
+                    Text(label(player.speedValue)).font(Theme.listeningMono(.subheadline, weight: .semibold)).fontDesign(nil)
+                }
+            } else {
+                Text(label(player.speedValue)).font(.caption.weight(.semibold).monospacedDigit())
+                    .frame(minWidth: 44, minHeight: 44)
+            }
+        }.menuIndicator(.hidden).foregroundStyle(player.speedValue == 1 ? Theme.secondary : Theme.accent)
+            .accessibilityLabel(String(localized: "Скорость воспроизведения")).accessibilityValue(label(player.speedValue))
     }
 }
 

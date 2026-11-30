@@ -116,6 +116,8 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
     var error by mutableStateOf<String?>(null)
     var notice by mutableStateOf<String?>(null)
     var playback by mutableStateOf(Playback()); private set
+    private var lyricsJob: Job? = null
+    private var lyricsSongId: String? = null
     var lyrics by mutableStateOf<Lyrics?>(null); private set
     var sleepAt by mutableStateOf<Long?>(null); private set
     /** Остановиться, когда текущий трек закончится: отдельный вариант таймера сна, как на iPhone. */
@@ -433,7 +435,7 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
         demoFiles = emptyMap(); libraryCheckedAt = null; refreshFailed = false; featuredLoading = false
         recentSongs = emptyList(); downloaded = emptyList(); coverFiles = emptyMap(); downloading = emptySet()
         searchFailed = false; refreshPending = false
-        sessionVersion++; detailJob?.cancel(); searchJob?.cancel(); controller?.stop(); controller?.clearMediaItems()
+        sessionVersion++; detailJob?.cancel(); searchJob?.cancel(); lyricsJob?.cancel(); lyricsSongId = null; lyrics = null; controller?.stop(); controller?.clearMediaItems()
         queue = null
         albums = emptyList(); favorites = emptyList(); starred = emptyList(); artists = emptyList(); playlists = emptyList()
         focusOnSource = null; recentlyPlayed = null; detail = null; search = SearchResult(); searchLoading = false; loading = false; hasMore = false; error = null
@@ -693,13 +695,18 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
     fun isStarred(song: Song) = starred.any { it.id == song.id }
 
     fun loadLyrics(song: Song) {
+        lyricsJob?.cancel()
+        lyricsSongId = song.id
+        val api = client
+        if (demo || offline) { lyrics = Lyrics(false, emptyList()); return }
         lyrics = null
-        val api = client ?: return
-        if (isLocalId(song.id) || !online) { lyrics = Lyrics(false, emptyList()); return }
-        viewModelScope.launch {
-            val found = runCatching { api.lyrics(song) }.getOrNull()?.takeIf { it.lines.isNotEmpty() }
-            // У Navidrome текста нет — спрашиваем LRCLIB, если человек это разрешил.
-            lyrics = found ?: (if (settings.lrclib) LrclibClient().lyrics(song) else null) ?: Lyrics(false, emptyList())
+        lyricsJob = viewModelScope.launch {
+            val fromServer = if (api != null && !isLocalId(song.id)) runCatching { api.lyrics(song) }.getOrNull() else null
+            ensureActive()
+            val found = fromServer?.takeIf { it.lines.isNotEmpty() }
+                ?: if (settings.lrclib) runCatching { LrclibClient().lyrics(song) }.getOrNull() else null
+            ensureActive()
+            lyrics = found ?: Lyrics(false, emptyList())
         }
     }
 
@@ -1282,7 +1289,11 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
         startedAt = System.currentTimeMillis()
         scrobbled = false
         listening = queue?.current?.song?.let { ListeningSession(queueOwner ?: "on-device", it.id, startedAt = startedAt) }
-        lyrics = null
+        if (lyricsSongId != player.currentMediaItem?.mediaId) {
+            lyricsJob?.cancel()
+            lyricsSongId = null
+            lyrics = null
+        }
         // Таймер «в конце трека»: дослушали — и тишина, следующий трек уже не играем.
         if (sleepAtTrackEnd) {
             sleepAtTrackEnd = false

@@ -1,0 +1,202 @@
+package app.nocturne.music
+
+import android.accessibilityservice.AccessibilityService
+import android.content.Context
+import android.media.MediaRouter
+import androidx.activity.compose.setContent
+import androidx.compose.material3.MaterialTheme
+import android.content.ComponentName
+import android.graphics.Bitmap
+import android.os.Build
+import android.os.SystemClock
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.style.TextAlign
+import androidx.lifecycle.ViewModelProvider
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
+import androidx.test.platform.app.InstrumentationRegistry
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
+import okio.Buffer
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.ExternalResource
+import java.io.File
+import java.util.concurrent.TimeUnit
+
+class PlayerActionsTest {
+    private val instrumentation get() = InstrumentationRegistry.getInstrumentation()
+    private val context get() = instrumentation.targetContext
+
+    @get:Rule(order = 0) val notifications = object : ExternalResource() {
+        override fun before() {
+            if (Build.VERSION.SDK_INT >= 33) instrumentation.uiAutomation
+                .grantRuntimePermission(context.packageName, android.Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+    @get:Rule(order = 1) val compose = createAndroidComposeRule<MainActivity>()
+
+    private fun screenshot(name: String) {
+        val form = InstrumentationRegistry.getArguments().getString("layout", "phone")
+        File(context.getExternalFilesDir(null), "player-actions-$form-$name.png").outputStream().use {
+            instrumentation.uiAutomation.takeScreenshot().compress(Bitmap.CompressFormat.PNG, 100, it)
+        }
+    }
+
+    private fun dismissLyrics() {
+        instrumentation.uiAutomation.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
+        compose.waitUntil(10_000) {
+            compose.onAllNodesWithTag("lyrics_lines").fetchSemanticsNodes(atLeastOneRootRequired = false).isEmpty()
+        }
+    }
+
+    private fun source(): MockWebServer {
+        val album = """{"id":"album","name":"Параллели","artist":"Свет внутри","coverArt":"art","songCount":2,"year":2025}"""
+        val songs = listOf("Первый свет", "Между нами").mapIndexed { index, title ->
+            """{"id":"t$index","title":"$title","artist":"Свет внутри","album":"Параллели","albumId":"album","coverArt":"art","duration":24,"track":${index+1},"suffix":"m4a"}"""
+        }.joinToString(",")
+        val cover = context.resources.openRawResource(R.drawable.listening_parallels).use { it.readBytes() }
+        val audio = context.assets.open("listening/demo_0.m4a").use { it.readBytes() }
+        val server = MockWebServer()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val url = requireNotNull(request.requestUrl)
+                val endpoint = url.pathSegments.last().substringBefore(".")
+                if (endpoint in listOf("getCoverArt", "stream")) {
+                    val image = endpoint == "getCoverArt"
+                    return MockResponse().setHeader("Content-Type", if (image) "image/webp" else "audio/mp4")
+                        .setBody(Buffer().write(if (image) cover else audio))
+                }
+                val content = when (endpoint) {
+                    "getAlbumList2" -> ""","albumList2":{"album":[$album]}"""
+                    "getAlbum" -> ""","album":${album.dropLast(1)},"song":[$songs]}"""
+                    "getLyricsBySongId" -> if (url.queryParameter("id") == "t0")
+                        ""","lyricsList":{"structuredLyrics":[{"lang":"rus","synced":true,"line":[{"start":0,"value":"Первый свет за окном"},{"start":8000,"value":"Город просыпается"},{"start":16000,"value":"Слышишь этот ритм?"}]}]}"""
+                        else ""","lyricsList":{"structuredLyrics":[]}"""
+                    "getLyrics" -> ""","lyrics":{"value":"Тихий свет на стене\nМы слушаем город\nВ утренней тишине"}"""
+                    else -> ""
+                }
+                return MockResponse().setHeader("Content-Type", "application/json")
+                    .setBody("""{"subsonic-response":{"status":"ok","version":"1.16.1"$content}}""")
+            }
+        }
+        server.start()
+        return server
+    }
+
+    private fun lineStyle(index: Int): androidx.compose.ui.text.TextStyle {
+        val result = mutableListOf<TextLayoutResult>()
+        compose.onNodeWithTag("lyric_$index").performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(result) }
+        return result.single().layoutInput.style
+    }
+
+    @Suppress("DEPRECATION")
+    @Test fun fallbackSelectsAnActualLocalAudioRoute() {
+        val router = context.getSystemService(Context.MEDIA_ROUTER_SERVICE) as MediaRouter
+        val audio = MediaRouter.ROUTE_TYPE_LIVE_AUDIO
+        val route = compose.runOnIdle { router.getSelectedRoute(audio) }
+        var closed = false
+        compose.runOnIdle {
+            compose.activity.setContent { MaterialTheme { LocalOutputDialog { closed = true } } }
+        }
+        compose.onNodeWithText(route.name.toString()).assertIsDisplayed().performClick()
+        compose.runOnIdle {
+            assertTrue(closed)
+            assertEquals(route, router.getSelectedRoute(audio))
+        }
+    }
+
+    @Test fun persistentActionsAndLyricsUseTheActivePlayer() {
+        source().use { server ->
+            val model = compose.runOnIdle { ViewModelProvider(compose.activity)[MusicViewModel::class.java] }
+            val originalSpeed = model.settings.speed
+            val originalScale = model.settings.lyricsScale
+            val originalCenter = model.settings.lyricsCenter
+            val originalLanguage = model.settings.language
+            val controller = compose.runOnIdle {
+                MediaController.Builder(context, SessionToken(context, ComponentName(context, PlaybackService::class.java))).buildAsync()
+            }
+            try {
+                val mediaController = controller.get(20, TimeUnit.SECONDS)
+                val endpoint = server.url("/").toString()
+                compose.runOnIdle {
+                    model.showConnect()
+                    model.settings.chooseLanguage(AppLanguage.ru)
+                    model.settings.chooseLyricsScale(1.2f)
+                    model.settings.useLyricsCenter(true)
+                    model.connect(endpoint, "test", "demo") {}
+                }
+                compose.waitUntil(90_000) { model.albums.firstOrNull()?.id == "album" && !model.loading }
+                compose.onNodeWithTag("featured_play").performClick()
+                compose.waitUntil(20_000) { model.playback.playing && model.playback.position > 0 }
+                compose.runOnIdle { model.toggle() }
+                compose.onNodeWithTag("mini_player").performClick()
+                val tools = listOf("player_lyrics","speed","player_output")
+                tools.forEach { compose.onNodeWithTag(it).assertIsDisplayed() }
+                val stage = compose.onNodeWithTag("player_stage")
+                val scroll = stage.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange]
+                if (compose.activity.resources.configuration.fontScale <= 1.1f) assertEquals(0f, scroll.maxValue(), 0f)
+                val bottomBefore = compose.onNodeWithTag("player_tools").getUnclippedBoundsInRoot()
+                stage.performTouchInput { swipeUp() }
+                assertEquals(bottomBefore, compose.onNodeWithTag("player_tools").getUnclippedBoundsInRoot())
+                tools.forEach { compose.onNodeWithTag(it).assertIsDisplayed() }
+                compose.waitForIdle()
+                screenshot("player")
+                compose.onNodeWithTag("speed").performTouchInput { click() }
+                compose.onNodeWithTag("speed_1.5").performScrollTo().performClick()
+                compose.waitUntil(5_000) { model.settings.speed == 1.5f }
+                compose.waitUntil(5_000) { compose.runOnUiThread { mediaController.playbackParameters.speed == 1.5f } }
+
+                compose.onNodeWithTag("player_lyrics").performTouchInput { click() }
+                compose.waitUntil(15_000) { model.lyrics?.synced == true }
+                compose.onNodeWithTag("lyric_1").performScrollTo().performClick()
+                compose.waitUntil(10_000) { model.playback.position in 7900L..8500L }
+                compose.onNodeWithTag("lyric_1").assertIsSelected()
+                val syncedStyle = lineStyle(1)
+                assertEquals(25.2f, syncedStyle.fontSize.value, .01f)
+                assertEquals(37.2f, syncedStyle.lineHeight.value, .01f)
+                assertEquals(TextAlign.Center, syncedStyle.textAlign)
+                screenshot("synced")
+                dismissLyrics()
+                compose.onNode(hasContentDescription(tr("Следующий трек")) and hasAnyAncestor(hasTestTag("player_stage"))).performScrollTo().performClick()
+                compose.waitUntil(10_000) { model.playback.current?.id == "t1" && model.playback.playing }
+                compose.runOnIdle { model.toggle() }
+                compose.onNodeWithTag("player_lyrics").performTouchInput { click() }
+                compose.waitUntil(15_000) { model.lyrics?.lines?.firstOrNull()?.value == "Тихий свет на стене" }
+                compose.onNodeWithText("Мы слушаем город").assertIsDisplayed()
+                val plain = lineStyle(0)
+                assertEquals(syncedStyle.fontSize, plain.fontSize)
+                assertEquals(syncedStyle.lineHeight, plain.lineHeight)
+                assertEquals(TextAlign.Center, plain.textAlign)
+                screenshot("plain")
+                dismissLyrics()
+                compose.onNodeWithTag("player_output").performTouchInput { click() }
+                if (Build.VERSION.SDK_INT >= 34) {
+                    val end = SystemClock.elapsedRealtime() + 12_000
+                    while (instrumentation.uiAutomation.rootInActiveWindow?.packageName != "com.android.systemui" && SystemClock.elapsedRealtime() < end) {
+                        SystemClock.sleep(100)
+                    }
+                    assertEquals("com.android.systemui", instrumentation.uiAutomation.rootInActiveWindow?.packageName)
+                    screenshot("output")
+                    instrumentation.uiAutomation.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
+                }
+            } finally {
+                compose.runOnIdle {
+                    MediaController.releaseFuture(controller)
+                    model.setSpeed(originalSpeed)
+                    model.settings.chooseLyricsScale(originalScale)
+                    model.settings.useLyricsCenter(originalCenter)
+                    model.settings.chooseLanguage(originalLanguage)
+                    model.disconnect()
+                }
+            }
+        }
+    }
+}

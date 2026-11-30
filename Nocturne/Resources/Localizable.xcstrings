@@ -1,6 +1,15 @@
 {
   "sourceLanguage": "ru",
   "strings": {
+    "Ещё": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "More" } } }
+    },
+    "Вывод": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Output" } } }
+    },
+    "Скорость": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Speed" } } }
+    },
     "Дальше": {
       "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Up next" } } }
     },

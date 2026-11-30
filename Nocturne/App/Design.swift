@@ -258,12 +258,24 @@ func timeLabel(_ seconds: Double) -> String {
 }
 
 struct RoutePicker: UIViewRepresentable {
+    var customLabel = false
+    var routeName = ""
+
     func makeUIView(context: Context) -> AVRoutePickerView {
-        AVRoutePickerView()
+        let picker = AVRoutePickerView()
+        picker.prioritizesVideoDevices = false
+        if customLabel {
+            picker.accessibilityIdentifier = "player.output"
+            picker.accessibilityLabel = String(localized: "Выбрать аудиоустройство")
+        }
+        return picker
     }
-    func updateUIView(_ uiView: AVRoutePickerView, context: Context) {
-        uiView.tintColor = UIColor(Theme.secondary)
-        uiView.activeTintColor = UIColor(Theme.accent)
+
+    func updateUIView(_ picker: AVRoutePickerView, context: Context) {
+        // В нижнем ряду подпись и символ рисует SwiftUI, но всю ячейку нажимает сам системный picker.
+        picker.tintColor = customLabel ? .clear : UIColor(Theme.secondary)
+        picker.activeTintColor = customLabel ? .clear : UIColor(Theme.accent)
+        if customLabel { picker.accessibilityValue = routeName }
     }
 }
 

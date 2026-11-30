@@ -1,5 +1,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- MediaRouter использует это обычное разрешение при переключении системного маршрута Bluetooth A2DP. -->
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <!-- Уведомление плеера на Android 13+: без него музыка играет, но управлять ей из шторки нельзя. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
@@ -7,6 +9,11 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <!-- Обновление без переустановки: новый APK ставится поверх через системный установщик. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- На Android 11–13 AndroidX проверяет наличие системного получателя выбора аудиовыхода. -->
+    <queries>
+        <package android:name="com.android.systemui" />
+        <intent><action android:name="com.android.settings.panel.action.MEDIA_OUTPUT" /></intent>
+    </queries>
     <!-- Обычный HTTP разрешён платформой, но само приложение пускает его только в домашнюю сеть:
          проверка адреса живёт в ядре и покрыта общим контрактом (shared/cases/credentials.json). -->
     <application android:allowBackup="false" android:fullBackupContent="false" android:dataExtractionRules="@xml/data_extraction_rules" android:label="Nocturne Player" android:theme="@style/Theme.Nocturne" android:usesCleartextTraffic="true" android:icon="@drawable/ic_nocturne" android:localeConfig="@xml/locales_config">

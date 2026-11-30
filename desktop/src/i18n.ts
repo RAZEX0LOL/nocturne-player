@@ -8,6 +8,14 @@
 export type Language = 'auto' | 'ru' | 'en'
 
 const english: Record<string, string> = {
+  'Выберите устройство в настройках звука или в регуляторе громкости PulseAudio.': 'Choose a device in sound settings or PulseAudio Volume Control.',
+  'Выберите устройство в Параметрах → Система → Звук → Вывод.': 'Choose a device in Settings → System → Sound → Output.',
+  'Выберите устройство в Системных настройках → Звук → Выход.': 'Choose a device in System Settings → Sound → Output.',
+  'Управление плеером': 'Player controls',
+  'Вид плеера': 'Player view',
+  'Выбрать устройство в системных настройках звука': 'Choose a device in system sound settings',
+  'Вывод звука': 'Audio output',
+  'Скорость воспроизведения': 'Playback speed',
   'Разделы медиатеки': 'Library sections',
   'Навигация': 'Navigation',
   'На очереди': 'Up next',
@@ -562,6 +570,10 @@ export function t(text: string, values?: Record<string, string | number>): strin
   const translated = useEnglish() ? english[text] ?? text : text
   if (!values) return translated
   return Object.entries(values).reduce((result, [key, value]) => result.split(`{${key}}`).join(String(value)), translated)
+}
+
+export function formatPlaybackRate(value: number): string {
+  return value.toLocaleString(useEnglish() ? 'en' : 'ru', { maximumFractionDigits: 2 }) + '×'
 }
 
 export function formatLibraryDate(time: number): string {

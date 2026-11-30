@@ -13,6 +13,11 @@ import androidx.compose.runtime.setValue
  * Подстановки помечаются фигурными скобками: `tr("Треков: {n}", "n" to 12)`.
  */
 private val english = mapOf(
+    "Текст для этого трека не найден." to "No lyrics found for this track.",
+    "Скорость {speed}" to "Speed {speed}",
+    "Аудиовыход" to "Audio output",
+    "Выбрано" to "Selected",
+    "Настройки Bluetooth" to "Bluetooth settings",
     "Недавно слушали" to "Recently played",
     "Из медиатеки" to "From your library",
     "Открыть очередь" to "Open queue",
@@ -205,7 +210,6 @@ private val english = mapOf(
     "Режим повтора" to "Repeat mode",
     "Текст" to "Lyrics",
     "Текст песни" to "Lyrics",
-    "Navidrome не нашёл текст для этого трека." to "Navidrome has no lyrics for this song.",
     "Таймер сна" to "Sleep timer",
     "Таймер включён" to "Timer on",
     "Выключить таймер" to "Turn the timer off",

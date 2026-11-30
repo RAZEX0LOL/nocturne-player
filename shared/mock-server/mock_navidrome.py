@@ -177,6 +177,10 @@ class Handler(BaseHTTPRequestHandler):
         if endpoint == "getGenres": return self.ok(genres={"genre": [{"value": "Ambient", "albumCount": 1, "songCount": 3}]})
         if endpoint == "getTopSongs": return self.ok(topSongs={"song": SONGS[::-1]})
         if endpoint == "getLyricsBySongId":
+            if url.path.startswith("/player-fit-") and q.get("id") == "t1":
+                return self.ok(lyricsList={"structuredLyrics": [{"lang": "rus", "synced": False, "line": [
+                    {"value": text} for text in ["Первая строка без таймкодов", "Вторая строка", "", "Новый куплет"]
+                ]}]})
             return self.ok(lyricsList={"structuredLyrics": [{"lang": "rus", "synced": True, "line": [{"start": i * 5000, "value": f"Строка {i + 1}"} for i in range(8)]}]})
         if endpoint == "getAlbum":
             extra_track = [{**SIMILAR, "albumId": ALBUM["id"], "album": ALBUM["name"]}] if url.path.strip("/").split("/", 1)[0] in EXPANDED_ALBUM_ROUTES else []

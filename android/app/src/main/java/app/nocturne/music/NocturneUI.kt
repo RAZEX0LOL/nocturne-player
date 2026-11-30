@@ -23,6 +23,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.Subject
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -40,6 +41,10 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -833,7 +838,9 @@ private fun androidx.compose.foundation.lazy.LazyListScope.downloadsSection(vm: 
     var showInformation by remember { mutableStateOf(false) }
     if (showInformation) SongInformationDialog(song, vm) { showInformation = false }
     var showQueue by rememberSaveable { mutableStateOf(initialQueue) }
-    var showLyrics by remember { mutableStateOf(false) }
+    var showLyrics by rememberSaveable { mutableStateOf(false) }
+    var showLocalRoutes by rememberSaveable { mutableStateOf(false) }
+    val context = LocalContext.current
     val accent = MaterialTheme.colorScheme.primary
 
     // Фон — по настройке: градиент акцента, размытая обложка или просто фон темы.
@@ -851,42 +858,23 @@ private fun androidx.compose.foundation.lazy.LazyListScope.downloadsSection(vm: 
             val inspector = maxWidth >= 900.dp && maxWidth > maxHeight
             BackHandler(inspector && showQueue) { showQueue = false }
             Row(Modifier.fillMaxSize()) {
-                BoxWithConstraints(Modifier.weight(1f).fillMaxHeight().padding(horizontal = 20.dp)) {
-                    val wide = maxWidth >= 600.dp && maxWidth > maxHeight * .85f
-                    val artSize = if (wide) minOf(maxWidth * .40f, maxHeight * .65f, 430.dp)
-                        else minOf(maxWidth * .86f, maxHeight * .36f, 360.dp)
-                    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            PlayerButton(Icons.AutoMirrored.Rounded.ArrowBack, tr("Свернуть"), close)
-                            Text(tr("Сейчас играет"), Modifier.weight(1f), textAlign = TextAlign.Center, fontFamily = ListeningMono, style = MaterialTheme.typography.labelLarge)
-                            PlayerButton(Icons.AutoMirrored.Rounded.QueueMusic, tr("Очередь"), { showQueue = !showQueue })
-                        }
-                        val art: @Composable () -> Unit = {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                ListeningArtwork(song, vm, Modifier.size(artSize))
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    listOf(true to "Пластинка", false to "Обложка").forEach { (record, label) ->
-                                        FilterChip(selected = vm.settings.recordArtwork == record, onClick = { vm.settings.chooseRecordArtwork(record) },
-                                            modifier = Modifier.testTag(if (record) "art_record" else "art_cover"),
-                                            label = { Text(tr(label), fontFamily = ListeningMono, style = MaterialTheme.typography.labelMedium) })
-                                    }
-                                }
-                            }
-                        }
-                        val controls: @Composable () -> Unit = {
-                            PlayerControls(vm, song, wide && !(showQueue && inspector), openSource,
-                                showQueue = { showQueue = true }, showLyrics = { showLyrics = true; vm.loadLyrics(song) },
-                                showInformation = { showInformation = true })
-                        }
-                        if (wide) Row(horizontalArrangement = Arrangement.spacedBy(24.dp), verticalAlignment = Alignment.CenterVertically) {
-                            art()
-                            Box(Modifier.weight(1f)) { controls() }
-                        } else {
-                            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { art() }
-                            controls()
-                        }
-                        Spacer(Modifier.height(8.dp))
+                Column(Modifier.weight(1f).fillMaxHeight()) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        PlayerButton(Icons.AutoMirrored.Rounded.ArrowBack, tr("Свернуть"), close)
+                        Text(tr("Сейчас играет"), Modifier.weight(1f), fontFamily = ListeningMono,
+                            style = MaterialTheme.typography.titleSmall, maxLines = 2)
+                        TrackOptions(vm) { showInformation = true }
+                        PlayerButton(Icons.AutoMirrored.Rounded.QueueMusic, tr("Очередь"), { showQueue = !showQueue })
                     }
+                    BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp)) {
+                        val wide = maxWidth >= 480.dp && maxWidth > maxHeight * 1.15f
+                        PlayerStage(vm, song, wide, constraints.maxHeight, openSource,
+                            preview = !showQueue && (maxHeight >= 570.dp || wide) && androidx.compose.ui.platform.LocalDensity.current.fontScale <= 1.4f,
+                            showQueue = { showQueue = true })
+                    }
+                    PlayerTools(vm, showLyrics = { showLyrics = true }, showOutput = {
+                        if (!showSystemAudioOutput(context)) showLocalRoutes = true
+                    })
                 }
                 if (inspector && showQueue) Surface(Modifier.width(320.dp).fillMaxHeight().testTag("queue_inspector"), color = Surface) {
                     PlayerQueue(vm) { showQueue = false }
@@ -899,9 +887,106 @@ private fun androidx.compose.foundation.lazy.LazyListScope.downloadsSection(vm: 
             }
         }
     }
-    if (showLyrics) ModalBottomSheet(onDismissRequest = { showLyrics = false }, containerColor = Background) {
+    if (showLocalRoutes) LocalOutputDialog { showLocalRoutes = false }
+    if (showLyrics) ModalBottomSheet(onDismissRequest = { showLyrics = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = Background) {
+        LaunchedEffect(song.id) { vm.loadLyrics(song) }
         SystemBarIcons()
         LyricsSheet(vm)
+    }
+}
+
+@Composable private fun PlayerStage(vm: MusicViewModel, song: Song, wide: Boolean, viewportHeight: Int,
+    openSource: () -> Unit, preview: Boolean, showQueue: () -> Unit) {
+    val scroll = rememberScrollState()
+    Layout(modifier = Modifier.fillMaxWidth().testTag("player_stage").verticalScroll(scroll), content = {
+        ListeningArtwork(song, vm, Modifier.fillMaxSize())
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)) {
+            listOf(true to "Пластинка", false to "Обложка").forEach { (record, label) ->
+                FilterChip(selected = vm.settings.recordArtwork == record, onClick = { vm.settings.chooseRecordArtwork(record) },
+                    modifier = Modifier.testTag(if (record) "art_record" else "art_cover"),
+                    label = { Text(tr(label), fontFamily = ListeningMono, style = MaterialTheme.typography.labelLarge) })
+            }
+        }
+        PlayerControls(vm, song, preview, openSource, showQueue)
+    }) { (artContent, pickerContent, controlsContent), limits ->
+        // Сначала измеряем настоящий заголовок и кнопки. Оставшаяся высота определяет размер пластинки.
+        val width = limits.maxWidth
+        val gutter = if (wide) 24.dp.roundToPx() else 0
+        val artWidth = if (wide) (width * .42f).toInt() else width
+        val controlsWidth = if (wide) width - artWidth - gutter else width
+        val controls = controlsContent.measure(Constraints.fixedWidth(controlsWidth))
+        val picker = pickerContent.measure(Constraints.fixedWidth(artWidth))
+        val spacing = 6.dp.roundToPx()
+        val textHeight = if (wide) 0 else controls.height + spacing
+        val available = viewportHeight - textHeight - picker.height - 2 * spacing
+        val artSize = minOf(artWidth, 430.dp.roundToPx(), available.coerceAtLeast(80.dp.roundToPx()))
+        val art = artContent.measure(Constraints.fixed(artSize, artSize))
+        val artHeight = art.height + picker.height
+        val contentHeight = if (wide) maxOf(artHeight, controls.height) else artHeight + spacing + controls.height
+        val height = maxOf(viewportHeight, contentHeight + 2 * spacing)
+        layout(width, height) {
+            val top = if (wide) (height - artHeight) / 2 else (height - contentHeight) / 2
+            art.placeRelative((artWidth - art.width) / 2, top)
+            picker.placeRelative(0, top + art.height)
+            if (wide) controls.placeRelative(artWidth + gutter, (height - controls.height) / 2)
+            else controls.placeRelative(0, top + artHeight + spacing)
+        }
+    }
+}
+
+@Composable private fun TrackOptions(vm: MusicViewModel, showInformation: () -> Unit) {
+    var menu by remember { mutableStateOf(false) }
+    var timer by remember { mutableStateOf(false) }
+    val timerOn = vm.sleepAt != null || vm.sleepAtTrackEnd
+    Box {
+        PlayerButton(Icons.Rounded.MoreVert, tr("Действия с треком"), { menu = true }, if (timerOn) MaterialTheme.colorScheme.primary else Ink)
+        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+            DropdownMenuItem(text = { Text(tr("Информация о треке")) }, onClick = { menu = false; showInformation() })
+            DropdownMenuItem(text = { Text(tr(if (timerOn) "Таймер включён" else "Таймер сна")) }, onClick = { menu = false; timer = true })
+        }
+        DropdownMenu(expanded = timer, onDismissRequest = { timer = false }) {
+            if (timerOn) DropdownMenuItem(text = { Text(tr("Выключить таймер")) }, onClick = { timer = false; vm.setSleepTimer(null) })
+            DropdownMenuItem(text = { Text(tr("В конце трека")) }, onClick = { timer = false; vm.setSleepTimer(0) })
+            listOf(15, 30, 45, 60, 90).forEach { minutes ->
+                DropdownMenuItem(text = { Text(tr("{n} мин", "n" to minutes)) }, onClick = { timer = false; vm.setSleepTimer(minutes) })
+            }
+        }
+    }
+}
+
+private fun speedText(value: Float): String = java.text.NumberFormat.getNumberInstance(
+    when (appLanguage) { AppLanguage.ru -> java.util.Locale.forLanguageTag("ru"); AppLanguage.en -> java.util.Locale.ENGLISH; else -> java.util.Locale.getDefault() }
+).format(value) + "×"
+
+@Composable private fun PlayerTools(vm: MusicViewModel, showLyrics: () -> Unit, showOutput: () -> Unit) {
+    var speedMenu by remember { mutableStateOf(false) }
+    Surface(color = Surface) {
+        Column {
+            HorizontalDivider(color = LocalPalette.current.line)
+            Row(Modifier.fillMaxWidth().testTag("player_tools"), verticalAlignment = Alignment.CenterVertically) {
+                PlayerTool(Icons.AutoMirrored.Rounded.Subject, tr("Текст песни"), "player_lyrics", Modifier.weight(1f), showLyrics)
+                Box(Modifier.weight(1f)) {
+                    PlayerTool(Icons.Rounded.Speed, tr("Скорость {speed}", "speed" to speedText(vm.settings.speed)), "speed", Modifier.fillMaxWidth()) { speedMenu = true }
+                    DropdownMenu(expanded = speedMenu, onDismissRequest = { speedMenu = false }) {
+                        listOf(.5f, .75f, 1f, 1.25f, 1.5f, 1.75f, 2f).forEach { speed ->
+                            DropdownMenuItem(text = { Text(speedText(speed)) },
+                                trailingIcon = { if (speed == vm.settings.speed) Icon(Icons.Rounded.Check, tr("Выбрано")) },
+                                onClick = { vm.setSpeed(speed); speedMenu = false }, modifier = Modifier.testTag("speed_$speed"))
+                        }
+                    }
+                }
+                PlayerTool(Icons.Rounded.Speaker, tr("Аудиовыход"), "player_output", Modifier.weight(1f), showOutput)
+            }
+        }
+    }
+}
+
+@Composable private fun PlayerTool(icon: ImageVector, title: String, tag: String, modifier: Modifier, onClick: () -> Unit) {
+    Column(modifier.testTag(tag).clickable(role = Role.Button, onClick = onClick).heightIn(min = 62.dp)
+        .padding(horizontal = 3.dp, vertical = 5.dp), horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically)) {
+        Icon(icon, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
+        Text(title, style = MaterialTheme.typography.labelLarge, textAlign = TextAlign.Center)
     }
 }
 
@@ -965,13 +1050,11 @@ private fun androidx.compose.foundation.lazy.LazyListScope.downloadsSection(vm: 
     }
 }
 
-@Composable private fun PlayerControls(vm: MusicViewModel, song: Song, wide: Boolean, openSource: () -> Unit, showQueue: () -> Unit, showLyrics: () -> Unit, showInformation: () -> Unit) {
+@Composable private fun PlayerControls(vm: MusicViewModel, song: Song, preview: Boolean, openSource: () -> Unit, showQueue: () -> Unit) {
     val state = vm.playback
     val accent = MaterialTheme.colorScheme.primary
     var scrub by remember(song.id) { mutableFloatStateOf(-1f) }
-    var sleepMenu by remember { mutableStateOf(false) }
-    val timerOn = vm.sleepAt != null || vm.sleepAtTrackEnd
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
         vm.playbackSource?.let { source ->
             TextButton(onClick = openSource, modifier = Modifier.testTag("player_source"), contentPadding = PaddingValues(horizontal = 4.dp)) {
                 Text(tr(if (source.kind == "playlist") "Из плейлиста «{name}»" else "Из альбома «{name}»", "name" to source.title),
@@ -994,9 +1077,9 @@ private fun androidx.compose.foundation.lazy.LazyListScope.downloadsSection(vm: 
             ListeningSeekBar(vm.waveformPath(song), value = position.toFloat(), duration = state.duration,
                 onValueChange = { scrub = it }, onValueChangeFinished = { if (scrub >= 0) vm.seek(scrub.toLong()); scrub = -1f })
             Row {
-                Text(timeLabel(position), color = Muted, fontFamily = ListeningMono, style = MaterialTheme.typography.bodySmall)
+                Text(timeLabel(position), color = Muted, fontFamily = ListeningMono, style = MaterialTheme.typography.bodyMedium)
                 Spacer(Modifier.weight(1f))
-                Text("−${timeLabel((state.duration - position).coerceAtLeast(0))}", color = Muted, fontFamily = ListeningMono, style = MaterialTheme.typography.bodySmall)
+                Text("−${timeLabel((state.duration - position).coerceAtLeast(0))}", color = Muted, fontFamily = ListeningMono, style = MaterialTheme.typography.bodyMedium)
             }
         }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
@@ -1015,44 +1098,15 @@ private fun androidx.compose.foundation.lazy.LazyListScope.downloadsSection(vm: 
                 tr("Режим повтора"), vm::cycleRepeat, if (state.repeat == PlaybackQueue.Repeat.off) Ink else accent,
             )
         }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-            TextButton(onClick = showLyrics) { Text(tr("Текст")) }
-            Box {
-                var speedMenu by remember { mutableStateOf(false) }
-                val speed = vm.settings.speed
-                val label = (if (speed == speed.toInt().toFloat()) "${speed.toInt()}" else "$speed".replace('.', ',')) + "×"
-                TextButton(onClick = { speedMenu = true }, modifier = Modifier.testTag("speed")) {
-                    Text(label, color = if (speed == 1f) Muted else MaterialTheme.colorScheme.primary)
-                }
-                DropdownMenu(expanded = speedMenu, onDismissRequest = { speedMenu = false }) {
-                    listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f).forEach { value ->
-                        val text = (if (value == value.toInt().toFloat()) "${value.toInt()}" else "$value".replace('.', ',')) + "×"
-                        DropdownMenuItem(text = { Text(if (value == speed) "$text  ✓" else text) }, onClick = { speedMenu = false; vm.setSpeed(value) })
-                    }
-                }
-            }
-            Box {
-                TextButton(onClick = { sleepMenu = true }) { Text(if (timerOn) tr("Таймер включён") else tr("Таймер сна")) }
-                DropdownMenu(expanded = sleepMenu, onDismissRequest = { sleepMenu = false }) {
-                    if (timerOn) DropdownMenuItem(text = { Text(tr("Выключить таймер")) }, onClick = { sleepMenu = false; vm.setSleepTimer(null) })
-                    DropdownMenuItem(text = { Text(tr("В конце трека")) }, onClick = { sleepMenu = false; vm.setSleepTimer(0) })
-                    listOf(15, 30, 45, 60, 90).forEach { minutes ->
-                        DropdownMenuItem(text = { Text(tr("{n} мин", "n" to minutes)) }, onClick = { sleepMenu = false; vm.setSleepTimer(minutes) })
-                    }
-                }
-            }
-            PlayerButton(Icons.Rounded.Info, tr("Информация о треке"), showInformation, Muted)
-        }
-        val nextSongs = state.queue.drop(state.index + 1).take(if (wide) 4 else 1)
+        if (!preview) return@Column
+        val nextSong = state.queue.getOrNull(state.index + 1)
         Row(Modifier.fillMaxWidth().clip(rounded(16)).background(Surface).clickable(onClick = showQueue)
-            .heightIn(min = 64.dp).padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            .heightIn(min = 52.dp).padding(horizontal = 12.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.AutoMirrored.Rounded.QueueMusic, null, tint = accent)
             Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                 Text(tr("Дальше"), color = Muted, style = MaterialTheme.typography.labelMedium)
-                if (nextSongs.isEmpty()) Text(tr("Это последний трек в очереди."), style = MaterialTheme.typography.titleSmall)
-                nextSongs.forEach { next ->
-                    Text(next.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
-                }
+                Text(nextSong?.title ?: tr("Это последний трек в очереди."), maxLines = 1,
+                    overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
             }
             Icon(Icons.Rounded.ChevronRight, null, tint = Muted)
         }
@@ -1322,34 +1376,35 @@ private fun timeLabel(milliseconds: Long): String {
     val position = vm.playback.position
     val active = if (synced) lines.indexOfLast { (it.start ?: Int.MAX_VALUE) <= position } else -1
     val listState = rememberLazyListState()
+    val scale = vm.settings.lyricsScale
+    val lyricStyle = MaterialTheme.typography.bodyLarge.copy(fontSize = 21.sp * scale, lineHeight = 31.sp * scale)
+    val context = androidx.compose.ui.platform.LocalConfiguration.current
 
-    LaunchedEffect(active) { if (active >= 0) listState.animateScrollToItem(active) }
+    LaunchedEffect(active, lines) { if (active >= 0) listState.animateScrollToItem(active) }
 
-    Column(Modifier.padding(horizontal = 24.dp).padding(bottom = 24.dp).heightIn(min = 200.dp, max = 460.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    Column(Modifier.widthIn(max = 680.dp).fillMaxWidth().padding(horizontal = 24.dp).padding(bottom = 16.dp).heightIn(min = 150.dp, max = (context.screenHeightDp.dp * .76f).coerceAtLeast(150.dp)), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         SectionTitle(tr("Текст песни"))
         when {
             lyrics == null -> Loading()
             lines.isEmpty() -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(tr("Navidrome не нашёл текст для этого трека."), color = Muted)
+                Text(tr("Текст для этого трека не найден."), color = Muted)
                 // LRCLIB выключен — предлагаем включить прямо здесь, а не прятать это в настройках.
-                if (!vm.settings.lrclib) {
+                if (!vm.demo && !vm.offline && !vm.settings.lrclib) {
                     Text(tr("Можно поискать в открытой базе lrclib.net — туда уйдут название и исполнитель."), color = Muted, style = MaterialTheme.typography.bodySmall)
                     FilledTonalButton(onClick = vm::searchLrclib) { Text(tr("Искать в LRCLIB")) }
                 }
             }
-            else -> LazyColumn(state = listState, verticalArrangement = Arrangement.spacedBy(if (synced) 14.dp else 6.dp)) {
+            else -> LazyColumn(state = listState, modifier = Modifier.fillMaxWidth().testTag("lyrics_lines"), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 itemsIndexed(lines) { index, line ->
                     val start = line.start
                     Text(
                         line.value.ifEmpty { " " },
-                        style = (if (synced) MaterialTheme.typography.titleMedium else MaterialTheme.typography.bodyLarge).let { base ->
-                            base.copy(fontSize = base.fontSize * vm.settings.lyricsScale, lineHeight = base.lineHeight * vm.settings.lyricsScale)
-                        },
+                        style = lyricStyle,
                         textAlign = if (vm.settings.lyricsCenter) androidx.compose.ui.text.style.TextAlign.Center else null,
                         fontWeight = if (synced && index == active) FontWeight.Bold else FontWeight.Normal,
                         color = if (!synced || index == active) Ink else Muted,
-                        modifier = Modifier.fillMaxWidth().then(
-                            if (synced && start != null) Modifier.clickable { vm.seek(start.toLong()) } else Modifier
+                        modifier = Modifier.fillMaxWidth().testTag("lyric_$index").then(
+                            if (synced && start != null) Modifier.semantics { selected = index == active }.clickable { vm.seek(start.toLong()) } else Modifier
                         ),
                     )
                 }

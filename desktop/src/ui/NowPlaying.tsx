@@ -1,10 +1,12 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { coverUrl, store, useStore } from '../state/store'
-import { isDesktop } from '../platform'
+import { isDesktop, openSoundSettings } from '../platform'
 import { Cover } from './Cover'
 import { Icon } from './Icon'
 import { Lyrics } from './LyricsPanel'
 import { UpcomingList } from './QueuePanel'
+import { isMac, isWindows } from '../native'
+import { SpeedButton } from './Player'
 import { Slider } from './Slider'
 import { Visualizer } from './Visualizer'
 import { StageTimeline, Transport } from './Transport'
@@ -60,6 +62,16 @@ export function NowPlaying({ onClose, onMini }: { onClose: () => void; onMini: (
   const cover = useBigCover(song?.coverArt)
   const [side, setSide] = useState<Side>(() => window.matchMedia('(min-width: 1100px)').matches ? 'queue' : 'player')
   const [fullscreen, setFullscreen] = useState(false)
+  const [outputHint, setOutputHint] = useState(false)
+  const closeButton = useRef<HTMLButtonElement>(null)
+  const lastVolume = useRef(settings.volume || 1)
+  useEffect(() => {
+    const previous = document.activeElement
+    closeButton.current?.focus({ preventScroll: true })
+    return () => {
+      if (previous instanceof HTMLElement && previous.isConnected) previous.focus({ preventScroll: true })
+    }
+  }, [])
 
   const origin = queue?.current?.origin
   const playlist = origin && (playlists.find((one) => one.id === origin.playlistId) ?? savedPlaylists[origin.playlistId]?.playlist)
@@ -104,32 +116,29 @@ export function NowPlaying({ onClose, onMini }: { onClose: () => void; onMini: (
   if (!song) return null
 
   return (
-    <div className="now-playing fixed inset-0 z-30 flex flex-col text-white" role="dialog" aria-label={t('Сейчас играет')}>
+    <div className="now-playing fixed inset-0 z-30 flex flex-col text-white" role="dialog" aria-modal="true" aria-label={t('Сейчас играет')}
+      onKeyDown={(event) => {
+        if (event.key !== 'Tab') return
+        const controls = [...event.currentTarget.querySelectorAll<HTMLElement>('button:enabled, input:enabled, select:enabled')]
+          .filter((element) => element.tabIndex >= 0 && element.getClientRects().length > 0)
+        const edge = event.shiftKey ? controls[0] : controls.at(-1)
+        const wrap = event.shiftKey ? controls.at(-1) : controls[0]
+        if (document.activeElement === edge && wrap) {
+          event.preventDefault()
+          wrap.focus({ preventScroll: true })
+        }
+      }}>
       <LivingBackground cover={cover} />
       {settings.visualizer && (
         <Visualizer style={settings.visualizerStyle} className="pointer-events-none absolute inset-x-0 bottom-0 h-40 w-full opacity-40" />
       )}
 
-      <header data-tauri-drag-region className="relative flex items-center gap-2 px-5 pb-2 pt-4">
+      <header data-tauri-drag-region className="stage-header">
         <span className="titlebar-space w-16" data-tauri-drag-region />
-        <button onClick={onClose} className="icon-btn text-white/80 hover:text-white" title={t('Свернуть плеер')} aria-label={t('Свернуть плеер')}>
-          <Icon name="chevronDown" size={18} />
+        <button ref={closeButton} onClick={onClose} className="stage-close" aria-label={t('Свернуть плеер')}>
+          <Icon name="chevronDown" size={18} /><span>{t('Свернуть плеер')}</span>
         </button>
-        <div className="flex-1" data-tauri-drag-region />
-        <div className="flex rounded-full bg-white/10 p-1 backdrop-blur" role="tablist">
-          {(['player', 'lyrics', 'queue'] as Side[]).map((value) => (
-            <button
-              key={value}
-              role="tab"
-              aria-selected={shown === value}
-              onClick={() => setSide(value)}
-              className={`rounded-full px-4 py-1 text-sm transition-colors ${shown === value ? 'bg-white/20 text-white' : 'text-white/70 hover:text-white'}`}
-            >
-              {value === 'lyrics' ? t('Текст') : value === 'queue' ? t('Очередь') : t('Плеер')}
-            </button>
-          ))}
-        </div>
-        <div className="flex-1" data-tauri-drag-region />
+        <div className="h-full flex-1" data-tauri-drag-region />
         <button onClick={onMini} className="icon-btn text-white/80 hover:text-white" title={t('Мини-плеер')} aria-label={t('Мини-плеер')}>
           <Icon name="miniPlayer" size={16} />
         </button>
@@ -145,8 +154,8 @@ export function NowPlaying({ onClose, onMini }: { onClose: () => void; onMini: (
         )}
       </header>
 
-      <div className={`stage-body relative min-h-0 flex-1 ${shown === 'player' ? '' : 'with-panel'}`}>
-        <div className="stage-main">
+      <div data-side={shown} className={`stage-body relative min-h-0 flex-1 ${shown === 'player' ? '' : 'with-panel'}`}>
+        <div id="stage-player" className="stage-main">
           <div className="stage-turntable">
             <div className={`stage-art ${settings.playerArtwork === 'cover' ? 'stage-cover' : 'stage-record'}`} aria-hidden="true">
               <div className="stage-label" style={{ animationPlayState: playing ? 'running' : 'paused' }}>
@@ -165,13 +174,13 @@ export function NowPlaying({ onClose, onMini }: { onClose: () => void; onMini: (
               <Icon name="album" size={14} /><span>{song.album}</span>{song.albumId && <Icon name="chevronRight" size={13} />}
             </button>}
             <div className="stage-heading">
-              <h1 className="stage-title">{song.title}</h1>
+              <h1 className="stage-title" title={song.title}>{song.title}</h1>
               {client && !offline && !song.id.startsWith('local:') && !song.streamUrl &&
                 <button className="stage-heart icon-btn" aria-pressed={starredIds.has(song.id)} aria-label={starredIds.has(song.id) ? t('Убрать из избранного') : t('В избранное')} onClick={() => void store.toggleStar(song)}>
                   <Icon name={starredIds.has(song.id) ? 'heartFilled' : 'heart'} />
                 </button>}
             </div>
-            <button disabled={!song.artistId} className="stage-artist" onClick={() => { onClose(); store.openArtistOf(song) }}>
+            <button disabled={!song.artistId} title={song.artist} className="stage-artist" onClick={() => { onClose(); store.openArtistOf(song) }}>
               {song.artist ?? t('Неизвестный исполнитель')}
             </button>
             {playlist && origin && <button className="stage-source" onClick={() => { onClose(); store.open({ kind: 'playlist', playlist, focusTrack: { ...origin } }) }}>
@@ -179,17 +188,14 @@ export function NowPlaying({ onClose, onMini }: { onClose: () => void; onMini: (
             </button>}
             <StageTimeline />
             <Transport large />
-            <div className="stage-volume">
-              <Icon name={settings.volume === 0 ? 'mute' : 'volume'} size={14} />
-              <Slider value={settings.volume} max={1} step={0.01} onChange={(volume) => store.update({ volume })} label={t('Громкость')} className="slider-on-dark w-32" />
-            </div>
             {next && shown !== 'queue' && <button className="stage-next" onClick={() => setSide('queue')}>
               <small>{t('Дальше')}</small><strong>{next.song.title}</strong><Icon name="chevronRight" size={16} />
             </button>}
           </section>
         </div>
-        {shown !== 'player' && <aside className={`stage-side ${shown === 'lyrics' ? 'lyrics-fade' : ''}`} aria-label={shown === 'lyrics' ? t('Текст') : t('Очередь')}>
+        {shown !== 'player' && <aside id="stage-panel" className="stage-side" aria-label={shown === 'lyrics' ? t('Текст') : t('Очередь')}>
           <h2>{shown === 'lyrics' ? t('Текст') : t('Очередь')}</h2>
+          <div key={shown} className="stage-side-content" data-lyrics-scroll={shown === 'lyrics' || undefined}>
           {shown === 'lyrics' ? <Lyrics large /> : <>
             <div className="stage-queue-current">
               <Cover id={song.coverArt} size={42} />
@@ -197,7 +203,44 @@ export function NowPlaying({ onClose, onMini }: { onClose: () => void; onMini: (
             </div>
             <UpcomingList onDark />
           </>}
+          </div>
         </aside>}
+      </div>
+      <div className="stage-tools" role="group" aria-label={t('Управление плеером')}>
+        <div className="stage-tabs" role="tablist" aria-label={t('Вид плеера')}>
+          {(['player', 'lyrics', 'queue'] as const).map((value, index, tabs) =>
+            <button key={value} role="tab" aria-selected={shown === value} tabIndex={shown === value ? 0 : -1}
+              aria-controls={value === 'player' ? 'stage-player' : shown === value ? 'stage-panel' : undefined}
+              onClick={() => setSide(value)} onKeyDown={(event) => {
+                const offset = event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0
+                if (!offset && event.key !== 'Home' && event.key !== 'End') return
+                event.preventDefault()
+                const to = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : (index + offset + tabs.length) % tabs.length
+                setSide(tabs[to]!)
+                event.currentTarget.parentElement?.querySelectorAll('button')[to]?.focus()
+              }}>
+              <Icon name={value === 'lyrics' ? 'lyrics' : value === 'queue' ? 'queue' : 'album'} size={16} />
+              <span>{value === 'lyrics' ? t('Текст') : value === 'queue' ? t('Очередь') : t('Плеер')}</span>
+            </button>)}
+        </div>
+        <div className="stage-tools-playback">
+          <SpeedButton expanded />
+          <button className="stage-tool" title={t('Выбрать устройство в системных настройках звука')}
+            onClick={() => { void openSoundSettings().then((opened) => setOutputHint(!opened)) }}>
+            <Icon name="headphones" size={17} /><span>{t('Вывод звука')}</span>
+          </button>
+          <div className="stage-volume">
+            <button aria-label={settings.volume ? t('Выключить звук') : t('Включить звук')} onClick={() => {
+              if (settings.volume) lastVolume.current = settings.volume
+              store.update({ volume: settings.volume ? 0 : lastVolume.current })
+            }}><Icon name={settings.volume === 0 ? 'mute' : 'volume'} size={17} /></button>
+            <Slider value={settings.volume} max={1} step={0.01} onChange={(volume) => store.update({ volume })} label={t('Громкость')} className="slider-on-dark" />
+          </div>
+        </div>
+        {outputHint && <div className="stage-output-hint">
+          <span role="status">{t(isMac ? 'Выберите устройство в Системных настройках → Звук → Выход.' : isWindows ? 'Выберите устройство в Параметрах → Система → Звук → Вывод.' : 'Выберите устройство в настройках звука или в регуляторе громкости PulseAudio.')}</span>
+          <button onClick={() => setOutputHint(false)} aria-label={t('Закрыть')}><Icon name="close" size={14} /></button>
+        </div>}
       </div>
     </div>
   )

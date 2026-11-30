@@ -5,7 +5,7 @@ import { Cover } from './Cover'
 import { Icon } from './Icon'
 import { Slider } from './Slider'
 import { SeekBar, Transport } from './Transport'
-import { t } from '../i18n'
+import { formatPlaybackRate, t } from '../i18n'
 
 export type Panel = 'queue' | 'lyrics' | null
 
@@ -113,16 +113,25 @@ export function Player({
 }
 
 /** Скорость воспроизведения — для аудиокниг и длинных миксов; не 1× — подсвечена. */
-function SpeedButton() {
+const playbackRates = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2]
+export function SpeedButton({ expanded = false }: { expanded?: boolean }) {
   const { settings } = useStore()
   const rate = settings.playbackRate
-  const label = `${String(rate).replace('.', ',')}×`
+  const label = formatPlaybackRate(rate)
+  if (expanded) return (
+    <label className="stage-tool stage-speed">
+      <span>{t('Скорость')}</span><b>{label}</b><Icon name="chevronDown" size={13} />
+      <select value={rate} aria-label={t('Скорость воспроизведения')} onChange={(event) => store.update({ playbackRate: Number(event.target.value) })}>
+        {playbackRates.map((value) => <option key={value} value={value}>{formatPlaybackRate(value)}</option>)}
+      </select>
+    </label>
+  )
   return (
     <button
       onClick={() =>
         void popupMenu(
-          [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2].map((value) => ({
-            text: `${String(value).replace('.', ',')}×${value === rate ? '  ✓' : ''}`,
+          playbackRates.map((value) => ({
+            text: `${formatPlaybackRate(value)}${value === rate ? '  ✓' : ''}`,
             action: () => store.update({ playbackRate: value }),
           })),
         )

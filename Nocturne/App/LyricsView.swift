@@ -4,6 +4,8 @@ struct LyricsView: View {
     @Environment(PlayerStore.self) private var player
     @Environment(LibraryStore.self) private var library
     @Environment(\.dismiss) private var dismiss
+    @ScaledMetric(relativeTo: .title2) private var lyricSize: CGFloat = 23
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var lyrics: StructuredLyrics?
     @State private var state = LoadState.loading
     private enum LoadState { case loading, loaded, empty, failed }
@@ -59,26 +61,29 @@ struct LyricsView: View {
 
     @ViewBuilder private var content: some View {
         let lines = lyrics?.line ?? []
-        let synced = lyrics?.synced == true
+        let synced = lyrics?.synced == true && lines.contains { $0.start != nil }
         let active = synced ? activeLine(in: lines) : nil
         ScrollViewReader { proxy in
             ScrollView {
                 let centered = Appearance.shared.lyricsCentered
-                VStack(alignment: centered ? .center : .leading, spacing: synced ? 18 : 6) {
+                VStack(alignment: centered ? .center : .leading, spacing: 12) {
                     ForEach(Array(lines.enumerated()), id: \.offset) { index, line in
                         Text(line.value.isEmpty ? " " : line.value)
-                            .font(.system(size: (synced ? 22 : 17) * Appearance.shared.lyricsScale, weight: synced ? .semibold : .regular))
-                            .foregroundStyle(!synced || index == active ? Theme.primary : Theme.secondary.opacity(0.6))
+                            .font(.system(size: lyricSize * Appearance.shared.lyricsScale, weight: index == active ? .semibold : .medium))
+                            .lineSpacing(4)
+                            .foregroundStyle(!synced || index == active ? Theme.primary : Theme.secondary)
                             .multilineTextAlignment(centered ? .center : .leading)
                             .frame(maxWidth: .infinity, alignment: centered ? .center : .leading)
+                            .accessibilityIdentifier("lyrics.line."+String(index))
                             .id(index)
                             .onTapGesture { if synced, let start = line.start { player.seek(Double(start) / 1000) } }
                     }
-                }.padding(24).padding(.vertical, synced ? 120 : 0)
+                }.frame(maxWidth: 660).padding(.horizontal, 22).padding(.vertical, synced ? 100 : 24)
+                    .frame(maxWidth: .infinity)
             }
-            .onChange(of: active) { _, index in
+            .onChange(of: active, initial: true) { _, index in
                 guard let index else { return }
-                withAnimation(.easeInOut(duration: 0.35)) { proxy.scrollTo(index, anchor: .center) }
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.35)) { proxy.scrollTo(index, anchor: .center) }
             }
         }
     }
@@ -89,16 +94,21 @@ struct LyricsView: View {
     }
 
     private func load() async {
+        lyrics = nil
         state = .loading
         guard let song = player.current, let client = library.client else { state = .empty; return }
         let lrclib = UserDefaults.standard.bool(forKey: PlaybackSettings.lrclibKey)
+        var result: StructuredLyrics?
         do {
-            lyrics = try await client.lyrics(for: song)
+            result = try await client.lyrics(for: song)
         } catch {
-            // The server failed: with LRCLIB off there is nowhere else to look — show "try again".
+            guard !Task.isCancelled else { return }
             guard lrclib else { state = .failed; return }
         }
-        if lyrics == nil, lrclib { lyrics = await LrclibClient().lyrics(for: song) }
-        state = lyrics == nil ? .empty : .loaded
+        guard !Task.isCancelled else { return }
+        if result == nil, lrclib { result = await LrclibClient().lyrics(for: song) }
+        guard !Task.isCancelled, player.current?.id == song.id else { return }
+        lyrics = result
+        state = result == nil ? .empty : .loaded
     }
 }

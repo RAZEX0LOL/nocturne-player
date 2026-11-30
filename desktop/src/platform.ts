@@ -71,6 +71,11 @@ export async function pick(kind: 'files' | 'folder'): Promise<string[]> {
   return Array.isArray(result) ? result : [result]
 }
 
+export async function openSoundSettings() {
+  if (!isDesktop()) return false
+  return invoke<void>('open_sound_settings').then(() => true, () => false)
+}
+
 export async function openFolder(path: string) {
   const { openPath } = await import('@tauri-apps/plugin-opener')
   await openPath(path)

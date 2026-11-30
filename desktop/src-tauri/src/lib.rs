@@ -1,6 +1,8 @@
 // Значки рисуются только для панели задач Windows; на других системах модуль живёт ради тестов.
 #[cfg_attr(not(windows), allow(dead_code))]
 mod glyphs;
+#[cfg(desktop)]
+mod audio_output;
 mod library;
 mod network;
 mod palette;
@@ -203,6 +205,8 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            #[cfg(desktop)]
+            audio_output::open_sound_settings,
             network::network_unmetered,
             save_credentials,
             load_credentials,

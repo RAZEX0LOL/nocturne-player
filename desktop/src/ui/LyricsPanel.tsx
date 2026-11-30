@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, type CSSProperties } from 'react'
 import { store, useStore, useTransport } from '../state/store'
 import { Icon } from './Icon'
 import { t } from '../i18n'
@@ -27,8 +27,15 @@ export function Lyrics({ large = false }: { large?: boolean }) {
   // Активную строку держим в виду: иначе текст надо листать руками.
   useEffect(() => {
     if (active < 0) return
-    container.current?.querySelector(`[data-line="${active}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })
-  }, [active])
+    const line = container.current?.querySelector<HTMLElement>(`[data-line="${active}"]`)
+    const scroller = line?.closest<HTMLElement>('[data-lyrics-scroll]')
+    if (!line || !scroller) return
+    const behavior = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth'
+    const bounds = scroller.getBoundingClientRect()
+    const zoom = scroller.offsetHeight ? bounds.height / scroller.offsetHeight : 1
+    const top = (line.getBoundingClientRect().top - bounds.top) / zoom + scroller.scrollTop
+    scroller.scrollTo({ top: top - (scroller.clientHeight - line.offsetHeight) / 2, behavior })
+  }, [active, song?.id, settings.lyricsScale])
 
   const hint = large ? 'text-lg text-white/60' : 'text-sm text-secondary'
   if (!song) return <p className={hint}>{t('Ничего не играет.')}</p>
@@ -61,7 +68,7 @@ export function Lyrics({ large = false }: { large?: boolean }) {
   )
   if (!lines.length)
     return large ? (
-      <div className="flex h-full flex-col items-center justify-center gap-3 py-[20vh] text-center text-white/60">
+      <div className="flex min-h-full flex-col items-center justify-center gap-3 py-4 text-center text-white/80">
         <Icon name="lyrics" size={36} />
         <p className="text-lg">{t('Для этого трека нет текста')}</p>
         {offerLrclib}
@@ -73,34 +80,13 @@ export function Lyrics({ large = false }: { large?: boolean }) {
       </div>
     )
 
-  const lineClass = (index: number) => {
-    if (large) {
-      const base = synced ? 'cursor-pointer text-[1.75em] leading-snug font-bold tracking-tight transition-all duration-300' : 'text-[1.25em] font-semibold'
-      if (!synced || index === active) return `${base} text-white`
-      // Прошедшие строки только тусклее: blur в WebKit под маской оставляет полоски по краю слоя.
-      return `${base} ${index < active ? 'text-white/25' : 'text-white/35'} hover:text-white/60`
-    }
-    const base = synced ? 'cursor-pointer text-[1em] font-medium' : 'text-[0.875em]'
-    return `${base} ${!synced || index === active ? 'text-primary' : 'text-secondary/50'}`
-  }
-
   return (
-    // Размер — в em от корня блока: настройка «размер текста» меняет одно число, а не каждую строку.
-    <div
-      ref={container}
-      className={`${synced ? (large ? 'space-y-6 py-[30vh]' : 'space-y-4') : 'space-y-1'} ${settings.lyricsAlign === 'center' ? 'text-center' : ''}`}
-      style={{ fontSize: `${settings.lyricsScale}rem` }}
-    >
-      {lines.map((line, index) => (
-        <p
-          key={index}
-          data-line={index}
-          onClick={() => synced && line.start !== undefined && store.seek(line.start / 1000)}
-          className={lineClass(index)}
-        >
-          {line.value || ' '}
-        </p>
-      ))}
+    <div ref={container} className={`song-lyrics ${large ? 'song-lyrics-large' : ''} ${synced ? 'is-synced' : ''}`}
+      style={{ '--lyrics-scale': settings.lyricsScale, textAlign: settings.lyricsAlign } as CSSProperties}>
+      {lines.map((line, index) => synced && line.start !== undefined && line.value?.trim()
+        ? <button key={index} type="button" className="lyric-line" data-line={index} aria-current={active === index ? 'time' : undefined}
+            onClick={() => store.seek(line.start! / 1000)}>{line.value}</button>
+        : <p key={index} className="lyric-line" data-line={index}>{line.value || '\u00a0'}</p>)}
     </div>
   )
 }
@@ -116,7 +102,7 @@ export function LyricsPanel({ onClose }: { onClose: () => void }) {
           <Icon name="close" size={12} />
         </button>
       </div>
-      <div className="flex-1 overflow-y-auto px-4 pb-6">
+      <div data-lyrics-scroll className="flex-1 overflow-y-auto px-4 pb-6">
         <Lyrics />
       </div>
     </aside>

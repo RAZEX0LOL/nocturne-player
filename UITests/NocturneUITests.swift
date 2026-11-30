@@ -3,6 +3,114 @@ import CryptoKit
 import UIKit
 
 final class NocturneUITests: XCTestCase {
+    @MainActor func testPlayerFitsPhoneAndKeepsCoreActionsVisible() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone, "Компактный плеер телефона")
+        let app = XCUIApplication()
+        app.launchArguments = ["--demo", "--demo-player", "-AppleLanguages", "(ru)", "-AppleLocale", "ru_RU"]
+        XCUIDevice.shared.orientation = .portrait
+        defer { XCUIDevice.shared.orientation = .portrait }
+        app.launch()
+        let lyrics = app.buttons["player.lyrics"]
+        let speed = app.buttons["player.speed"]
+        let output = app.descendants(matching: .any)["player.output"].firstMatch
+        func checkFrame(_ name: String) {
+            XCTAssertTrue(lyrics.waitForExistence(timeout: 10))
+            let close = app.buttons["Свернуть плеер"]
+            let transport = app.buttons["player.toggle"]
+            XCTAssertTrue(close.isHittable && transport.isHittable && lyrics.isHittable && speed.isHittable)
+            XCTAssertTrue(output.exists, app.debugDescription)
+            XCTAssertFalse(app.scrollViews["player.readingScroll"].exists)
+            let rect = app.windows.firstMatch.frame
+            for item in [close, transport, lyrics, speed, output] {
+                XCTAssertTrue(rect.insetBy(dx: -1, dy: -1).contains(item.frame), "\(name) \(item) \(item.frame) vs \(rect)")
+                XCTAssertGreaterThanOrEqual(item.frame.height, 44, "\(name) \(item.identifier) \(item.label) \(item.frame)")
+            }
+            XCTAssertGreaterThanOrEqual(lyrics.frame.minY + 1, transport.frame.maxY)
+            XCTAssertGreaterThan(transport.frame.minY, app.staticTexts["player.title"].frame.maxY)
+            let initialY = transport.frame.midY
+            let a = app.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.60))
+            let b = app.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.34))
+            a.press(forDuration: 0.15, thenDragTo: b)
+            XCTAssertEqual(transport.frame.midY, initialY, accuracy: 1)
+            let shot = XCTAttachment(screenshot: app.screenshot())
+            shot.name = name; shot.lifetime = .keepAlways; add(shot)
+        }
+        checkFrame("iPhone 15 portrait player")
+        speed.tap()
+        let rate = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "1.5")).firstMatch
+        if !rate.exists {
+            let localized = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "1,5")).firstMatch
+            XCTAssertTrue(localized.exists)
+            localized.tap()
+        } else { rate.tap() }
+        XCTAssertTrue((speed.value as? String)?.replacingOccurrences(of: ",", with: ".").contains("1.5") == true)
+        lyrics.tap()
+        let done = app.buttons["Готово"]
+        XCTAssertTrue(done.waitForExistence(timeout: 5))
+        done.tap()
+        XCTAssertTrue(lyrics.waitForExistence(timeout: 8))
+        XCTAssertTrue(lyrics.isHittable)
+    }
+
+    @MainActor func testPlayerKeepsUtilityPanelAtAccessibilitySize() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone, "Крупный системный шрифт")
+        let app = XCUIApplication()
+        app.launchArguments = ["--demo", "--demo-player", "-AppleLanguages", "(ru)",
+                               "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXL"]
+        app.launch()
+        let lyrics = app.buttons["player.lyrics"]
+        XCTAssertTrue(lyrics.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.scrollViews["player.readingScroll"].exists)
+        let initialY = lyrics.frame.midY
+        app.scrollViews["player.readingScroll"].swipeUp()
+        XCTAssertTrue(lyrics.isHittable)
+        XCTAssertEqual(initialY, lyrics.frame.midY, accuracy: 1)
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "iPhone 15 accessible player"; shot.lifetime = .keepAlways; add(shot)
+    }
+
+    @MainActor func testPlainAndSyncedLyricsUseSameReadableSize() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone, "Сравнение текстов песен")
+        let app = XCUIApplication()
+        let server = ProcessInfo.processInfo.environment["NOCTURNE_TEST_SERVER"] ?? "http://127.0.0.1:4533"
+        app.launchArguments = ["--connect", server + "/player-fit-" + UUID().uuidString, "test", "demo",
+                               "-AppleLanguages", "(ru)", "-AppleLocale", "ru_RU", "-appearance.lyricsScale", "1"]
+        app.launch()
+        let home = app.buttons["home.openAlbum"]
+        XCTAssertTrue(home.waitForExistence(timeout: 15))
+        home.tap()
+        let play = app.buttons["Слушать"]
+        XCTAssertTrue(play.waitForExistence(timeout: 8)); play.tap()
+        let pause = app.buttons["Пауза"].firstMatch
+        XCTAssertTrue(pause.waitForExistence(timeout: 5)); pause.tap()
+        app.buttons["player.open"].tap()
+        let lyrics = app.buttons["player.lyrics"]
+        let upNext = app.buttons["player.upNext"]
+        XCTAssertTrue(upNext.waitForExistence(timeout: 8))
+        XCTAssertTrue(upNext.isHittable && lyrics.isHittable)
+        XCTAssertFalse(app.scrollViews["player.readingScroll"].exists)
+        XCTAssertGreaterThanOrEqual(lyrics.frame.minY + 1, upNext.frame.maxY)
+        let current = XCTAttachment(screenshot: app.screenshot())
+        current.name = "iPhone 15 player with upcoming track"; current.lifetime = .keepAlways; add(current)
+        let first = app.staticTexts["lyrics.line.0"]
+        func showLyrics(_ name: String) -> CGFloat {
+            XCTAssertTrue(lyrics.waitForExistence(timeout: 8)); lyrics.tap()
+            XCTAssertTrue(first.waitForExistence(timeout: 8))
+            let shot = XCTAttachment(screenshot: app.screenshot())
+            shot.name = name; shot.lifetime = .keepAlways; add(shot)
+            return first.frame.height
+        }
+        let synced = showLyrics("iPhone 15 timed lyrics")
+        XCTAssertGreaterThan(synced, 22)
+        app.buttons["Готово"].tap()
+        app.buttons["player.next"].tap()
+        let plain = showLyrics("iPhone 15 plain lyrics")
+        XCTAssertEqual(first.label, "Первая строка без таймкодов")
+        XCTAssertEqual(plain, synced, accuracy: 2)
+        app.buttons["Увеличить текст"].tap()
+        XCTAssertGreaterThan(first.frame.height, plain)
+    }
+
     @MainActor func testListeningRoomOverviewAlbumAndQueue() throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone, "Компактная композиция iPhone")
         let app = XCUIApplication()
@@ -40,6 +148,89 @@ final class NocturneUITests: XCTestCase {
         capture("overview-queue")
         app.buttons["queue.close"].tap()
         XCTAssertTrue(app.buttons["player.queue"].isHittable)
+    }
+
+    @MainActor func testWidePlayerUtilities() throws {
+        #if !targetEnvironment(macCatalyst)
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "Проверка нижней панели планшета")
+        XCUIDevice.shared.orientation = .landscapeLeft
+        defer { XCUIDevice.shared.orientation = .portrait }
+        #endif
+        let app = XCUIApplication()
+        app.launchArguments = ["--demo", "-AppleLanguages", "(ru)", "-AppleLocale", "ru_RU"]
+        app.launch()
+        func activate(_ element: XCUIElement) {
+            #if targetEnvironment(macCatalyst)
+            element.click()
+            #else
+            element.press(forDuration: 0.15)
+            #endif
+        }
+        // Системный выбор вывода проверяем при активной аудиосессии с настоящей демозаписью.
+        let play = app.buttons["home.listen"]
+        XCTAssertTrue(play.waitForExistence(timeout: 18))
+        activate(play)
+        let open = app.buttons["player.open"]
+        XCTAssertTrue(open.waitForExistence(timeout: 10))
+        if play.label == "Пауза" { activate(play) }
+        let lyrics = app.buttons["player.lyrics"]
+        for _ in 0..<2 where !lyrics.exists {
+            activate(open)
+            _ = lyrics.waitForExistence(timeout: 4)
+        }
+        let speed = app.descendants(matching: .any)["player.speed"].firstMatch
+        let output = app.descendants(matching: .any)["player.output"].firstMatch
+        XCTAssertTrue(lyrics.waitForExistence(timeout: 15))
+        XCTAssertTrue(speed.waitForExistence(timeout: 6), app.debugDescription)
+        XCTAssertTrue(speed.isHittable, speed.debugDescription)
+        XCTAssertTrue(output.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(output.isHittable)
+        let more = app.descendants(matching: .any)["player.more"].firstMatch
+        for action in [lyrics, speed, output, more] {
+            XCTAssertGreaterThanOrEqual(action.frame.width, 44)
+            XCTAssertGreaterThanOrEqual(action.frame.height, 44)
+        }
+        let panel = XCTAttachment(screenshot: app.windows.firstMatch.screenshot())
+        panel.name = "Player utility bar"
+        panel.lifetime = .keepAlways
+        add(panel)
+
+        activate(lyrics)
+        let close = app.buttons["Готово"].firstMatch
+        XCTAssertTrue(close.waitForExistence(timeout: 8))
+        activate(close)
+        XCTAssertTrue(lyrics.waitForExistence(timeout: 8))
+
+        func speedOption(_ label: String) -> XCUIElement {
+            #if targetEnvironment(macCatalyst)
+            app.menuItems[label].firstMatch
+            #else
+            app.buttons[label].firstMatch
+            #endif
+        }
+        let original = speed.value as? String ?? "1×"
+        let newSpeed = original == "2×" ? "1×" : "2×"
+        activate(speed)
+        let option = speedOption(newSpeed)
+        XCTAssertTrue(option.waitForExistence(timeout: 8), app.debugDescription)
+        activate(option)
+        let selected = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", newSpeed), object: speed)
+        XCTAssertEqual(XCTWaiter.wait(for: [selected], timeout: 5), .completed)
+        activate(speed)
+        activate(speedOption(original))
+
+        let nativeButton = output.buttons.firstMatch
+        activate(nativeButton.exists ? nativeButton : output)
+        let covered = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == false"), object: output)
+        _ = XCTWaiter.wait(for: [covered], timeout: 3)
+        #if targetEnvironment(macCatalyst)
+        let picker = XCTAttachment(screenshot: app.windows.firstMatch.screenshot())
+        #else
+        let picker = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        #endif
+        picker.name = "System audio output picker"
+        picker.lifetime = .keepAlways
+        add(picker)
     }
 
     @MainActor func testPhoneWaveformSeeksBundledAudio() throws {
