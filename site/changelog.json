@@ -2,6 +2,32 @@
   "$comment": "Что нового в каждой версии. Пишется при выпуске: без записи скрипты выпуска версию не опубликуют. Версия = 1.1.<число коммитов>, как номер сборки. kind: new | better | fix. platforms: mac, windows, linux, android, ios; у пункта — если он не для всех платформ версии.",
   "releases": [
     {
+      "version": "1.1.101",
+      "date": "2026-11-30",
+      "platforms": ["ios", "mac", "windows", "linux", "android"],
+      "summary": "Плейлисты по порядку",
+      "summary_en": "Playlists in order",
+      "changes": [
+        {
+          "kind": "fix",
+          "platforms": ["ios", "mac"],
+          "text": "На iPhone, iPad и Mac из App Store кнопка «Слушать» запускает плейлист по порядку и выключает предыдущее перемешивание. Соседняя кнопка «Перемешать» срабатывает только при отдельном нажатии.",
+          "text_en": "On iPhone, iPad and the Mac App Store app, Play starts a playlist in order and turns off any previous shuffle mode. The adjacent Shuffle button responds only when pressed separately."
+        },
+        {
+          "kind": "fix",
+          "platforms": ["ios"],
+          "text": "На iPad плейлист в медиатеке открывается нажатием на любую часть строки, включая пустое место между названием и стрелкой.",
+          "text_en": "On iPad, tapping anywhere in a library playlist row opens it, including the empty space between its title and arrow."
+        },
+        {
+          "kind": "better",
+          "text": "Общий выпуск 1.1.101 для всех платформ. Последовательный запуск плейлиста, переход к следующему треку и отдельное включение перемешивания проверены UI-тестами.",
+          "text_en": "A shared 1.1.101 release for every platform. UI tests verify ordered playlist playback, advancing to the next track and explicitly enabling shuffle."
+        }
+      ]
+    },
+    {
       "version": "1.1.99",
       "date": "2026-11-25",
       "platforms": ["ios", "mac", "windows", "linux", "android"],
