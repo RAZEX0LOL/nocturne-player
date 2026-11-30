@@ -137,12 +137,13 @@ private struct HomeFeature: View {
         VStack(alignment: .leading, spacing: 10) {
             Label(inPlayer || recent ? String(localized: "Недавно слушали") : String(localized: "Из медиатеки"), systemImage: "opticaldisc")
                 .textCase(.uppercase).font(Theme.listeningMono(.caption2)).fontDesign(nil).tracking(1.1)
+                .allowsHitTesting(false)
             Spacer(minLength: 20)
             Text(album.name).font(Theme.listeningDisplay(album.name.count > 16 ? 40 : 54)).fontDesign(nil)
                 .tracking(-3).lineSpacing(-4).lineLimit(typeSize.isAccessibilitySize ? nil : 3)
-                .minimumScaleFactor(0.7).accessibilityAddTraits(.isHeader)
+                .minimumScaleFactor(0.7).accessibilityAddTraits(.isHeader).allowsHitTesting(false)
             Text([album.artist, String(localized: "Альбом"), album.year.map(String.init)].compactMap { $0 }.joined(separator: "   ·   "))
-                .font(.subheadline).lineLimit(2)
+                .font(.subheadline).lineLimit(2).allowsHitTesting(false)
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 12) { actions }
                 VStack(alignment: .leading, spacing: 4) { actions }
@@ -151,11 +152,14 @@ private struct HomeFeature: View {
         .padding(20).frame(maxWidth: .infinity, minHeight: height, alignment: .leading)
         .foregroundStyle(.white)
         .background {
-            ZStack {
-                Color(red: 0.06, green: 0.09, blue: 0.14)
-                SleeveImage(id: album.coverArt)
-                LinearGradient(colors: [.black.opacity(0.35), .black.opacity(0.14), Color(red: 0.025, green: 0.04, blue: 0.08).opacity(0.88)], startPoint: .top, endPoint: .bottom)
-            }
+            NavigationLink(value: album) {
+                ZStack {
+                    Color(red: 0.06, green: 0.09, blue: 0.14)
+                    SleeveImage(id: album.coverArt)
+                    LinearGradient(colors: [.black.opacity(0.35), .black.opacity(0.14), Color(red: 0.025, green: 0.04, blue: 0.08).opacity(0.88)], startPoint: .top, endPoint: .bottom)
+                }.contentShape(Rectangle())
+            }.buttonStyle(.plain).accessibilityLabel(String(localized: "Открыть альбом"))
+                .accessibilityValue(album.name).accessibilityIdentifier("home.artwork")
         }
         .clipShape(RoundedRectangle(cornerRadius: Theme.radius(10)))
         .overlay { RoundedRectangle(cornerRadius: Theme.radius(10)).strokeBorder(.white.opacity(0.12)).allowsHitTesting(false) }
@@ -295,13 +299,73 @@ struct AlbumCarousel: View {
                                         .clipShape(RoundedRectangle(cornerRadius: Theme.radius(7)))
                                     Text(album.name).font(Theme.listeningMono(.subheadline, weight: .semibold)).fontDesign(nil).lineLimit(1)
                                     Text(album.artist ?? String(localized: "Неизвестный исполнитель")).font(.caption).foregroundStyle(Theme.secondary).lineLimit(1)
-                                }.frame(width: width, alignment: .leading)
+                                }.frame(width: width, alignment: .leading).contentShape(Rectangle())
                             }.buttonStyle(.plain)
                         }
                     }
                 }.scrollClipDisabled()
             }
         }
+    }
+}
+
+private struct CatalogHeading: View {
+    let title: String
+
+    var body: some View {
+        Text(title)
+            .font(Theme.listeningDisplay(38)).fontDesign(nil).tracking(-1.8)
+            .foregroundStyle(Theme.primary)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityAddTraits(.isHeader)
+    }
+}
+
+private struct CatalogAlbumGrid<Content: View>: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var columnCount = 2
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        let columns = Array(repeating: GridItem(.flexible(minimum: 0), spacing: 16), count: typeSize.isAccessibilitySize ? 1 : columnCount)
+        LazyVGrid(columns: columns, alignment: .leading, spacing: 20) { content }
+            .frame(maxWidth: .infinity)
+            .onGeometryChange(for: Int.self) { geometry in
+                // Считаем по ширине самой коллекции: боковая панель и очередь уменьшают область на Mac и iPad.
+                switch geometry.size.width {
+                case ..<260: 1
+                case ..<560: 2
+                case ..<820: 3
+                default: 4
+                }
+            } action: { columnCount = $0 }
+    }
+}
+
+private struct CatalogFilter: View {
+    let title: String
+    var icon: String? = nil
+    var count: Int? = nil
+    let selected: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 7) {
+                if let icon { Image(systemName: icon).accessibilityHidden(true) }
+                Text(title)
+                if let count { Text(count, format: .number).monospacedDigit().foregroundStyle(Theme.secondary) }
+            }
+            .font(Theme.listeningMono(.footnote, weight: selected ? .semibold : .regular)).fontDesign(nil)
+            .foregroundStyle(selected ? Theme.accent : Theme.primary)
+            .padding(.horizontal, 10).frame(minHeight: 46)
+            .overlay(alignment: .bottom) { if selected { Rectangle().fill(Theme.accent).frame(height: 2) } }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
+        .accessibilityValue(count.map { String($0) } ?? "")
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 
@@ -314,11 +378,16 @@ struct LibraryView: View {
         @MainActor var title: String {
             self == .device ? String(localized: "На \(Device.name)") : String(localized: String.LocalizationValue(rawValue))
         }
-        @MainActor var icon: String? {
+        @MainActor var icon: String {
             switch self {
             case .device: Device.icon
             case .downloads: "arrow.down.circle"
-            default: nil
+            case .albums: "square.stack"
+            case .artists: "person.2"
+            case .playlists: "music.note.list"
+            case .songs: "heart"
+            case .radio: "antenna.radiowaves.left.and.right"
+            case .genres: "guitars"
             }
         }
     }
@@ -370,25 +439,25 @@ struct LibraryView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                if categoryOverride == nil {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(categories, id: \.self) { item in
-                            Button { category = item } label: {
-                                HStack(spacing: 5) {
-                                    if let icon = item.icon { Image(systemName: icon) }
-                                    Text(item.title)
-                                    if let count = count(for: item), count > 0 {
-                                        Text("\(count)").font(.caption.weight(.semibold).monospacedDigit()).opacity(0.7)
-                                    }
-                                }.font(.subheadline.weight(.medium)).padding(.horizontal, 14).padding(.vertical, 8)
-                                    .background(current == item ? Theme.accent : Theme.surface, in: Capsule())
-                                    .foregroundStyle(current == item ? Theme.onAccent : Theme.primary)
-                            }.buttonStyle(.plain).accessibilityAddTraits(current == item ? .isSelected : [])
+                CatalogHeading(title: pageTitle)
+                if categoryOverride == nil && categories.count > 1 {
+                    ScrollViewReader { proxy in
+                        ScrollView(.horizontal) {
+                            HStack(spacing: 2) {
+                                ForEach(categories, id: \.self) { item in
+                                    CatalogFilter(title: item.title, icon: item.icon, count: count(for: item),
+                                                  selected: current == item) { category = item }
+                                        .id(item)
+                                }
+                            }
                         }
+                        .scrollIndicators(.hidden)
+                        .overlay(alignment: .bottom) { Rectangle().fill(Theme.divider).frame(height: 0.5) }
+                        .onAppear { proxy.scrollTo(current, anchor: .center) }
+                        .onChange(of: current) { _, selected in proxy.scrollTo(selected, anchor: .center) }
                     }
-                }.scrollClipDisabled()
                 }
+                if current == .albums { albumControls }
                 switch current {
                 case .device: DeviceLibraryView()
                 case .albums:
@@ -402,20 +471,17 @@ struct LibraryView: View {
                 case .genres: GenresView()
                 }
                 if let error = library.error, !library.isOffline { Text(error).foregroundStyle(Theme.secondary) }
-            }.padding(24)
-        }.background(Theme.background).navigationTitle(pageTitle)
+            }
+            .padding(.horizontal, 20).padding(.vertical, 16)
+            .frame(maxWidth: 1280, alignment: .leading).frame(maxWidth: .infinity)
+        }
+        .background(Theme.background)
+        .navigationTitle(pageTitle).navigationBarTitleDisplayMode(.inline)
+        .toolbar { ToolbarItem(placement: .principal) { ListeningWordmark() } }
             .refreshable { await library.refresh() }
             .navigationDestination(for: Album.self) { AlbumDetailView(album: $0) }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { AddMusicMenu() }
-                if current == .albums && !library.isOffline {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Menu {
-                            Picker(String(localized: "Сортировка"), selection: $sort) { ForEach(AlbumSort.allCases, id: \.self) { Text($0.title).tag($0) } }
-                            Toggle(String(localized: "Сеткой"), systemImage: "square.grid.2x2", isOn: Binding(get: { Appearance.shared.libraryGrid }, set: { Appearance.shared.libraryGrid = $0 }))
-                        } label: { Image(systemName: "arrow.up.arrow.down") }.accessibilityLabel(String(localized: "Сортировка альбомов"))
-                    }
-                }
                 if current == .playlists && library.isConnected {
                     ToolbarItem(placement: .topBarTrailing) {
                         Button { playlistName = ""; creatingPlaylist = true } label: { Image(systemName: "plus") }.accessibilityLabel(String(localized: "Новый плейлист"))
@@ -436,6 +502,41 @@ struct LibraryView: View {
             }
     }
 
+    private var albumControls: some View {
+        HStack(alignment: .center, spacing: 12) {
+            if library.isOffline {
+                Text(AlbumSort.newest.title).font(.subheadline).foregroundStyle(Theme.secondary)
+            } else {
+                Menu {
+                    Picker(String(localized: "Сортировка"), selection: $sort) {
+                        ForEach(AlbumSort.allCases, id: \.self) { Text($0.title).tag($0) }
+                    }
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "arrow.up.arrow.down").foregroundStyle(Theme.accent)
+                        Text(sort.title)
+                        Image(systemName: "chevron.down").font(.footnote)
+                    }
+                    .font(.subheadline.weight(.medium)).frame(minHeight: 44).contentShape(Rectangle())
+                }
+                .accessibilityLabel(String(localized: "Сортировка альбомов"))
+                .accessibilityValue(sort.title)
+                .accessibilityIdentifier("library.sort")
+            }
+            Spacer(minLength: 0)
+            Button {
+                Appearance.shared.libraryGrid.toggle()
+            } label: {
+                Image(systemName: Appearance.shared.libraryGrid ? "list.bullet" : "square.grid.2x2")
+                    .frame(width: 44, height: 44)
+                    .background(Theme.surface, in: RoundedRectangle(cornerRadius: Theme.radius(7)))
+            }
+            .accessibilityLabel(Appearance.shared.libraryGrid ? String(localized: "Показать списком") : String(localized: "Показать сеткой"))
+            .accessibilityIdentifier("library.change-layout")
+        }
+        .buttonStyle(.plain).foregroundStyle(Theme.primary)
+    }
+
     /// Artists grouped by first letter; digits and symbols go under "#".
     @ViewBuilder private var artists: some View {
         let groups = Dictionary(grouping: library.artists) { artist -> String in
@@ -451,10 +552,10 @@ struct LibraryView: View {
                             HStack(spacing: 14) {
                                 Cover(id: artist.coverArt, size: 56).clipShape(Circle())
                                 VStack(alignment: .leading, spacing: 5) {
-                                    Text(artist.name).foregroundStyle(Theme.primary)
-                                    Text(String(localized: "Альбомов: \(artist.albumCount ?? 0)")).font(.caption).foregroundStyle(Theme.secondary)
+                                    Text(artist.name).font(Theme.listeningMono(.subheadline, weight: .semibold)).fontDesign(nil).foregroundStyle(Theme.primary)
+                                    Text(String(localized: "Альбомов: \(artist.albumCount ?? 0)")).font(.footnote).foregroundStyle(Theme.secondary)
                                 }
-                                Spacer(); Image(systemName: "chevron.right").font(.caption).foregroundStyle(Theme.secondary)
+                                Spacer(); Image(systemName: "chevron.right").font(.footnote).foregroundStyle(Theme.secondary)
                             }.padding(.vertical, 4)
                         }.buttonStyle(.plain)
                     }
@@ -476,10 +577,10 @@ struct LibraryView: View {
                 HStack(spacing: 14) {
                     Cover(id: playlist.coverArt, size: 64)
                     VStack(alignment: .leading, spacing: 5) {
-                        Text(playlist.name).foregroundStyle(Theme.primary)
-                        Text(String(localized: "Треков: \(playlist.songCount ?? 0)")).font(.caption).foregroundStyle(Theme.secondary)
+                        Text(playlist.name).font(Theme.listeningMono(.subheadline, weight: .semibold)).fontDesign(nil).foregroundStyle(Theme.primary)
+                        Text(String(localized: "Треков: \(playlist.songCount ?? 0)")).font(.footnote).foregroundStyle(Theme.secondary)
                     }
-                    Spacer(); Image(systemName: "chevron.right").font(.caption).foregroundStyle(Theme.secondary)
+                    Spacer(); Image(systemName: "chevron.right").font(.footnote).foregroundStyle(Theme.secondary)
                 }.contentShape(Rectangle())
             }.buttonStyle(.plain)
         }
@@ -667,7 +768,7 @@ private struct AlbumPages: View {
     var body: some View {
         Group {
             if Appearance.shared.libraryGrid {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 150, maximum: 230), spacing: 16)], spacing: 22) {
+                CatalogAlbumGrid {
                     ForEach(albums) { album in
                         NavigationLink(value: album) { AlbumGridTile(album: album) }.buttonStyle(.plain)
                             .onAppear { if album.id == albums.last?.id { Task { await loadMore() } } }
@@ -698,7 +799,19 @@ private struct AlbumPages: View {
     private func loadMore() async {
         guard hasMore, !loading else { return }
         if usesLibrarySnapshot && library.isOffline { return }
-        if library.isDemo { albums = DemoLibrary.albums; hasMore = false; return }
+        if library.isDemo {
+            let catalog = DemoLibrary.albums
+            albums = switch LibraryView.AlbumSort(rawValue: type) {
+            case .alphabeticalByName: catalog.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+            case .alphabeticalByArtist: catalog.sorted { ($0.artist ?? "").localizedStandardCompare($1.artist ?? "") == .orderedAscending }
+            case .recent: library.recentlyPlayed
+            case .frequent: library.frequent
+            case .random: catalog.shuffled()
+            default: catalog
+            }
+            hasMore = false
+            return
+        }
         guard let client = library.client else { hasMore = false; return }
         loading = true; error = nil
         defer { loading = false }
@@ -778,9 +891,9 @@ struct AlbumGridTile: View {
         VStack(alignment: .leading, spacing: 7) {
             Color.clear.aspectRatio(1, contentMode: .fit)
                 .overlay { GeometryReader { proxy in Cover(id: album.coverArt, size: proxy.size.width) } }
-            Text(album.name).font(.subheadline.weight(.medium)).foregroundStyle(Theme.primary).lineLimit(1)
-            Text(album.artist ?? String(localized: "Неизвестный исполнитель")).font(.caption).foregroundStyle(Theme.secondary).lineLimit(1)
-        }
+            Text(album.name).font(Theme.listeningMono(.subheadline, weight: .semibold)).fontDesign(nil).foregroundStyle(Theme.primary).lineLimit(3)
+            Text(album.artist ?? String(localized: "Неизвестный исполнитель")).font(.footnote).foregroundStyle(Theme.secondary).lineLimit(2)
+        }.contentShape(Rectangle())
     }
 }
 
@@ -791,13 +904,13 @@ struct AlbumRow: View {
             HStack(spacing: 14) {
                 Cover(id: album.coverArt, size: 70)
                 VStack(alignment: .leading, spacing: 5) {
-                    Text(album.name).font(.body.weight(.medium)).foregroundStyle(Theme.primary).lineLimit(1)
-                    Text(album.artist ?? String(localized: "Неизвестный исполнитель")).font(.subheadline).foregroundStyle(Theme.secondary).lineLimit(1)
+                    Text(album.name).font(Theme.listeningMono(.subheadline, weight: .semibold)).fontDesign(nil).foregroundStyle(Theme.primary).lineLimit(3)
+                    Text(album.artist ?? String(localized: "Неизвестный исполнитель")).font(.footnote).foregroundStyle(Theme.secondary).lineLimit(2)
                     Text([album.year.map(String.init), album.songCount.map { String(localized: "Треков: \($0)") }].compactMap { $0 }.joined(separator: " · "))
-                        .font(.caption).foregroundStyle(Theme.secondary)
+                        .font(.footnote).foregroundStyle(Theme.secondary)
                 }
                 Spacer(minLength: 0)
-                Image(systemName: "chevron.right").font(.caption).foregroundStyle(Theme.secondary)
+                Image(systemName: "chevron.right").font(.footnote).foregroundStyle(Theme.secondary)
             }.padding(.vertical, 4).contentShape(Rectangle())
         }.buttonStyle(.plain)
     }
@@ -1339,11 +1452,66 @@ struct PlaylistDetailView: View {
     }
 }
 
+/// Поле остаётся первым ответчиком, когда SwiftUI заменяет историю результатами запроса.
+private struct CatalogSearchField: UIViewRepresentable {
+    @Binding var text: String
+    @Binding var focused: Bool
+    let submit: (String) -> Void
+
+    @MainActor final class Coordinator: NSObject, UITextFieldDelegate {
+        var owner: CatalogSearchField
+        init(_ owner: CatalogSearchField) { self.owner = owner }
+
+        @objc func changed(_ field: UITextField) { owner.text = field.text ?? "" }
+        func textFieldDidBeginEditing(_ textField: UITextField) { owner.focused = true }
+        func textFieldDidEndEditing(_ textField: UITextField) { owner.focused = false }
+        func textFieldShouldReturn(_ textField: UITextField) -> Bool {
+            owner.submit(textField.text ?? "")
+            textField.resignFirstResponder()
+            return false
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeUIView(context: Context) -> UISearchTextField {
+        let field = UISearchTextField(frame: .zero)
+        field.delegate = context.coordinator
+        field.addTarget(context.coordinator, action: #selector(Coordinator.changed(_:)), for: .editingChanged)
+        field.placeholder = String(localized: "Трек, альбом или исполнитель")
+        field.accessibilityLabel = field.placeholder
+        field.accessibilityIdentifier = "search.field"
+        field.accessibilityTraits.insert(.searchField)
+        field.adjustsFontForContentSizeCategory = true
+        field.font = .preferredFont(forTextStyle: .body)
+        field.returnKeyType = .search
+        field.clearButtonMode = .whileEditing
+        field.autocorrectionType = .no
+        field.autocapitalizationType = .none
+        field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        return field
+    }
+
+    func updateUIView(_ field: UISearchTextField, context: Context) {
+        context.coordinator.owner = self
+        if field.text != text && field.markedTextRange == nil { field.text = text }
+        field.backgroundColor = UIColor(Theme.surface)
+        field.textColor = UIColor(Theme.primary)
+        field.tintColor = UIColor(Theme.accent)
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UISearchTextField, context: Context) -> CGSize? {
+        guard let width = proposal.width else { return nil }
+        return CGSize(width: width, height: max(48, (uiView.font?.lineHeight ?? 22) + 20))
+    }
+}
+
 struct SearchView: View {
     @Environment(LibraryStore.self) private var library
     @Environment(PlayerStore.self) private var player
     @Environment(DownloadStore.self) private var downloads
     @State private var query = ""
+    @State private var searchFocused = false
     @State private var result = SearchResult()
     @State private var loading = false
     @State private var error: String?
@@ -1372,79 +1540,172 @@ struct SearchView: View {
     }
     private func show(_ kind: Filter) -> Bool { filter == .all || filter == kind }
 
-    var body: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 18) {
-                if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    if history.isEmpty {
-                        ContentUnavailableView(String(localized: "Найди своё звучание"), systemImage: "magnifyingglass", description: Text(String(localized: "Альбомы, исполнители и любимые треки.")))
-                    } else {
-                        HStack {
-                            Text(String(localized: "Недавние запросы")).font(.title3.bold())
+    private var deviceSongs: [Song] {
+        var seen = Set<String>()
+        return (LocalLibrary.shared.songs + downloads.songs).filter { seen.insert($0.id).inserted }
+    }
+
+    private var emptyQuery: Bool { query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+    private func count(_ scope: Filter) -> Int {
+        switch scope {
+        case .all: (result.artist?.count ?? 0) + (result.album?.count ?? 0) + (result.song?.count ?? 0)
+        case .artists: result.artist?.count ?? 0
+        case .albums: result.album?.count ?? 0
+        case .songs: result.song?.count ?? 0
+        }
+    }
+
+    private func sectionHeading(_ title: String) -> some View {
+        Text(title).font(Theme.listeningMono(.title3, weight: .semibold)).fontDesign(nil)
+            .tracking(-0.7).foregroundStyle(Theme.primary).accessibilityAddTraits(.isHeader)
+    }
+
+    @ViewBuilder private var discovery: some View {
+        if !history.isEmpty {
+            HStack {
+                sectionHeading(String(localized: "Недавние запросы"))
+                Spacer()
+                Button(String(localized: "Очистить")) { historyData = Data() }
+                    .font(.footnote.weight(.semibold)).frame(minHeight: 44)
+            }
+            VStack(spacing: 0) {
+                ForEach(history, id: \.self) { item in
+                    Button { query = item } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "clock.arrow.circlepath").foregroundStyle(Theme.secondary)
+                            Text(item).foregroundStyle(Theme.primary)
                             Spacer()
-                            Button(String(localized: "Очистить")) { historyData = Data() }.font(.callout)
-                        }
-                        ForEach(history, id: \.self) { item in
-                            Button { query = item } label: {
-                                Label(item, systemImage: "clock.arrow.circlepath").foregroundStyle(Theme.primary)
-                                    .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 6)
-                            }.buttonStyle(.plain)
-                        }
-                    }
-                } else {
-                    if loading { ProgressView().frame(maxWidth: .infinity) }
-                    if let error {
-                        HStack {
-                            Text(error).font(.callout).foregroundStyle(Theme.secondary)
-                            Button(String(localized: "Повторить")) { retry += 1 }
-                        }
-                    }
-                    let hasResults = !(result.song ?? []).isEmpty || !(result.album ?? []).isEmpty || !(result.artist ?? []).isEmpty
-                    if hasResults {
-                        Picker(String(localized: "Фильтр"), selection: $filter) {
-                            ForEach(Filter.allCases, id: \.self) { Text(LocalizedStringKey($0.rawValue)).tag($0) }
-                        }.pickerStyle(.segmented)
-                    }
-                    let visibleEmpty = (!show(.artists) || (result.artist ?? []).isEmpty)
-                        && (!show(.albums) || (result.album ?? []).isEmpty) && (!show(.songs) || (result.song ?? []).isEmpty)
-                    if !loading && error == nil && visibleEmpty { ContentUnavailableView.search(text: query) }
-                    if show(.artists), let artists = result.artist, !artists.isEmpty {
-                        Text(String(localized: "Исполнители")).font(.title2.bold())
-                        ForEach(artists) { artist in
-                            NavigationLink { ArtistDetailView(artist: artist) } label: { Label(artist.name, systemImage: "person.crop.circle").padding(.vertical, 8) }
-                        }
-                    }
-                    if show(.albums), let albums = result.album, !albums.isEmpty {
-                        Text(String(localized: "Альбомы")).font(.title2.bold())
-                        ForEach(albums) { AlbumRow(album: $0) }
-                    }
-                    if show(.songs), let songs = result.song, !songs.isEmpty {
-                        Text(String(localized: "Треки")).font(.title2.bold())
-                        #if targetEnvironment(macCatalyst)
-                        MacSongTable(songs: songs) { index in player.play(songs, at: index, client: library.client) }
-                        #else
-                        ForEach(Array(songs.enumerated()), id: \.offset) { index, song in
-                            SongRow(song: song) { player.play(songs, at: index, client: library.client) }
-                        }
-                        #endif
+                            Image(systemName: "arrow.up.left").font(.footnote).foregroundStyle(Theme.secondary)
+                        }.padding(.horizontal, 14).frame(minHeight: 48).contentShape(Rectangle())
+                    }.buttonStyle(.plain)
+                    if item != history.last { Divider().overlay(Theme.divider) }
+                }
+            }
+            .background(Theme.surface, in: RoundedRectangle(cornerRadius: Theme.radius(9)))
+        }
+        let recent = library.recentlyPlayed
+        let suggestions = recent.isEmpty ? library.albums : recent
+        if !suggestions.isEmpty {
+            sectionHeading(recent.isEmpty ? String(localized: "Недавно добавлено") : String(localized: "Недавно слушали"))
+            CatalogAlbumGrid {
+                ForEach(suggestions.prefix(6)) { album in
+                    NavigationLink(value: album) { AlbumGridTile(album: album) }
+                        .buttonStyle(.plain)
+                }
+            }
+        } else if !deviceSongs.isEmpty {
+            sectionHeading(String(localized: "На \(Device.name)"))
+            let songs = Array(deviceSongs.prefix(5))
+            ForEach(Array(songs.enumerated()), id: \.element.id) { index, song in
+                SongRow(song: song) { player.play(songs, at: index, client: library.client) }
+            }
+        } else if history.isEmpty {
+            ContentUnavailableView(String(localized: "Найди своё звучание"), systemImage: "magnifyingglass",
+                                   description: Text(String(localized: "Альбомы, исполнители и любимые треки.")))
+        }
+    }
+
+    @ViewBuilder private var matches: some View {
+        if loading { ProgressView().frame(maxWidth: .infinity) }
+        if let error {
+            HStack {
+                Text(error).font(.callout).foregroundStyle(Theme.secondary)
+                Button(String(localized: "Повторить")) { retry += 1 }
+            }
+        }
+        if count(.all) > 0 {
+            ScrollView(.horizontal) {
+                HStack(spacing: 2) {
+                    ForEach(Filter.allCases, id: \.self) { item in
+                        CatalogFilter(title: String(localized: String.LocalizationValue(item.rawValue)), count: count(item),
+                                      selected: filter == item) { filter = item }
+                            .accessibilityIdentifier("search.filter.\(item.rawValue)")
                     }
                 }
-            }.padding(24)
-        }.background(Theme.background).navigationTitle(String(localized: "Поиск"))
-            // Поле всегда на виду: по умолчанию iOS прячет его, пока список не потянуть вниз.
-            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: String(localized: "Поиск в медиатеке"))
-            .onSubmit(of: .search) { remember(query) }
+            }
+            .scrollIndicators(.hidden)
+            .overlay(alignment: .bottom) { Rectangle().fill(Theme.divider).frame(height: 0.5) }
+        }
+        if !loading && error == nil && count(filter) == 0 { ContentUnavailableView.search(text: query) }
+        if show(.artists), let artists = result.artist, !artists.isEmpty {
+            LazyVStack(alignment: .leading, spacing: 14) {
+                sectionHeading(String(localized: "Исполнители"))
+                ForEach(artists) { artist in
+                    NavigationLink { ArtistDetailView(artist: artist) } label: {
+                        HStack(spacing: 14) {
+                            Cover(id: artist.coverArt, size: 48).clipShape(Circle())
+                            Text(artist.name).font(Theme.listeningMono(.subheadline, weight: .semibold)).fontDesign(nil)
+                            Spacer(minLength: 0)
+                            Image(systemName: "chevron.right").font(.footnote).foregroundStyle(Theme.secondary)
+                        }.foregroundStyle(Theme.primary).contentShape(Rectangle())
+                    }.buttonStyle(.plain)
+                }
+            }.id(Filter.artists)
+        }
+        if show(.albums), let albums = result.album, !albums.isEmpty {
+            LazyVStack(alignment: .leading, spacing: 14) {
+                sectionHeading(String(localized: "Альбомы"))
+                ForEach(albums) { AlbumRow(album: $0) }
+            }.id(Filter.albums)
+        }
+        if show(.songs), let songs = result.song, !songs.isEmpty {
+            LazyVStack(alignment: .leading, spacing: 14) {
+                sectionHeading(String(localized: "Треки"))
+                #if targetEnvironment(macCatalyst)
+                MacSongTable(songs: songs) { index in player.play(songs, at: index, client: library.client) }
+                #else
+                ForEach(Array(songs.enumerated()), id: \.offset) { index, song in
+                    SongRow(song: song) { player.play(songs, at: index, client: library.client) }
+                }
+                #endif
+            }.id(Filter.songs)
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 12) {
+                CatalogHeading(title: String(localized: "Поиск"))
+                CatalogSearchField(text: $query, focused: $searchFocused, submit: remember)
+                    .overlay {
+                        RoundedRectangle(cornerRadius: Theme.radius(8))
+                            .strokeBorder(searchFocused ? Theme.accent : Theme.divider, lineWidth: 1)
+                            .allowsHitTesting(false)
+                    }
+            }
+            .padding(.horizontal, 20).padding(.top, 10).padding(.bottom, 4)
+            .frame(maxWidth: 860, alignment: .leading)
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 16) {
+                    if emptyQuery { discovery } else { matches }
+                }
+                .padding(.horizontal, 20).padding(.vertical, 16)
+                .frame(maxWidth: 860, alignment: .leading).frame(maxWidth: .infinity, alignment: .leading)
+            }.scrollDismissesKeyboard(.interactively)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(Theme.background).navigationTitle(String(localized: "Поиск")).navigationBarTitleDisplayMode(.inline)
+        #if targetEnvironment(macCatalyst)
+        .toolbar { ToolbarItem(placement: .principal) { ListeningWordmark() } }
+        #else
+        .toolbar(.hidden, for: .navigationBar)
+        #endif
             .navigationDestination(for: Album.self) { AlbumDetailView(album: $0) }
             .task(id: request) {
                 let value = query.trimmingCharacters(in: .whitespacesAndNewlines)
                 result = SearchResult(); error = nil; loading = false
-                guard !value.isEmpty else { return }
-                let pool = LocalLibrary.shared.songs + downloads.songs
-                let local = pool.filter { "\($0.title) \($0.artist ?? "") \($0.album ?? "")".localizedCaseInsensitiveContains(value) }
+                guard !value.isEmpty else { filter = .all; return }
+                let local = deviceSongs.filter { "\($0.title) \($0.artist ?? "") \($0.album ?? "")".localizedCaseInsensitiveContains(value) }
                 result.song = local
-                if library.isDemo {
-                    result.album = library.albums.filter { ($0.name + ($0.artist ?? "")).localizedCaseInsensitiveContains(value) }
-                    result.song = local + library.albums.flatMap { DemoLibrary.songs(for: $0) }.filter { $0.title.localizedCaseInsensitiveContains(value) }
+                if library.isDemo || library.isOffline {
+                    result.album = library.albums.filter { [$0.name, $0.artist].compactMap { $0 }.contains { $0.localizedCaseInsensitiveContains(value) } }
+                    result.artist = library.artists.filter { $0.name.localizedCaseInsensitiveContains(value) }
+                    if library.isDemo {
+                        result.song = local + library.albums.flatMap { DemoLibrary.songs(for: $0) }.filter { song in
+                            [song.title, song.artist, song.album].compactMap { $0 }.contains { $0.localizedCaseInsensitiveContains(value) }
+                        }
+                    }
                     return
                 }
                 guard let client = library.client, !library.isOffline else { return }

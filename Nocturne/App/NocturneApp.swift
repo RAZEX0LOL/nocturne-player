@@ -28,7 +28,7 @@ struct RootView: View {
     @State private var settings = false
     @State private var fullPlayer = false
     @State private var pendingPlaylist: PlaylistReturn?
-    @State private var pendingAlbum: Album?
+    @State private var pendingAlbum: PlayerAlbumDestination?
     @State private var libraryPath = NavigationPath()
     @State private var selectedTab = 0
     @State private var downloadsNavigation = 0
@@ -122,7 +122,7 @@ struct RootView: View {
             // Layout check without a server: `--demo --demo-player` opens the full player with a stub track.
             guard ProcessInfo.processInfo.arguments.contains("--demo-player") else { return }
             player.preview([Song(id: "demo-track", title: "Очень длинное название трека для проверки переноса", artist: "Свет внутри",
-                                 album: String(localized: "Параллели"), coverArt: "demo-0", duration: 214)])
+                                 album: String(localized: "Параллели"), albumId: "demo-0", coverArt: "demo-0", duration: 214)])
             fullPlayer = true
         }
         #endif
@@ -158,12 +158,21 @@ struct RootView: View {
     private func finishPlayerNavigation() {
         if let album = pendingAlbum {
             pendingAlbum = nil
-            #if targetEnvironment(macCatalyst)
-            macSection = .library(.albums)
-            #else
+            #if !targetEnvironment(macCatalyst)
             selectedTab = 1
             #endif
-            libraryPath = NavigationPath([album])
+            switch album {
+            case .server(let remote):
+                #if targetEnvironment(macCatalyst)
+                macSection = .library(.albums)
+                #endif
+                libraryPath = NavigationPath([remote])
+            case .device(let local):
+                #if targetEnvironment(macCatalyst)
+                macSection = .library(.device)
+                #endif
+                libraryPath = NavigationPath([local])
+            }
             return
         }
         guard let destination = pendingPlaylist else { return }
@@ -228,6 +237,7 @@ struct RootView: View {
                 .tabItem { Label(String(localized: "Обзор"), systemImage: "house") }.tag(0)
             NavigationStack(path: $libraryPath) {
                 LibraryView().navigationDestination(for: PlaylistReturn.self) { $0.destination(in: library) }
+                    .navigationDestination(for: DeviceAlbum.self) { DeviceAlbumView(album: $0) }
             }.id(downloadsNavigation)
                 .safeAreaInset(edge: .bottom, spacing: 0) { legacyMiniPlayer(enabled: !nativeAccessory) }
                 .tabItem { Label(String(localized: "Медиатека"), systemImage: "square.stack.fill") }.tag(1)
@@ -316,6 +326,7 @@ struct MacLibraryShell: View {
                             }
                         }
                         .navigationDestination(for: PlaylistReturn.self) { $0.destination(in: library) }
+                        .navigationDestination(for: DeviceAlbum.self) { DeviceAlbumView(album: $0) }
                         .toolbar {
                             ToolbarItem(placement: .topBarLeading) {
                                 Button {

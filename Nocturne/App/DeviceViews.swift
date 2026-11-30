@@ -60,7 +60,7 @@ struct DeviceAlbumGrid: View {
                             .overlay { GeometryReader { proxy in Cover(id: album.coverArt, size: proxy.size.width) } }
                         Text(album.title).font(.subheadline.weight(.medium)).foregroundStyle(Theme.primary).lineLimit(1)
                         Text(album.artist ?? String(localized: "Неизвестный исполнитель")).font(.caption).foregroundStyle(Theme.secondary).lineLimit(1)
-                    }
+                    }.contentShape(Rectangle())
                 }.buttonStyle(.plain)
             }
         }

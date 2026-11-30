@@ -1,6 +1,18 @@
 {
   "sourceLanguage": "ru",
   "strings": {
+    "Трек, альбом или исполнитель": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Track, album or artist" } } }
+    },
+    "Показать сеткой": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Show as grid" } } }
+    },
+    "Показать списком": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Show as list" } } }
+    },
+    "Разделы настроек": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Settings sections" } } }
+    },
     "Ещё": {
       "localizations": { "en": { "stringUnit": { "state": "translated", "value": "More" } } }
     },

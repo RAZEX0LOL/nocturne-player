@@ -3,6 +3,53 @@ import CryptoKit
 import UIKit
 
 final class NocturneUITests: XCTestCase {
+    @MainActor func testAlbumArtworkAndPlayerPullDown() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone, "Жесты плеера на телефоне")
+        let app = XCUIApplication()
+        app.launchArguments = ["--demo", "-AppleLanguages", "(ru)", "-AppleLocale", "ru_RU", "-appearance.coverSwipe", "YES"]
+        app.launch()
+        let feature = app.buttons["home.artwork"]
+        XCTAssertTrue(feature.waitForExistence(timeout: 15))
+        let album = try XCTUnwrap(feature.value as? String)
+        feature.coordinate(withNormalizedOffset: CGVector(dx: 0.7, dy: 0.22)).tap()
+        let listen = app.buttons["Слушать"].firstMatch
+        XCTAssertTrue(listen.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["Перемешать"].isHittable)
+        listen.tap()
+        let mini = app.buttons["player.open"]
+        XCTAssertTrue(mini.waitForExistence(timeout: 10))
+        mini.tap()
+        let sleeve = app.buttons["player.openArtworkAlbum"]
+        XCTAssertTrue(sleeve.waitForExistence(timeout: 8))
+        XCTAssertEqual(sleeve.value as? String, album)
+        let toggle = app.buttons["player.toggle"]
+        if toggle.label == "Пауза" { toggle.tap() }
+        let title = app.staticTexts["player.title"]
+        let originalTrack = title.label
+        let left = sleeve.coordinate(withNormalizedOffset: CGVector(dx: 0.12, dy: 0.5))
+        let right = sleeve.coordinate(withNormalizedOffset: CGVector(dx: 0.88, dy: 0.5))
+        right.press(forDuration: 0.1, thenDragTo: left)
+        expectation(for: NSPredicate(format: "label != %@", originalTrack), evaluatedWith: title)
+        waitForExpectations(timeout: 8)
+        let nextTrack = title.label
+        let close = app.buttons["Свернуть плеер"]
+        let window = app.windows.firstMatch
+        let start = window.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: window.frame.width * 0.5, dy: close.frame.midY - window.frame.minY))
+        start.press(forDuration: 0.12, thenDragTo: start.withOffset(CGVector(dx: 0, dy: 150)))
+        XCTAssertTrue(sleeve.waitForNonExistence(timeout: 8))
+        XCTAssertTrue(mini.isHittable)
+        mini.tap()
+        XCTAssertTrue(sleeve.waitForExistence(timeout: 8))
+        XCTAssertEqual(title.label, nextTrack)
+        app.buttons["player.cover"].tap()
+        XCTAssertTrue(app.buttons["player.cover"].isSelected)
+        sleeve.tap()
+        XCTAssertTrue(sleeve.waitForNonExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["Перемешать"].isHittable)
+        XCTAssertTrue(app.staticTexts[album].firstMatch.exists)
+    }
+
     @MainActor func testPlayerFitsPhoneAndKeepsCoreActionsVisible() throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone, "Компактный плеер телефона")
         let app = XCUIApplication()
@@ -146,6 +193,92 @@ final class NocturneUITests: XCTestCase {
         capture("overview-queue")
         app.buttons["queue.close"].tap()
         XCTAssertTrue(app.buttons["player.queue"].isHittable)
+    }
+
+    @MainActor func testCatalogSearchAndSettingsNavigation() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--demo", "-AppleLanguages", "(ru)", "-AppleLocale", "ru_RU",
+                               "-appearance.libraryGrid", "YES", "-library.category", "Альбомы"]
+        #if targetEnvironment(macCatalyst)
+        // Задаём историю только в NSArgumentDomain этого запуска. На общем Mac системная клавиатура
+        // может уйти в другое окно, поэтому ввод проверяем на симуляторе, а здесь повторяем запрос.
+        let history = Data("[\"North\"]".utf8).map { String(format: "%02x", $0) }.joined()
+        app.launchArguments += ["-search.history", "<" + history + ">"]
+        #endif
+        app.launch()
+
+        func activate(_ element: XCUIElement) {
+            XCTAssertTrue(element.waitForExistence(timeout: 12), element.debugDescription)
+            #if targetEnvironment(macCatalyst)
+            element.click()
+            #else
+            element.press(forDuration: 0.12)
+            #endif
+        }
+        func capture(_ name: String) {
+            let photo = XCTAttachment(screenshot: app.windows.firstMatch.screenshot())
+            photo.name = name
+            photo.lifetime = .keepAlways
+            add(photo)
+        }
+
+        #if targetEnvironment(macCatalyst)
+        activate(app.buttons["mac.sidebar.albums"])
+        #else
+        selectTab("Медиатека", in: app)
+        #endif
+        let layout = app.buttons["library.change-layout"].firstMatch
+        XCTAssertTrue(layout.waitForExistence(timeout: 12))
+        XCTAssertEqual(layout.label, "Показать списком")
+        let album = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Параллели")).firstMatch
+        XCTAssertTrue(album.waitForExistence(timeout: 10))
+        capture("Library grid")
+        activate(layout)
+        XCTAssertEqual(layout.label, "Показать сеткой")
+        activate(layout)
+
+        #if targetEnvironment(macCatalyst)
+        activate(app.buttons["mac.sidebar.search"])
+        #else
+        selectTab("Поиск", in: app)
+        #endif
+        let field = app.descendants(matching: .any)["search.field"].firstMatch
+        #if targetEnvironment(macCatalyst)
+        let recent = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "North")).firstMatch
+        activate(recent)
+        #else
+        activate(field)
+        field.typeText("North")
+        #endif
+        XCTAssertEqual(field.value as? String, "North", app.debugDescription)
+        let albums = app.buttons["search.filter.Альбомы"]
+        activate(albums)
+        let matched = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Afterglow")).firstMatch
+        XCTAssertTrue(matched.waitForExistence(timeout: 10))
+        capture("Search album results")
+        activate(matched)
+        XCTAssertTrue(app.buttons["Слушать"].waitForExistence(timeout: 12))
+
+        #if targetEnvironment(macCatalyst)
+        activate(app.buttons["mac.settings"])
+        #else
+        selectTab("Обзор", in: app)
+        activate(app.buttons["Настройки"])
+        #endif
+        let shortcuts = app.descendants(matching: .any)["settings.stats"].firstMatch
+        XCTAssertTrue(shortcuts.waitForExistence(timeout: 10))
+        capture("Settings")
+        let sections = app.descendants(matching: .any)["settings.sections"].firstMatch
+        activate(sections)
+        #if targetEnvironment(macCatalyst)
+        activate(app.menuItems["О приложении"].firstMatch)
+        #else
+        activate(app.buttons["О приложении"].firstMatch)
+        #endif
+        let language = app.buttons["settings.language"].firstMatch
+        let reachedAbout = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == true"), object: language)
+        XCTAssertEqual(XCTWaiter.wait(for: [reachedAbout], timeout: 8), .completed, app.debugDescription)
+        capture("Settings about")
     }
 
     @MainActor func testWidePlayerUtilities() throws {
@@ -750,7 +883,7 @@ final class NocturneUITests: XCTestCase {
         let closed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: address)
         XCTAssertEqual(XCTWaiter.wait(for: [closed], timeout: 20), .completed)
         selectTab("Поиск", in: app)
-        let field = app.searchFields.firstMatch
+        let field = app.descendants(matching: .any)["search.field"].firstMatch
         XCTAssertTrue(field.waitForExistence(timeout: 10))
         field.tap()
         field.typeText("radio")
@@ -1026,7 +1159,7 @@ final class NocturneUITests: XCTestCase {
         XCTAssertFalse(app.alerts["Воспроизведение"].exists)
         app.buttons["Пауза"].tap()
         selectTab("Поиск", in: app)
-        let search = app.searchFields.firstMatch
+        let search = app.descendants(matching: .any)["search.field"].firstMatch
         XCTAssertTrue(search.waitForExistence(timeout: 5))
         // Поле должно быть видно сразу, а не только после того, как список потянут вниз.
         XCTAssertTrue(search.isHittable, "поле поиска спрятано")

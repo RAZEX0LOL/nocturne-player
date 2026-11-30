@@ -134,7 +134,7 @@ final class Appearance {
         customAccent = CustomAccent(raw & 0xFFFFFF)
         playerBackground = Self.stored("playerBackground", PlayerBackground.artwork)
         miniButton = Self.stored("miniButton", MiniButton.next)
-        libraryGrid = defaults.bool(forKey: "appearance.libraryGrid")
+        libraryGrid = defaults.object(forKey: "appearance.libraryGrid") as? Bool ?? true
         lyricsScale = defaults.object(forKey: "appearance.lyricsScale") as? Double ?? 1
         lyricsCentered = defaults.bool(forKey: "appearance.lyricsCentered")
         corners = Self.stored("corners", Corners.normal)

@@ -342,9 +342,14 @@ private struct WaveformSeekBar: UIViewRepresentable {
     }
 }
 
+enum PlayerAlbumDestination {
+    case server(Album)
+    case device(DeviceAlbum)
+}
+
 struct PlayerView: View {
     var onClose: () -> Void
-    var openAlbum: ((Album) -> Void)? = nil
+    var openAlbum: ((PlayerAlbumDestination) -> Void)? = nil
     var openSourcePlaylist: (() -> Void)? = nil
     @AppStorage("appearance.playerRecord") private var usesRecord = true
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -364,21 +369,27 @@ struct PlayerView: View {
     @State private var waveform: (url: URL, amplitudes: [Float])?
     @State private var starred = false
     @State private var saving = false
-    @State private var swipeOffset: CGFloat = 0
+    @GestureState private var stageDrag: CGSize = .zero
+    private var swipeOffset: CGFloat { reduceMotion ? 0 : stageDrag.width * 0.6 }
     private var appearance: Appearance { Appearance.shared }
-    /// Horizontal swipe on the cover: left = next track, right = previous.
-    private var coverSwipe: some Gesture {
-        DragGesture(minimumDistance: 20)
-            .onChanged { value in
-                guard abs(value.translation.width) > abs(value.translation.height) else { return }
-                if !reduceMotion { swipeOffset = value.translation.width * 0.6 }
+    private func playerDrag(onArtwork: Bool) -> some Gesture {
+        DragGesture(minimumDistance: 12, coordinateSpace: .global)
+            .updating($stageDrag) { value, offset, _ in
+                let delta = value.translation
+                if delta.height > abs(delta.width) * 1.25 {
+                    offset = CGSize(width: 0, height: delta.height)
+                } else if onArtwork, appearance.coverSwipe, abs(delta.width) > abs(delta.height) * 1.25 {
+                    offset = CGSize(width: delta.width, height: 0)
+                } else { offset = .zero }
             }
             .onEnded { value in
-                let width = value.translation.width
-                if abs(width) > abs(value.translation.height) {
-                    if width < -80 { player.advance() } else if width > 80 { player.previous() }
+                let delta = value.translation
+                if delta.height > abs(delta.width) * 1.25,
+                   delta.height > 72 || (delta.height > 32 && value.predictedEndTranslation.height > 140) {
+                    onClose()
+                } else if onArtwork, appearance.coverSwipe, abs(delta.width) > abs(delta.height) * 1.25 {
+                    if delta.width < -80 { player.advance() } else if delta.width > 80 { player.previous() }
                 }
-                withAnimation(reduceMotion ? nil : .spring(duration: 0.35)) { swipeOffset = 0 }
             }
     }
 
@@ -397,6 +408,12 @@ struct PlayerView: View {
             Spacer()
             queueButton
         }.buttonStyle(.plain)
+            .contentShape(Rectangle())
+            .overlay(alignment: .top) {
+                Capsule().fill(Theme.secondary.opacity(0.5)).frame(width: 34, height: 4)
+                    .allowsHitTesting(false).accessibilityHidden(true)
+            }
+            .simultaneousGesture(playerDrag(onArtwork: false))
     }
 
     private var moreActions: some View {
@@ -426,6 +443,35 @@ struct PlayerView: View {
             .accessibilityAddTraits(panelQueue || modal == .queue ? .isSelected : [])
     }
 
+    private var artworkAlbumAction: (() -> Void)? {
+        guard let song = player.current, let openAlbum else { return nil }
+        if LocalLibrary.isLocal(song.id) {
+            guard LocalLibrary.shared.tracks[song.id] != nil else { return nil }
+            return {
+                if let album = DeviceAlbum.containing(song, in: .shared) {
+                    openAlbum(.device(album))
+                }
+            }
+        }
+        guard let id = song.albumId, !id.isEmpty else {
+            // Старые ответы сервера иногда содержат только метаданные альбома.
+            guard let name = song.album, !name.isEmpty else { return nil }
+            let matches = library.albums.lazy.filter { album in
+                album.name == name && (song.coverArt.map { $0 == album.coverArt } == true ||
+                    song.artist.map { $0 == album.artist } == true)
+            }.prefix(2)
+            guard matches.count == 1, let album = matches.first else { return nil }
+            return { openAlbum(.server(album)) }
+        }
+        return {
+            if let album = library.albums.first(where: { $0.id == id }) {
+                openAlbum(.server(album))
+            } else {
+                openAlbum(.server(Album(id: id, name: song.album ?? String(localized: "Альбом"), artist: song.artist, coverArt: song.coverArt)))
+            }
+        }
+    }
+
     @ViewBuilder private var source: some View {
         if let playlist = player.sourcePlaylist(in: library), let openSourcePlaylist {
             Button(action: openSourcePlaylist) {
@@ -436,11 +482,8 @@ struct PlayerView: View {
                     .frame(minHeight: 44).contentShape(Rectangle())
             }.buttonStyle(.plain).accessibilityIdentifier("player.sourcePlaylist")
         } else if let song = player.current, let name = song.album, !name.isEmpty {
-            if let id = song.albumId, !LocalLibrary.isLocal(song.id), let openAlbum {
-                Button {
-                    let album = library.albums.first { $0.id == id } ?? Album(id: id, name: name, artist: song.artist, coverArt: song.coverArt)
-                    openAlbum(album)
-                } label: {
+            if let artworkAlbumAction {
+                Button(action: artworkAlbumAction) {
                     HStack(spacing: 8) { Text(name.uppercased()).lineLimit(1); Image(systemName: "arrow.up.right") }
                         .font(Theme.listeningMono(.footnote, weight: .semibold)).fontDesign(nil)
                         .tracking(1).foregroundStyle(Theme.secondary).frame(minHeight: 44).contentShape(Rectangle())
@@ -457,7 +500,7 @@ struct PlayerView: View {
             .background { Circle().strokeBorder(Theme.secondary.opacity(0.48)) }
     }
 
-    private func artwork(size: CGFloat) -> some View {
+    private func artworkImage(size: CGFloat) -> some View {
         Group {
             if usesRecord {
                 RecordArtwork(cover: player.current?.coverArt, size: size,
@@ -471,9 +514,22 @@ struct PlayerView: View {
         .frame(width: size, height: size)
         .shadow(color: .black.opacity(0.30), radius: 16, y: 9)
         .offset(x: swipeOffset).rotationEffect(.degrees(Double(swipeOffset) / 40))
-        .onTapGesture { modal = .lyrics }
-        .gesture(coverSwipe, including: appearance.coverSwipe ? .all : .none)
-        .accessibilityHidden(true)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: swipeOffset == 0)
+    }
+
+    @ViewBuilder private func artwork(size: CGFloat) -> some View {
+        if let artworkAlbumAction {
+            Button(action: artworkAlbumAction) {
+                artworkImage(size: size).contentShape(Rectangle())
+            }.buttonStyle(.plain)
+                .accessibilityLabel(String(localized: "Открыть альбом"))
+                .accessibilityValue(player.current?.album ?? "")
+                .accessibilityIdentifier("player.openArtworkAlbum")
+                .highPriorityGesture(playerDrag(onArtwork: true))
+        } else {
+            artworkImage(size: size).contentShape(Rectangle())
+                .gesture(playerDrag(onArtwork: true)).accessibilityHidden(true)
+        }
     }
 
     private var artworkMode: some View {
@@ -710,6 +766,8 @@ struct PlayerView: View {
             ZStack(alignment: .trailing) {
                 playerPage(size: CGSize(width: mainWidth, height: size.height), wide: wide)
                     .frame(width: mainWidth).frame(maxWidth: .infinity, alignment: .leading)
+                    .offset(y: reduceMotion ? 0 : min(110, stageDrag.height * 0.55))
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: stageDrag.height == 0)
                     .disabled(floating).accessibilityHidden(floating)
                 if floating {
                     Color.black.opacity(0.38).ignoresSafeArea().onTapGesture { panelQueue = false }

@@ -261,8 +261,16 @@ struct DeviceAlbum: Identifiable, Hashable {
     let coverArt: String?
     let songs: [Song]
 
+    private static func key(for song: Song) -> String { "\(song.album ?? "")|\(song.artist ?? "")" }
+
+    @MainActor static func containing(_ song: Song, in library: LocalLibrary) -> DeviceAlbum? {
+        let key = key(for: song)
+        let members = library.tracks.values.lazy.map(\.song).filter { Self.key(for: $0) == key }
+        return group(Array(members)).first
+    }
+
     static func group(_ songs: [Song]) -> [DeviceAlbum] {
-        let groups = Dictionary(grouping: songs) { "\($0.album ?? "")|\($0.artist ?? "")" }
+        let groups = Dictionary(grouping: songs, by: key(for:))
         return groups.map { key, songs in
             let sorted = songs.sorted { ($0.track ?? 0, $0.title) < ($1.track ?? 0, $1.title) }
             return DeviceAlbum(id: key, title: sorted.first?.album ?? String(localized: "Без альбома"),
