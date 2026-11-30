@@ -14,7 +14,7 @@ struct MiniPlayer: View {
                     HStack(spacing: 12) {
                         Cover(id: song.coverArt, size: nativeAccessory ? 36 : 42)
                         VStack(alignment: .leading, spacing: 4) {
-                            Text(song.title).font(.subheadline.weight(.medium)).foregroundStyle(Theme.primary).lineLimit(1)
+                            Text(song.title).font(Theme.listeningMono(.footnote, weight: .semibold)).fontDesign(nil).foregroundStyle(Theme.primary).lineLimit(1)
                             Text(song.artist ?? "").font(.caption).foregroundStyle(Theme.secondary).lineLimit(1)
                         }
                         Spacer(minLength: 0)
@@ -23,7 +23,11 @@ struct MiniPlayer: View {
                     .accessibilityIdentifier("player.open")
                 Button { player.toggle() } label: {
                     if player.isBuffering { ProgressView().frame(width: 44, height: 44) }
-                    else { Image(systemName: player.isPlaying ? "pause.fill" : "play.fill").frame(width: 44, height: 44) }
+                    else {
+                        Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                            .font(.system(size: 14, weight: .bold)).foregroundStyle(Theme.onAccent)
+                            .frame(width: 38, height: 38).background(Theme.accent, in: Circle()).frame(width: 44, height: 44)
+                    }
                 }.accessibilityLabel(player.isPlaying ? String(localized: "Пауза") : String(localized: "Воспроизвести"))
                 if let openQueue {
                     Button(action: openQueue) { Image(systemName: "list.bullet").frame(width: 40, height: 44) }
@@ -198,11 +202,11 @@ private struct RecordArtwork: View {
                 for inset in stride(from: 2.0, to: bounds.width * 0.26, by: 2.5) {
                     grooves.addEllipse(in: rect.insetBy(dx: inset, dy: inset))
                 }
-                context.stroke(grooves, with: .color(.white.opacity(0.09)), lineWidth: 0.55)
+                context.stroke(grooves, with: .color(.white.opacity(0.16)), lineWidth: 0.7)
             }
             TimelineView(.animation(minimumInterval: 1.0 / 20, paused: !spinning)) { tick in
                 let seconds = played + (start.map { max(0, tick.date.timeIntervalSince($0)) } ?? 0)
-                Cover(id: cover, size: size * 0.48).clipShape(Circle())
+                Cover(id: cover, size: size * 0.44).clipShape(Circle())
                     .rotationEffect(.degrees(seconds.truncatingRemainder(dividingBy: 24) * 15))
             }
             Circle().fill(Color(white: 0.09)).frame(width: size * 0.025, height: size * 0.025)
@@ -255,13 +259,22 @@ private final class WaveformControl: UISlider {
 
     override func draw(_ rect: CGRect) {
         super.draw(rect)
-        guard !amplitudes.isEmpty, let context = UIGraphicsGetCurrentContext() else { return }
+        guard let context = UIGraphicsGetCurrentContext() else { return }
         let track = trackRect(forBounds: bounds)
         let first = thumbRect(forBounds: bounds, trackRect: track, value: minimumValue).midX
         let last = thumbRect(forBounds: bounds, trackRect: track, value: maximumValue).midX
-        let step = (last - first) / CGFloat(amplitudes.count)
         let played = CGFloat(value / max(maximumValue, .leastNonzeroMagnitude))
         let inactive = UIColor(Theme.secondary).withAlphaComponent(0.55)
+        if amplitudes.isEmpty {
+            let rail = CGRect(x: min(first, last), y: bounds.midY - 1.5, width: abs(last - first), height: 3)
+            context.setFillColor(inactive.cgColor)
+            context.fill(rail)
+            let playhead = first + (last - first) * played
+            context.setFillColor(tintColor.cgColor)
+            context.fill(CGRect(x: min(first, playhead), y: rail.minY, width: abs(playhead - first), height: rail.height))
+            return
+        }
+        let step = (last - first) / CGFloat(amplitudes.count)
         context.setLineWidth(max(1, abs(step) * 0.50))
         context.setLineCap(.round)
         for (index, amplitude) in amplitudes.enumerated() {
@@ -315,13 +328,13 @@ private struct WaveformSeekBar: UIViewRepresentable {
         slider.addTarget(context.coordinator, action: #selector(Coordinator.ended), for: [.touchUpInside, .touchUpOutside])
         slider.addTarget(context.coordinator, action: #selector(Coordinator.cancelled), for: .touchCancel)
         slider.accessibilityLabel = String(localized: "Позиция воспроизведения")
-        slider.accessibilityIdentifier = "player.waveform"
         return slider
     }
     func updateUIView(_ slider: WaveformControl, context: Context) {
         context.coordinator.bar = self
         slider.tintColor = UIColor(Theme.accent)
         slider.amplitudes = amplitudes
+        slider.accessibilityIdentifier = amplitudes.isEmpty ? "player.seek" : "player.waveform"
         slider.maximumValue = Float(max(1, duration))
         if !slider.isTracking { slider.value = Float(scrubbing ? position : elapsed) }
         slider.accessibilityValue = timeLabel(Double(slider.value))
@@ -330,6 +343,8 @@ private struct WaveformSeekBar: UIViewRepresentable {
 }
 
 struct PlayerView: View {
+    var onClose: () -> Void
+    var openAlbum: ((Album) -> Void)? = nil
     var openSourcePlaylist: (() -> Void)? = nil
     @AppStorage("appearance.playerRecord") private var usesRecord = true
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -337,14 +352,12 @@ struct PlayerView: View {
     @Environment(PlayerStore.self) private var player
     @Environment(LibraryStore.self) private var library
     @Environment(DownloadStore.self) private var downloads
-    @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.horizontalSizeClass) private var sizeClass
-    @State private var sideQueue = false
     /// One sheet at a time: Mac Catalyst drops input when several .sheet modifiers sit on one view.
-    enum Modal: String, Identifiable { case queue, lyrics, playlist, information; var id: String { rawValue } }
+    enum Modal: String, Identifiable { case queue, lyrics, playlist, information, playback; var id: String { rawValue } }
     @State private var modal: Modal?
+    @State private var panelQueue = false
     @State private var scrubbing = false
     @State private var position: Double = 0
     @State private var waveform: (url: URL, amplitudes: [Float])?
@@ -352,31 +365,9 @@ struct PlayerView: View {
     @State private var saving = false
     @State private var swipeOffset: CGFloat = 0
     private var appearance: Appearance { Appearance.shared }
-    // Назначенный всей оболочке системный дизайн заменяет пользовательскую гарнитуру.
-    private var textDesign: Font.Design? { phone ? nil : (appearance.roundedFont ? .rounded : .default) }
-    // Height taken by everything except the cover; scales with Dynamic Type so the layout still fits.
-    /// Height of everything except the cover, measured from the laid-out content
-    /// (so new controls, Dynamic Type or live mode never push the screen into scrolling).
-    @State private var reservedHeight: CGFloat = 470
-    /// Free space the flexible gap above the bottom row currently takes.
-    @State private var slack: CGFloat = 0
-    @State private var contentHeight: CGFloat = 0
-
-    /// Both measurements can arrive in any order, so recompute from the latest pair.
-    private func updateReserved(cover: CGFloat) {
-        guard contentHeight > 0 else { return }
-        let other = (contentHeight - cover - slack).rounded(.up)
-        if abs(other - reservedHeight) > 0.5 { reservedHeight = other }
-    }
-
-    private func coverSize(in geometry: GeometryProxy) -> CGFloat {
-        if phone {
-            // На узких экранах оставляем место для названия в две строки и транспорта.
-            let heightFraction: CGFloat = dynamicTypeSize.isAccessibilitySize ? 0.20 : 0.32
-            return min(300, geometry.size.width * 0.70, max(132, geometry.size.height * heightFraction))
-        }
-        let byWidth = min(geometry.size.width - 56, 370)
-        return max(140, min(byWidth, geometry.size.height - reservedHeight))
+    private func stackedCover(in size: CGSize) -> CGFloat {
+        let heightFraction: CGFloat = dynamicTypeSize.isAccessibilitySize ? 0.20 : 0.32
+        return min(phone ? 300 : 410, size.width * 0.70, max(132, size.height * heightFraction))
     }
 
     /// Horizontal swipe on the cover: left = next track, right = previous.
@@ -396,41 +387,40 @@ struct PlayerView: View {
     }
 
     private var header: some View {
-        HStack(spacing: 4) {
-            Button { dismiss() } label: {
-                Image(systemName: "chevron.down").frame(width: 44, height: 44)
+        HStack {
+            Button(action: onClose) {
+                Label(String(localized: "Свернуть"), systemImage: "chevron.down")
+                    .font(.subheadline.weight(.semibold)).frame(minHeight: 44)
             }.accessibilityLabel(String(localized: "Свернуть плеер"))
-            Spacer(minLength: 0)
-            if phone {
-                queueButton
-            } else {
-                VStack(spacing: 4) {
-                    Text(String(localized: "СЕЙЧАС ИГРАЕТ")).font(.system(size: 11, weight: .semibold)).tracking(2)
-                    Text(player.current?.album ?? String(localized: "Твоя музыка")).font(.caption).lineLimit(1)
-                }.foregroundStyle(Theme.secondary)
-                Spacer(minLength: 0)
-            }
-            Button { modal = .information } label: { Image(systemName: "info.circle").frame(width: 44, height: 44) }
-                .accessibilityLabel(String(localized: "Информация о треке")).accessibilityIdentifier("player.information")
-            Menu {
-                if let song = player.current {
-                    SongActions(songs: [song], showInformation: { _ in modal = .information },
-                                addToPlaylist: Binding(get: { modal == .playlist }, set: { modal = $0 ? .playlist : nil }))
-                }
-            } label: { Image(systemName: "ellipsis").frame(width: 44, height: 44) }
-                .accessibilityLabel(String(localized: "Действия с треком")).disabled(player.current == nil)
+            Spacer()
+            queueButton
         }.buttonStyle(.plain)
+    }
+
+    private var moreActions: some View {
+        Menu {
+            Button(String(localized: "Режим воспроизведения"), systemImage: "slider.horizontal.3") { modal = .playback }
+            Button(String(localized: "Текст песни"), systemImage: "quote.bubble") { modal = .lyrics }
+            if let song = player.current {
+                SongActions(songs: [song], showInformation: { _ in modal = .information },
+                            addToPlaylist: Binding(get: { modal == .playlist }, set: { modal = $0 ? .playlist : nil }))
+            }
+        } label: { Image(systemName: "ellipsis").frame(width: 44, height: 44).contentShape(Rectangle()) }
+            .accessibilityLabel(String(localized: "Действия с треком")).accessibilityIdentifier("player.more")
+    }
+
+    private func openQueue() {
+        if phone { modal = .queue } else { panelQueue = true }
     }
 
     private var queueButton: some View {
         Button {
-            if phone || sizeClass != .regular { modal = .queue } else { sideQueue.toggle() }
+            if panelQueue { panelQueue = false } else { openQueue() }
         } label: {
-            if phone {
-                Label(String(localized: "Очередь"), systemImage: "list.bullet")
-                    .font(.subheadline.weight(.medium)).padding(.horizontal, 8).frame(minWidth: 44, minHeight: 44)
-            } else { Image(systemName: "list.bullet").frame(width: 44, height: 44) }
+            Label(String(localized: "Очередь"), systemImage: "list.bullet")
+                .font(.subheadline.weight(.medium)).padding(.horizontal, 8).frame(minWidth: 44, minHeight: 44)
         }.accessibilityLabel(String(localized: "Очередь")).accessibilityIdentifier("player.queue")
+            .accessibilityAddTraits(panelQueue || modal == .queue ? .isSelected : [])
     }
 
     @ViewBuilder private var source: some View {
@@ -442,25 +432,36 @@ struct PlayerView: View {
                 }.font(Theme.listeningMono(.caption, weight: .medium)).fontDesign(nil).foregroundStyle(Theme.accent)
                     .frame(minHeight: 44).contentShape(Rectangle())
             }.buttonStyle(.plain).accessibilityIdentifier("player.sourcePlaylist")
-        } else if phone, let album = player.current?.album, !album.isEmpty {
-            Text(album).font(Theme.listeningMono(.caption, weight: .medium)).fontDesign(nil)
-                .foregroundStyle(Theme.secondary).lineLimit(1)
+        } else if let song = player.current, let name = song.album, !name.isEmpty {
+            if let id = song.albumId, !LocalLibrary.isLocal(song.id), let openAlbum {
+                Button {
+                    let album = library.albums.first { $0.id == id } ?? Album(id: id, name: name, artist: song.artist, coverArt: song.coverArt)
+                    openAlbum(album)
+                } label: {
+                    HStack(spacing: 8) { Text(name.uppercased()).lineLimit(1); Image(systemName: "arrow.up.right") }
+                        .font(Theme.listeningMono(.caption2, weight: .semibold)).fontDesign(nil)
+                        .tracking(1).foregroundStyle(Theme.secondary).frame(minHeight: 36).contentShape(Rectangle())
+                }.buttonStyle(.plain).accessibilityIdentifier("player.sourceAlbum")
+            } else {
+                Text(name.uppercased()).font(Theme.listeningMono(.caption2, weight: .semibold)).fontDesign(nil)
+                    .tracking(1).foregroundStyle(Theme.secondary).lineLimit(1)
+            }
         }
     }
 
     private func stepIcon(_ name: String) -> some View {
         Image(systemName: name).font(phone ? .title3 : .title).frame(width: 44, height: 44)
-            .background { if phone { Circle().strokeBorder(Theme.secondary.opacity(0.48)) } }
+            .background { Circle().strokeBorder(Theme.secondary.opacity(0.48)) }
     }
 
     private func artwork(size: CGFloat) -> some View {
         Group {
-            if phone, usesRecord {
+            if usesRecord {
                 RecordArtwork(cover: player.current?.coverArt, size: size,
                               spinning: player.isPlaying && appearance.animateCover && !reduceMotion)
             } else {
                 Cover(id: player.current?.coverArt, size: size)
-                    .scaleEffect(!reduceMotion && appearance.animateCover && !player.isPlaying ? (phone ? 0.96 : 0.86) : 1)
+                    .scaleEffect(!reduceMotion && appearance.animateCover && !player.isPlaying ? 0.96 : 1)
                     .animation(reduceMotion ? nil : .spring(duration: 0.45, bounce: 0.3), value: player.isPlaying)
             }
         }
@@ -477,6 +478,8 @@ struct PlayerView: View {
             artworkChoice(String(localized: "Пластинка"), record: true)
             artworkChoice(String(localized: "Обложка"), record: false)
         }
+        .padding(3).background(Theme.surface.opacity(0.65), in: RoundedRectangle(cornerRadius: 6))
+        .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(Theme.secondary.opacity(0.32)) }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("player.artworkMode")
     }
@@ -486,9 +489,9 @@ struct PlayerView: View {
         return Button { usesRecord = record } label: {
             Text(title).font(Theme.listeningMono(.caption, weight: .medium)).fontDesign(nil)
                 .foregroundStyle(selected ? Theme.primary : Theme.secondary)
-                .padding(.horizontal, 10).padding(.vertical, 5)
-                .background { if selected { Capsule().fill(Theme.raised) } }
-                .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                .padding(.horizontal, 12).frame(minWidth: 44, minHeight: 38)
+                .background { if selected { RoundedRectangle(cornerRadius: 4).fill(Theme.raised) } }
+                .contentShape(Rectangle())
         }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : [])
             .accessibilityIdentifier(record ? "player.record" : "player.cover")
     }
@@ -497,8 +500,8 @@ struct PlayerView: View {
         HStack(alignment: .center) {
             VStack(alignment: .leading, spacing: 7) {
                 source
-                Text(player.current?.title ?? String(localized: "Ничего не играет")).font(phone ? Theme.listeningMono(.title, weight: .semibold) : .title2.bold()).fontDesign(textDesign)
-                    .lineLimit(phone ? (dynamicTypeSize.isAccessibilitySize ? nil : 3) : 2)
+                Text(player.current?.title ?? String(localized: "Ничего не играет")).font(Theme.listeningDisplay(phone ? 40 : 46)).fontDesign(nil).tracking(-1.8)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 3)
                     .accessibilityIdentifier("player.title")
                 Text(player.current?.artist ?? "").font(phone ? .body : .title3).foregroundStyle(Theme.secondary).lineLimit(1)
             }
@@ -515,7 +518,9 @@ struct PlayerView: View {
                         } catch { player.error = LibraryStore.message(error) }
                         saving = false
                     }
-                } label: { Image(systemName: starred ? "heart.fill" : "heart").font(.title2).frame(width: 44, height: 44).foregroundStyle(Theme.accent) }
+                } label: { Image(systemName: starred ? "heart.fill" : "heart") .font(.title3).frame(width: 44, height: 44)
+                        .foregroundStyle(starred ? Theme.accent : Theme.primary)
+                        .background { Circle().strokeBorder(Theme.secondary.opacity(0.55)) } }
                     .disabled(saving).accessibilityLabel(starred ? String(localized: "Убрать из избранного") : String(localized: "В избранное"))
             }
         }
@@ -528,58 +533,52 @@ struct PlayerView: View {
             }.foregroundStyle(Theme.secondary).frame(height: 44)
         } else {
             VStack(spacing: 0) {
-                if phone, let waveform, waveform.url == player.waveformFile {
-                    WaveformSeekBar(amplitudes: waveform.amplitudes, duration: player.duration, elapsed: player.elapsed,
-                                    scrubbing: $scrubbing, position: $position, seek: player.seek)
-                        .frame(height: 44)
-                } else {
-                    Slider(value: Binding(get: { scrubbing ? position : min(player.elapsed, max(player.duration, 1)) },
-                                          set: { position = $0 }), in: 0...max(player.duration, 1)) { editing in
-                        if editing { position = player.elapsed }
-                        scrubbing = editing
-                        if !editing { player.seek(position) }
-                    }.accessibilityLabel(String(localized: "Позиция воспроизведения"))
-                }
+                let samples = waveform?.url == player.waveformFile ? waveform?.amplitudes ?? [] : []
+                WaveformSeekBar(amplitudes: samples, duration: player.duration, elapsed: player.elapsed,
+                                scrubbing: $scrubbing, position: $position, seek: player.seek)
+                    .frame(height: 44)
                 HStack {
                     Text(timeLabel(scrubbing ? position : player.elapsed)).accessibilityIdentifier("player.elapsed")
                     Spacer()
-                    Text("−" + timeLabel(max(0, player.duration - (scrubbing ? position : player.elapsed))))
-                }.font(phone ? Theme.listeningMono(.caption) : .caption.monospacedDigit()).fontDesign(textDesign).foregroundStyle(Theme.secondary)
+                    Text(timeLabel(player.duration)).accessibilityIdentifier("player.duration")
+                }.font(Theme.listeningMono(.caption)).fontDesign(nil).foregroundStyle(Theme.secondary)
             }
         }
-        HStack {
-            Button { player.shuffle.toggle() } label: { Image(systemName: player.shuffle ? "shuffle.circle.fill" : "shuffle").frame(width: 44, height: 44).foregroundStyle(player.shuffle ? Theme.accent : Theme.primary) }
-                .accessibilityLabel(player.shuffle ? String(localized: "Выключить перемешивание") : String(localized: "Перемешивать"))
-                .accessibilityAddTraits(player.shuffle ? .isSelected : [])
-            Spacer()
+        HStack(spacing: 18) {
             Button { player.previous() } label: { stepIcon("backward.end.fill") }.accessibilityLabel(String(localized: "Предыдущий трек"))
-            Spacer()
             Button { player.toggle() } label: {
                 ZStack {
-                    Circle().fill(Theme.accent).frame(width: phone ? 64 : 72, height: phone ? 64 : 72)
+                    Circle().fill(Theme.accent).frame(width: phone ? 68 : 72, height: phone ? 68 : 72)
                     if player.isBuffering { ProgressView().tint(Theme.onAccent) }
                     else { Image(systemName: player.isPlaying ? "pause.fill" : "play.fill").font(.system(size: 29)).foregroundStyle(Theme.onAccent) }
                 }
             }.accessibilityLabel(player.isPlaying ? String(localized: "Пауза") : String(localized: "Воспроизвести"))
                 .accessibilityIdentifier("player.toggle")
-            Spacer()
             Button { player.advance() } label: { stepIcon("forward.end.fill") }.accessibilityLabel(String(localized: "Следующий трек")).accessibilityIdentifier("player.next")
-            Spacer()
-            Button { player.cycleRepeat() } label: {
-                Image(systemName: player.repeatMode == .one ? "repeat.1" : player.repeatMode == .all ? "repeat.circle.fill" : "repeat").frame(width: 44, height: 44).foregroundStyle(player.repeatMode == .off ? Theme.primary : Theme.accent)
-            }.accessibilityLabel(player.repeatMode == .off ? String(localized: "Повтор выключен") : player.repeatMode == .one ? String(localized: "Повтор одного трека") : String(localized: "Повтор всей очереди"))
-        }.buttonStyle(.plain)
-        if phone, !player.isLive, let next = player.queue.nextPosition(automatic: true) {
-            Button { modal = .queue } label: {
+        }.buttonStyle(.plain).padding(.vertical, 8)
+        if !player.isLive, let next = player.queue.nextPosition(automatic: true) {
+            Button(action: openQueue) {
                 HStack(spacing: 12) {
-                    Text(String(localized: "Далее")).font(Theme.listeningMono(.caption, weight: .semibold)).fontDesign(nil).foregroundStyle(Theme.accent)
-                    Text(player.queue.items[next].song.title).font(.subheadline.weight(.medium)).lineLimit(1)
+                    Text(String(localized: "Дальше").uppercased()).font(Theme.listeningMono(.caption2, weight: .semibold)).fontDesign(nil).foregroundStyle(Theme.accent)
+                    Text(player.queue.items[next].song.title).font(Theme.listeningMono(.subheadline, weight: .medium)).fontDesign(nil).lineLimit(1)
                     Spacer(minLength: 0)
                     Image(systemName: "chevron.right").font(.caption).foregroundStyle(Theme.secondary)
                 }.frame(minHeight: 44).contentShape(Rectangle())
             }.buttonStyle(.plain).accessibilityIdentifier("player.upNext")
                 .overlay(alignment: .top) { Divider() }
         }
+    }
+
+    private var playbackModes: some View {
+        HStack(spacing: 20) {
+            Button { player.shuffle.toggle() } label: {
+                Label(player.shuffle ? String(localized: "Выключить перемешивание") : String(localized: "Перемешивать"), systemImage: "shuffle")
+            }.accessibilityAddTraits(player.shuffle ? .isSelected : [])
+            Button { player.cycleRepeat() } label: {
+                Label(player.repeatMode == .off ? String(localized: "Повтор выключен") : player.repeatMode == .one ? String(localized: "Повтор одного трека") : String(localized: "Повтор всей очереди"),
+                      systemImage: player.repeatMode == .one ? "repeat.1" : "repeat")
+            }
+        }.font(.subheadline).frame(minHeight: 44)
     }
 
     private var utilities: some View {
@@ -591,75 +590,129 @@ struct PlayerView: View {
             SleepTimerMenu()
             Spacer()
             RoutePicker().frame(width: 44, height: 44).accessibilityLabel(String(localized: "Выбрать аудиоустройство"))
-            if !phone {
-                Spacer()
-                queueButton
-            }
         }.font(.title3).foregroundStyle(Theme.secondary)
+    }
+
+    /// Широкая очередь и полноэкранный плеер делят доступный размер окна, в том числе в Stage Manager.
+    private func playerPage(size: CGSize, wide: Bool) -> some View {
+        ScrollView {
+            VStack(spacing: phone ? 8 : 16) {
+                header
+                if wide {
+                    let artWidth = min(size.width * 0.40, size.height * 0.64, 510)
+                    HStack(alignment: .center, spacing: min(52, size.width * 0.04)) {
+                        VStack(spacing: 10) {
+                            artwork(size: artWidth)
+                            artworkMode
+                        }.frame(width: artWidth)
+                        VStack(spacing: 12) {
+                            listeningControls
+                            moreActions.frame(maxWidth: .infinity, alignment: .trailing)
+                        }.frame(maxWidth: 500)
+                    }.frame(maxWidth: .infinity, minHeight: max(0, size.height - 106))
+                } else if phone, size.width > size.height, !dynamicTypeSize.isAccessibilitySize {
+                    HStack(alignment: .top, spacing: 26) {
+                        VStack(spacing: 2) {
+                            artwork(size: min(size.width * 0.26, size.height * 0.48))
+                            artworkMode
+                            moreActions.frame(maxWidth: .infinity, alignment: .trailing)
+                        }.frame(width: size.width * 0.32)
+                        VStack(spacing: 8) { listeningControls }
+                    }
+                } else {
+                    VStack(spacing: phone ? 13 : 16) {
+                        artwork(size: stackedCover(in: size)).padding(.top, phone ? 8 : 0)
+                        artworkMode.padding(.bottom, 4)
+                        listeningControls
+                        moreActions.frame(maxWidth: .infinity, alignment: .trailing)
+                    }.frame(maxWidth: 550)
+                        .frame(maxWidth: .infinity, minHeight: phone ? nil : max(0, size.height - 110))
+                }
+            }.padding(.horizontal, phone ? 22 : 28).padding(.top, phone ? 8 : 14).padding(.bottom, 12)
+                .frame(minHeight: size.height, alignment: .top)
+        }.scrollBounceBehavior(.basedOnSize).background {
+            ZStack(alignment: .top) {
+                Theme.background
+                switch reduceTransparency ? .solid : appearance.playerBackground {
+                case .artwork:
+                    if let cover = player.current?.coverArt {
+                        Cover(id: cover, size: max(size.width, size.height))
+                            .saturation(0.80).frame(width: size.width, height: size.height).clipped()
+                            .opacity(0.58)
+                            .mask(LinearGradient(colors: [.white.opacity(0.95), .white.opacity(0.68), .white.opacity(0.26)],
+                                                 startPoint: .top, endPoint: .bottom))
+                    }
+                case .blur:
+                    Cover(id: player.current?.coverArt, size: max(size.width, size.height))
+                        .blur(radius: 20).opacity(0.22)
+                        .frame(width: size.width, height: size.height).clipped()
+                        .mask(LinearGradient(colors: [.white, .white.opacity(0.25)], startPoint: .top, endPoint: .bottom))
+                case .gradient:
+                    LinearGradient(colors: [Theme.accent.opacity(0.45), Theme.accent.opacity(0.12), .clear], startPoint: .top, endPoint: .bottom)
+                        .animation(.easeInOut(duration: 0.6), value: player.current?.id)
+                case .solid:
+                    EmptyView()
+                }
+            }.ignoresSafeArea().allowsHitTesting(false)
+        }
     }
 
     var body: some View {
         GeometryReader { geometry in
-            ScrollView {
-                VStack(spacing: phone ? 8 : 16) {
-                    header
-                    if phone, geometry.size.width > geometry.size.height, !dynamicTypeSize.isAccessibilitySize {
-                        HStack(alignment: .top, spacing: 26) {
-                            VStack(spacing: 2) {
-                                artwork(size: min(geometry.size.width * 0.26, geometry.size.height * 0.48))
-                                artworkMode
-                                VolumeSlider().frame(height: 30).accessibilityLabel(String(localized: "Громкость"))
-                                utilities
-                            }.frame(width: geometry.size.width * 0.32)
-                            VStack(spacing: 8) { listeningControls }
-                        }
-                    } else {
-                        artwork(size: coverSize(in: geometry))
-                        if phone { artworkMode }
-                        listeningControls
-                        VolumeSlider().frame(height: 30).accessibilityLabel(String(localized: "Громкость"))
-                        if !phone {
-                            Color.clear.frame(maxHeight: .infinity)
-                                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
-                                    slack = $0
-                                    updateReserved(cover: coverSize(in: geometry))
-                                }
-                        }
-                        utilities
+            let size = geometry.size
+            #if targetEnvironment(macCatalyst)
+            let wide = size.width >= 760 && !dynamicTypeSize.isAccessibilitySize
+            #else
+            let wide = !phone && size.width >= 700 && size.width > size.height && !dynamicTypeSize.isAccessibilitySize
+            #endif
+            let showingPanel = panelQueue
+            let docked = showingPanel && wide && size.width >= 950 && size.height >= 450
+            let floating = showingPanel && !docked
+            let queueWidth = docked ? min(370, max(294, size.width * 0.27)) : min(size.width, 420)
+            let mainWidth = docked ? size.width - queueWidth - 1 : size.width
+            ZStack(alignment: .trailing) {
+                playerPage(size: CGSize(width: mainWidth, height: size.height), wide: wide)
+                    .frame(width: mainWidth).frame(maxWidth: .infinity, alignment: .leading)
+                    .disabled(floating).accessibilityHidden(floating)
+                if floating {
+                    Color.black.opacity(0.38).ignoresSafeArea().onTapGesture { panelQueue = false }
+                        .accessibilityHidden(true)
+                }
+                if showingPanel {
+                    HStack(spacing: 0) {
+                        Divider().frame(width: 1)
+                        QueueView(onClose: { panelQueue = false }).frame(width: queueWidth)
+                    }.background(Theme.background)
+                        .accessibilityAddTraits(floating ? .isModal : [])
+                }
+            }
+            .modalOrPanel($modal) { which, close in
+                Group {
+                    switch which {
+                    case .queue:
+                        QueueView(onClose: close).presentationDetents([.height(min(590, 188 + CGFloat(min(7, player.queue.upcoming.count)) * 56)), .large])
+                            .presentationDragIndicator(.visible)
+                    case .playback:
+                        VStack(alignment: .leading, spacing: 16) {
+                            HStack {
+                                Text(String(localized: "Режим воспроизведения")).font(Theme.listeningMono(.title3, weight: .semibold)).fontDesign(nil)
+                                Spacer()
+                                Button(String(localized: "Готово"), action: close)
+                            }
+                            playbackModes
+                            VolumeSlider().frame(height: 44).accessibilityLabel(String(localized: "Громкость"))
+                            utilities
+                        }.padding(22).presentationDetents([.height(270), .large])
+                    case .lyrics: LyricsView(onClose: close)
+                    case .playlist: if let song = player.current { PlaylistPicker(songs: [song], onClose: close) }
+                    case .information: if let song = player.current { SongInformationView(song: song, onClose: close) }
                     }
-                }.padding(.horizontal, phone ? 22 : 28).padding(.top, phone ? 8 : 34).padding(.bottom, 12)
-                    // Natural height before the min-height frame; the cover is subtracted, the rest is what it must leave room for.
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
-                        guard !phone else { return }
-                        contentHeight = height
-                        updateReserved(cover: coverSize(in: geometry))
-                    }
-                    .frame(minHeight: geometry.size.height, alignment: .top)
-            }.scrollBounceBehavior(.basedOnSize).background {
-                ZStack(alignment: .top) {
-                    Theme.background
-                    switch reduceTransparency ? .solid : appearance.playerBackground {
-                    case .blur:
-                        if phone {
-                            Cover(id: player.current?.coverArt, size: max(geometry.size.width, geometry.size.height))
-                                .blur(radius: 20).opacity(0.22)
-                                .frame(width: geometry.size.width, height: geometry.size.height).clipped()
-                                .mask(LinearGradient(colors: [.white, .white.opacity(0.25)], startPoint: .top, endPoint: .bottom))
-                        } else {
-                            Cover(id: player.current?.coverArt, size: geometry.size.width).blur(radius: 90).opacity(0.35)
-                        }
-                    case .gradient:
-                        LinearGradient(colors: [Theme.accent.opacity(0.45), Theme.accent.opacity(0.12), .clear], startPoint: .top, endPoint: .bottom)
-                            .animation(.easeInOut(duration: 0.6), value: player.current?.id)
-                    case .solid:
-                        EmptyView()
-                    }
-                }.ignoresSafeArea().allowsHitTesting(false)
+                }.appStores(library, player, downloads)
             }
         }.foregroundStyle(Theme.primary)
-            .task(id: phone ? player.waveformFile : nil) {
+            .task(id: player.waveformFile) {
                 waveform = nil
-                guard phone, let url = player.waveformFile else { return }
+                guard let url = player.waveformFile else { return }
                 let worker = Task.detached(priority: .utility) { AudioEnvelope.read(url) }
                 let values = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
                 guard !Task.isCancelled, let values, url == player.waveformFile else { return }
@@ -671,24 +724,6 @@ struct PlayerView: View {
             }
             .sensoryFeedback(.impact(weight: .light), trigger: player.isPlaying) { _, _ in appearance.haptics }
             .sensoryFeedback(.selection, trigger: player.current?.id) { _, _ in appearance.haptics }
-            .inspector(isPresented: $sideQueue) {
-                QueueView(onClose: { sideQueue = false }).appStores(library, player, downloads)
-                    .inspectorColumnWidth(min: 280, ideal: 320, max: 400)
-            }
-            .modalOrPanel($modal) { which, close in
-                Group {
-                    switch which {
-                    case .queue:
-                        if phone {
-                            QueueView(onClose: close).presentationDetents([.fraction(0.78), .large])
-                                .presentationDragIndicator(.visible)
-                        } else { QueueView(onClose: close) }
-                    case .lyrics: LyricsView(onClose: close)
-                    case .playlist: if let song = player.current { PlaylistPicker(songs: [song], onClose: close) }
-                    case .information: if let song = player.current { SongInformationView(song: song, onClose: close) }
-                    }
-                }.appStores(library, player, downloads)
-            }
             .alert(String(localized: "Воспроизведение"), isPresented: Binding(get: { player.error != nil && modal == nil }, set: { if !$0 { player.error = nil } })) {
                 Button(String(localized: "Понятно")) { player.error = nil }
             } message: { Text(player.error ?? "") }
@@ -725,7 +760,6 @@ struct QueueView: View {
     var onClose: (() -> Void)?
     @State private var editMode: EditMode = .inactive
     @State private var removal: (before: PlaybackQueue, after: PlaybackQueue)?
-    private var phone: Bool { UIDevice.current.userInterfaceIdiom == .phone }
     private func close() { if let onClose { onClose() } else { dismiss() } }
     private func move(_ id: UUID, by distance: Int) {
         let upcoming = Array(player.queue.upcoming)
@@ -733,110 +767,123 @@ struct QueueView: View {
         player.moveUpcoming(from: IndexSet(integer: i), to: i + distance + (distance > 0 ? 1 : 0))
     }
 
-    var body: some View {
-        NavigationStack {
-            List {
-                if let entry = player.queue.current {
-                    if phone {
-                        Section {
-                            HStack(spacing: 12) {
-                                Cover(id: entry.song.coverArt, size: 52)
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(String(localized: "Сейчас играет"))
-                                        .font(Theme.listeningMono(.caption2, weight: .semibold)).fontDesign(nil).foregroundStyle(Theme.accent)
-                                    Text(entry.song.title).font(Theme.listeningMono(.subheadline, weight: .semibold)).fontDesign(nil).lineLimit(2)
-                                    if let artist = entry.song.artist { Text(artist).font(.caption).foregroundStyle(Theme.secondary).lineLimit(1) }
-                                }.frame(maxWidth: .infinity, alignment: .leading)
-                                Button { player.toggle() } label: {
-                                    Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                                        .frame(width: 44, height: 44).foregroundStyle(Theme.onAccent)
-                                        .background(Theme.accent, in: Circle())
-                                }.buttonStyle(.plain)
-                                    .accessibilityLabel(player.isPlaying ? String(localized: "Пауза") : String(localized: "Воспроизвести"))
-                                    .accessibilityIdentifier("queue.toggle")
-                            }.padding(12).background(Theme.raised, in: RoundedRectangle(cornerRadius: Theme.radius(14)))
-                                .songActions([entry.song])
-                                .listRowBackground(Color.clear).listRowSeparator(.hidden)
-                        }
-                    } else {
-                        Section(String(localized: "Сейчас играет")) { SongRow(song: entry.song) {}.listRowBackground(Theme.raised) }
-                    }
+    private func remove(_ ids: [UUID]) {
+        guard !ids.isEmpty else { return }
+        let before = player.queue
+        for id in ids { player.remove(id) }
+        removal = (before, player.queue)
+    }
+
+    private func command(_ label: String, icon: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon).font(.system(size: 12, weight: .semibold))
+                .frame(width: 44, height: 44).contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityLabel(label)
+    }
+
+    private var queueHeader: some View {
+        HStack(spacing: 4) {
+            Text(String(localized: "Очередь")).font(Theme.listeningMono(.title2, weight: .semibold)).fontDesign(nil)
+            Spacer(minLength: 0)
+            Menu {
+                Button(editMode.isEditing ? String(localized: "Завершить редактирование") : String(localized: "Изменить"),
+                       systemImage: "pencil") { editMode = editMode.isEditing ? .inactive : .active }
+                    .disabled(player.queue.upcoming.isEmpty)
+                Button { player.shuffle.toggle() } label: {
+                    Label(player.shuffle ? String(localized: "Выключить перемешивание") : String(localized: "Перемешивать"), systemImage: "shuffle")
                 }
-                Section {
-                    ForEach(player.queue.upcoming) { entry in
-                        HStack {
-                            SongRow(song: entry.song, isCurrent: false) { player.select(entry.id) }
-                                .accessibilityActions {
-                                    if entry.id != player.queue.upcoming.first?.id {
-                                        Button(String(localized: "Выше")) { move(entry.id, by: -1) }
-                                    }
-                                    if entry.id != player.queue.upcoming.last?.id {
-                                        Button(String(localized: "Ниже")) { move(entry.id, by: 1) }
-                                    }
-                                }
-                            if editMode.isEditing && player.queue.upcoming.count > 1 {
-                                Menu {
-                                    Button(String(localized: "Выше"), systemImage: "arrow.up") { move(entry.id, by: -1) }
-                                        .disabled(entry.id == player.queue.upcoming.first?.id)
-                                    Button(String(localized: "Ниже"), systemImage: "arrow.down") { move(entry.id, by: 1) }
-                                        .disabled(entry.id == player.queue.upcoming.last?.id)
-                                } label: { Image(systemName: "arrow.up.arrow.down") }
-                                    .buttonStyle(.borderless).accessibilityLabel(String(localized: "Порядок треков"))
-                                    .accessibilityIdentifier("queue.move.\(entry.song.id)")
-                            }
-                        }.listRowBackground(Theme.surface).listRowSeparatorTint(Theme.divider)
+                Button { player.cycleRepeat() } label: {
+                    Label(player.repeatMode == .off ? String(localized: "Повтор выключен") : player.repeatMode == .one ? String(localized: "Повтор одного трека") : String(localized: "Повтор всей очереди"),
+                          systemImage: player.repeatMode == .one ? "repeat.1" : "repeat")
+                }
+            } label: { Image(systemName: "ellipsis").frame(width: 44, height: 44).contentShape(Rectangle()) }
+                .accessibilityLabel(String(localized: "Режим воспроизведения")).accessibilityIdentifier("queue.more")
+            Button(action: close) {
+                Image(systemName: "xmark").frame(width: 42, height: 42)
+                    .background { Circle().strokeBorder(Theme.divider) }
+            }.accessibilityLabel(String(localized: "Готово")).accessibilityIdentifier("queue.close")
+        }.buttonStyle(.plain).padding(.horizontal, 16)
+    }
+
+    private func currentCard(_ entry: PlaybackQueue.Entry) -> some View {
+        HStack(spacing: 12) {
+            Cover(id: entry.song.coverArt, size: 52)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(String(localized: "В плеере")).font(Theme.listeningMono(.caption2, weight: .semibold)).fontDesign(nil)
+                    .fontDesign(nil).foregroundStyle(Theme.accent)
+                Text(entry.song.title).font(Theme.listeningMono(.subheadline, weight: .semibold)).fontDesign(nil).lineLimit(2)
+                if let artist = entry.song.artist { Text(artist).font(.caption).foregroundStyle(Theme.secondary).lineLimit(1) }
+            }.frame(maxWidth: .infinity, alignment: .leading)
+            Button { player.toggle() } label: {
+                Image(systemName: player.isPlaying ? "pause.fill" : "play.fill").frame(width: 44, height: 44)
+                    .foregroundStyle(Theme.onAccent).background(Theme.accent, in: Circle())
+            }.buttonStyle(.plain).accessibilityLabel(player.isPlaying ? String(localized: "Пауза") : String(localized: "Воспроизвести"))
+                .accessibilityIdentifier("queue.toggle")
+        }.padding(11).background(Theme.raised, in: RoundedRectangle(cornerRadius: 7))
+            .overlay { RoundedRectangle(cornerRadius: 7).strokeBorder(Theme.divider) }
+            .songActions([entry.song]).padding(.horizontal, 16)
+    }
+
+    private func row(_ entry: PlaybackQueue.Entry) -> some View {
+        HStack(spacing: 0) {
+            Button { player.select(entry.id) } label: {
+                HStack(spacing: 8) {
+                    Cover(id: entry.song.coverArt, size: 34)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(entry.song.title).font(Theme.listeningMono(.footnote, weight: .semibold)).fontDesign(nil).lineLimit(2)
+                        if let artist = entry.song.artist { Text(artist).font(.caption).foregroundStyle(Theme.secondary).lineLimit(1) }
                     }
+                }.frame(maxWidth: .infinity, minHeight: 54, alignment: .leading).contentShape(Rectangle())
+            }.buttonStyle(.plain).songActions([entry.song])
+            let first = entry.id == player.queue.upcoming.first?.id
+            let last = entry.id == player.queue.upcoming.last?.id
+            if editMode.isEditing {
+                if player.queue.upcoming.count > 1 {
+                    Menu {
+                        Button(String(localized: "Выше"), systemImage: "arrow.up") { move(entry.id, by: -1) }.disabled(first)
+                        Button(String(localized: "Ниже"), systemImage: "arrow.down") { move(entry.id, by: 1) }.disabled(last)
+                    } label: { Image(systemName: "arrow.up.arrow.down").frame(width: 44, height: 44) }
+                        .buttonStyle(.borderless).accessibilityLabel(String(localized: "Порядок треков"))
+                        .accessibilityIdentifier("queue.move.\(entry.song.id)")
+                }
+            } else {
+                command(String(localized: "Выше"), icon: "chevron.up") { move(entry.id, by: -1) }.disabled(first)
+                command(String(localized: "Ниже"), icon: "chevron.down") { move(entry.id, by: 1) }.disabled(last)
+                command(String(localized: "Удалить"), icon: "minus") { remove([entry.id]) }
+            }
+        }.listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 8))
+            .listRowBackground(Color.clear).listRowSeparatorTint(Theme.divider)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            queueHeader
+            if let current = player.queue.current { currentCard(current) }
+            HStack {
+                Text(player.queue.upcoming.isEmpty ? String(localized: "Дальше ничего нет") : String(localized: "Дальше"))
+                    .font(.headline)
+                Spacer()
+                if !player.queue.upcoming.isEmpty {
+                    Text(String(localized: "Треков: \(player.queue.upcoming.count)"))
+                        .font(Theme.listeningMono(.caption)).fontDesign(nil).foregroundStyle(Theme.secondary)
+                }
+            }.padding(.horizontal, 16).padding(.top, 3)
+            List {
+                ForEach(player.queue.upcoming) { entry in row(entry) }
                     .onMove { player.moveUpcoming(from: $0, to: $1) }
                     .onDelete { offsets in
-                        let upcoming = Array(player.queue.upcoming)
-                        let before = player.queue
-                        for index in offsets { player.remove(upcoming[index].id) }
-                        removal = (before, player.queue)
+                        let entries = Array(player.queue.upcoming)
+                        remove(offsets.compactMap { entries.indices.contains($0) ? entries[$0].id : nil })
                     }
-                } header: {
-                    HStack {
-                        Text(player.queue.upcoming.isEmpty ? String(localized: "Дальше ничего нет") : String(localized: "Далее"))
-                        if phone, !player.queue.upcoming.isEmpty {
-                            Spacer()
-                            Text(player.queue.upcoming.count, format: .number).monospacedDigit()
-                        }
-                    }
-                }
+            }.listStyle(.plain).scrollContentBackground(.hidden)
+                .environment(\.editMode, $editMode)
+            if let removal, removal.after == player.queue {
+                Button(String(localized: "Отменить удаление")) {
+                    player.undoRemoval(previous: removal.before, expected: removal.after)
+                    self.removal = nil
+                }.buttonStyle(.bordered).frame(maxWidth: .infinity)
             }
-            .listStyle(.plain).scrollContentBackground(.hidden).background(Theme.background)
-            .environment(\.editMode, $editMode)
-            .safeAreaInset(edge: .bottom) {
-                if let removal, removal.after == player.queue {
-                    Button(String(localized: "Отменить удаление")) {
-                        player.undoRemoval(previous: removal.before, expected: removal.after)
-                        self.removal = nil
-                    }.buttonStyle(.bordered).padding(6)
-                }
-            }
-            .navigationTitle(String(localized: "Очередь")).navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Menu {
-                        Button { player.shuffle.toggle() } label: {
-                            Label(player.shuffle ? String(localized: "Выключить перемешивание") : String(localized: "Перемешивать"),
-                                  systemImage: player.shuffle ? "shuffle.circle.fill" : "shuffle")
-                        }
-                        Button { player.cycleRepeat() } label: {
-                            Label(player.repeatMode == .off ? String(localized: "Повтор выключен") : player.repeatMode == .one ? String(localized: "Повтор одного трека") : String(localized: "Повтор всей очереди"),
-                                  systemImage: player.repeatMode == .one ? "repeat.1" : player.repeatMode == .all ? "repeat.circle.fill" : "repeat")
-                        }
-                    } label: { Image(systemName: "slider.horizontal.3") }
-                        .accessibilityLabel(String(localized: "Режим воспроизведения"))
-                }
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    Button { editMode = editMode.isEditing ? .inactive : .active } label: {
-                        Image(systemName: editMode.isEditing ? "checkmark.circle.fill" : "pencil")
-                    }.accessibilityLabel(editMode.isEditing ? String(localized: "Завершить редактирование") : String(localized: "Изменить"))
-                        .disabled(player.queue.upcoming.isEmpty)
-                    Button(String(localized: "Готово")) { close() }.accessibilityIdentifier("queue.close")
-                }
-            }
-        }
+        }.padding(.top, 14).padding(.bottom, 6).background(Theme.surface)
     }
 }
 

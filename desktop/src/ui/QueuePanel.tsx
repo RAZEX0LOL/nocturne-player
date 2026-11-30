@@ -14,7 +14,7 @@ export function QueuePanel({ onClose }: { onClose: () => void }) {
   return (
     <aside className="queue-panel content-layer flex w-80 shrink-0 flex-col border-l border-stroke">
       <div className="flex items-center justify-between px-4 py-3">
-        <h2 className="text-base font-semibold">{t('Очередь')}</h2>
+        <h2 className="room-queue-heading">{t('Очередь')}<small>{queue?.upcoming.length ?? 0}</small></h2>
         <button onClick={onClose} className="icon-btn shrink-0" title={t('Скрыть')} aria-label={t('Скрыть')}>
           <Icon name="close" size={12} />
         </button>
@@ -56,7 +56,7 @@ export function UpcomingList({ onDark = false }: { onDark?: boolean }) {
           if (insertAt !== undefined) store.moveInQueue(payload.source.indexes, insertAt)
           return
         }
-        store.insertIntoQueue(payload.songs, insertAt)
+        store.insertIntoQueue(payload.songs, insertAt, payload.origins)
       }),
     [listKey],
   )
@@ -72,7 +72,7 @@ export function UpcomingList({ onDark = false }: { onDark?: boolean }) {
           data-drop-list={listKey}
           onMouseDown={(event) => {
             if ((event.target as HTMLElement).closest('[data-no-drag]')) return
-            beginDrag(event, () => ({ songs: [entry.song], source: { list: listKey, indexes: [offset] } }))
+            beginDrag(event, () => ({ songs: [entry.song], origins: [entry.origin], source: { list: listKey, indexes: [offset] } }))
           }}
           className={`list-row group relative flex items-center rounded-[var(--radius-control)] ${line(offset) ? 'drop-before' : ''} ${
             line(offset + 1) && offset === upcoming.length - 1 ? 'drop-after' : ''

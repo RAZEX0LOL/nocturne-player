@@ -89,13 +89,17 @@ class LifecycleStorageTest {
 
     @Test fun restoredQueueKeepsDuplicateEntryAndSubmittedSession() {
         val snapshots = QueueSnapshots(context)
-        val queue = PlaybackQueue(listOf(Song("same", "First"), Song("other", "Other"), Song("same", "Third")), 2, false)
+        val songs = listOf(Song("same", "First"), Song("other", "Other"), Song("same", "Third"))
+        val source = app.nocturne.core.CollectionTrack("playlist", "p", "Mix", 1)
+        val queue = PlaybackQueue(songs, 2, false, listOf(null, null, source))
         val session = ListeningSession("a", "same", "play", 1000, true)
         snapshots.save(QueueSnapshots.Snapshot("a", queue.natural.map { it.song }, "same", false, PlaybackQueue.Repeat.off, 151000, 1000, true, session, queue.snapshot()))
         val restored = requireNotNull(QueueSnapshots(context).load())
         val restoredQueue = PlaybackQueue.restore(requireNotNull(restored.queueState))
         assertEquals(2, restoredQueue.position)
         assertEquals("Third", restoredQueue.current?.song?.title)
+        assertEquals(source, restoredQueue.current?.source)
+        assertEquals(2, restoredQueue.current?.source?.row(songs, "same"))
         assertEquals(session, restored.listening)
         assertNull(restored.listening?.claim("a", 300.0, 151.0))
         snapshots.clear()

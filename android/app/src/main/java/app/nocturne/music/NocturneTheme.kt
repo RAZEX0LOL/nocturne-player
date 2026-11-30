@@ -13,14 +13,29 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.ColorUtils
 
+internal val ListeningMono = androidx.compose.ui.text.font.FontFamily(
+    androidx.compose.ui.text.font.Font(R.font.jetbrains_mono_regular),
+    androidx.compose.ui.text.font.Font(R.font.jetbrains_mono_semibold, androidx.compose.ui.text.font.FontWeight.SemiBold),
+)
+
+private val listeningTypography = Typography().let { base ->
+    base.copy(
+        headlineLarge = base.headlineLarge.copy(fontFamily = ListeningMono),
+        headlineMedium = base.headlineMedium.copy(fontFamily = ListeningMono),
+        headlineSmall = base.headlineSmall.copy(fontFamily = ListeningMono),
+        titleLarge = base.titleLarge.copy(fontFamily = ListeningMono),
+        titleSmall = base.titleSmall.copy(fontFamily = ListeningMono),
+    )
+}
+
 internal data class Palette(
     val background: Color, val surface: Color, val raised: Color, val ink: Color,
     val muted: Color, val line: Color, val onAccent: Color, val dark: Boolean,
 )
 
 internal val DarkPalette = Palette(
-    Color(0xFF151720), Color(0xFF1D202C), Color(0xFF292C3A), Color(0xFFF3F4FB),
-    Color(0xFFB2B7CA), Color(0xFF373B4B), Color(0xFF111329), dark = true,
+    Color(0xFF0D1016), Color(0xFF151A23), Color(0xFF222A37), Color(0xFFF4F5FA),
+    Color(0xFFB6BFCD), Color(0xFF2E3848), Color(0xFF111830), dark = true,
 )
 internal val OledPalette = DarkPalette.copy(background = Color.Black, surface = Color(0xFF101119))
 internal val LightPalette = Palette(
@@ -64,7 +79,9 @@ private fun mixRgb(first: Int, second: Int, ratio: Double): Int {
 internal fun customAccentColor(rgb: Int, palette: Palette): Color {
     val input = rgb or 0xFF000000.toInt()
     val endpoint = if (palette.dark) AndroidColor.WHITE else AndroidColor.BLACK
-    val surfaces = listOf(palette.background, palette.surface, palette.raised)
+    // Эталонные тонированные поверхности общие с iOS и Desktop, чтобы выбранный HEX выглядел одинаково на всех устройствах.
+    val surfaces = if (palette.dark) listOf(Color(0xFF151720), Color(0xFF1D202C), Color(0xFF292C3A))
+        else listOf(palette.background, palette.surface, palette.raised)
     for (step in 0..50) {
         val candidate = mixRgb(input, endpoint, step / 50.0)
         if (surfaces.all { ColorUtils.calculateContrast(candidate, mixRgb(it.toArgb(), candidate, .14)) >= 4.55 }) {
@@ -141,6 +158,6 @@ internal fun customAccentColor(rgb: Int, palette: Palette): Color {
         extraLarge = RoundedCornerShape((28 * corners.scale).dp),
     )
     CompositionLocalProvider(LocalPalette provides palette, LocalCornerScale provides corners.scale) {
-        MaterialTheme(colorScheme = scheme, shapes = shapes, content = content)
+        MaterialTheme(colorScheme = scheme, typography = listeningTypography, shapes = shapes, content = content)
     }
 }

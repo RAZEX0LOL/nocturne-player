@@ -27,6 +27,82 @@ class NavigationTest {
     }
     @get:Rule(order = 1) val compose = createAndroidComposeRule<MainActivity>()
 
+    private fun saveListeningScreenshot(name: String) {
+        compose.waitForIdle()
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val file = File(instrumentation.targetContext.getExternalFilesDir(null), "listening-$name.png")
+        file.outputStream().use { instrumentation.uiAutomation.takeScreenshot().compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
+
+    @Test fun listeningRoomReturnsToDuplicateAfterQueueMove() {
+        val model = compose.runOnIdle { ViewModelProvider(compose.activity)[MusicViewModel::class.java] }
+        val host = InstrumentationRegistry.getArguments().getString("mockServer", "http://10.0.2.2:4533")
+        val route = "listening-" + java.util.UUID.randomUUID()
+        compose.runOnIdle { model.connect("$host/$route", "test", "demo") {} }
+        compose.waitUntil(120_000) { model.client?.credentials?.server?.toString()?.contains(route) == true && model.libraryCheckedAt != null && !model.loading }
+        val api = model.client!!
+        val ids = listOf("t0", "t1", "t0", "t2")
+        val playlist = runBlocking {
+            val name = "Late Night " + route.takeLast(5)
+            api.createPlaylist(name, ids)
+            api.playlists().single { it.name == name }
+        }
+        compose.runOnIdle { model.openPlaylist(playlist) }
+        compose.waitUntil(10_000) { model.detail?.songs?.size == 4 }
+        compose.onNodeWithText(tr("Слушать")).performScrollTo().performClick()
+        compose.waitUntil(15_000) { model.playback.playing && model.playback.position > 0 }
+        compose.runOnIdle { assertEquals(ids, model.playback.queue.map { it.id }); model.toggle() }
+        compose.onNodeWithTag("tab_2").performClick()
+        compose.onNodeWithTag("mini_player").performClick()
+        compose.onNodeWithTag("art_cover").performClick().assertIsSelected()
+        compose.onNodeWithTag("art_record").performClick().assertIsSelected()
+        compose.onNodeWithContentDescription(tr("Позиция воспроизведения"))
+            .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.SetProgress) { set -> set(5000f) }
+        compose.waitUntil(10_000) { model.playback.position in 4500..6000 }
+        compose.onNodeWithContentDescription(tr("Очередь")).performClick()
+        val inspector = compose.activity.resources.configuration.run { screenWidthDp >= 900 && screenWidthDp > screenHeightDp }
+        InstrumentationRegistry.getArguments().getString("layout")?.let { assertEquals(it == "tablet", inspector) }
+        compose.onNodeWithTag(if (inspector) "queue_inspector" else "queue_sheet").assertIsDisplayed()
+        compose.onNodeWithTag("queue_options_1").performClick()
+        compose.onNodeWithText(tr("Ниже")).performClick()
+        compose.waitUntil(10_000) { model.playback.queue.map { it.id } == listOf("t0", "t0", "t1", "t2") }
+        saveListeningScreenshot(if (inspector) "tablet-queue" else "phone-queue")
+        compose.onNodeWithTag("queue_song_1").performClick()
+        compose.waitUntil(15_000) { model.playback.source?.occurrence == 1 }
+        compose.onNodeWithTag("close_queue").performClick()
+        compose.onNodeWithTag("player_source").performScrollTo().performClick()
+        compose.waitUntil(10_000) { model.focusOnSource == null && model.detail?.id == playlist.id && model.detail?.loading == false }
+        compose.onNodeWithTag("song_entry_2").assertIsDisplayed()
+        compose.onNode(hasTestTag("song_entry_2") and hasContentDescription(tr("Текущий трек"))).assertExists()
+        saveListeningScreenshot(if (inspector) "tablet-source" else "phone-source")
+    }
+
+    @Test fun libraryRefreshReportsLastSuccessfulSingleAlbumCheck() {
+        val model = compose.runOnIdle { ViewModelProvider(compose.activity)[MusicViewModel::class.java] }
+        val host = InstrumentationRegistry.getArguments().getString("mockServer", "http://10.0.2.2:4533")
+        val route = "catalog-" + java.util.UUID.randomUUID()
+        fun command(action: String) {
+            val connection = java.net.URL("$host/__test/$action/$route").openConnection() as java.net.HttpURLConnection
+            try { connection.requestMethod = "POST"; assertEquals(200, connection.responseCode) } finally { connection.disconnect() }
+        }
+        compose.runOnIdle { model.connect("$host/$route", "test", "demo") {} }
+        compose.waitUntil(120_000) { model.client?.credentials?.server?.toString()?.contains(route) == true && model.libraryCheckedAt != null && !model.loading }
+        val checked = model.libraryCheckedAt!!
+        val initial = model.recentSongs.map { it.id }
+        assertEquals(3, initial.size)
+        command("album-offline")
+        compose.runOnIdle { model.refresh() }
+        compose.waitUntil(30_000) { model.refreshFailed && !model.loading }
+        assertEquals(checked, model.libraryCheckedAt)
+        assertEquals(initial, model.recentSongs.map { it.id })
+        compose.onNodeWithTag("library_status").assertExists()
+        command("online")
+        command("append-album-track")
+        compose.runOnIdle { model.refresh() }
+        compose.waitUntil(30_000) { !model.refreshFailed && !model.loading && (model.libraryCheckedAt ?: 0) > checked }
+        assertTrue(model.recentSongs.any { it.id == "s9" })
+    }
+
     @Test fun playlistListenKeepsOrderAndShuffleIsExplicit() {
         fun waitText(value: String) {
             compose.waitUntil(15_000) { compose.onAllNodesWithText(value).fetchSemanticsNodes(atLeastOneRootRequired = false).isNotEmpty() }
@@ -281,17 +357,29 @@ class NavigationTest {
     }
 
     @Test fun demoLibraryAlbumAndSearch() {
+        val demo = compose.runOnIdle { ViewModelProvider(compose.activity)[MusicViewModel::class.java] }
+        compose.runOnIdle { demo.settings.chooseLanguage(AppLanguage.ru); demo.showConnect() }
         compose.waitUntil(15_000) { compose.onAllNodesWithText(tr("Подключиться")).fetchSemanticsNodes(atLeastOneRootRequired = false).isNotEmpty() }
         compose.onNodeWithText(tr("Подключиться")).assertIsNotEnabled()
         compose.onNodeWithText(tr("Посмотреть демоверсию")).performScrollTo().performClick()
         compose.onNodeWithText(tr("Недавно добавлено")).assertIsDisplayed()
-        compose.onNodeWithTag("tab_1").performClick()
-        compose.onNodeWithText(tr("Альбомы")).assertIsDisplayed().performClick()
-        compose.waitUntil(10_000) { compose.onAllNodesWithText("Параллели").fetchSemanticsNodes().isNotEmpty() }
-        compose.onNodeWithText("Параллели").performClick()
-        compose.onNodeWithText(tr("Слушать")).performClick()
-        compose.onNodeWithText(tr("Это демомедиатека. Подключи Navidrome, чтобы слушать свою музыку.")).assertIsDisplayed()
-        compose.onNodeWithText(tr("Понятно")).performClick()
+        compose.onNodeWithTag("recent_albums").assertIsDisplayed()
+        compose.onNodeWithTag("featured_play").performClick()
+        compose.waitUntil(15_000) { demo.playback.playing && demo.playback.position > 0 }
+        compose.runOnIdle { demo.toggle() }
+        saveListeningScreenshot("demo-home")
+        compose.onNodeWithTag("featured_open").performClick()
+        compose.onNodeWithText(tr("Слушать")).assertIsDisplayed()
+        saveListeningScreenshot("demo-album")
+        val audio = File(requireNotNull(demo.waveformPath(requireNotNull(demo.playback.current))))
+        assertTrue(runBlocking { localWaveform(audio) }?.any { it > .05f } == true)
+        compose.onNodeWithTag("mini_player").performClick()
+        compose.onNodeWithTag("art_cover").performClick().assertIsSelected()
+        compose.onNodeWithTag("art_record").performClick().assertIsSelected()
+        compose.waitForIdle()
+        saveListeningScreenshot("demo-record")
+        compose.onNodeWithTag("player_source").performScrollTo().performClick()
+        compose.onNodeWithTag("song_entry_0").assertIsDisplayed()
         compose.onNodeWithTag("tab_2").performClick()
         compose.onNode(hasSetTextAction()).performTextInput("Afterglow")
         compose.waitUntil(10_000) { compose.onAllNodesWithText(tr("Треки")).fetchSemanticsNodes().isNotEmpty() }

@@ -104,6 +104,8 @@ class NavidromeClient(
         while (true) {
             try {
                 val response = perform(endpoint, parameters, repeated)
+                val container = when (endpoint) { "getAlbumList2" -> "albumList2"; "getAlbum" -> "album"; else -> null }
+                if (container != null && response[container] !is JsonObject) throw MusicException("Сервер вернул неожиданный ответ.")
                 cached?.write(key, response)
                 return response
             } catch (failure: NetworkFailure) {
@@ -141,8 +143,8 @@ class NavidromeClient(
             }
         })
     }
-    suspend fun albums(type: String = "newest", offset: Int = 0): List<Album> =
-        request("getAlbumList2", mapOf("type" to type, "size" to "40", "offset" to "$offset"))
+    suspend fun albums(type: String = "newest", offset: Int = 0, allowCachedFallback: Boolean = true): List<Album> =
+        request("getAlbumList2", mapOf("type" to type, "size" to "40", "offset" to "$offset"), allowCachedFallback = allowCachedFallback)
             .obj("albumList2").objects("album").map(::album)
     fun cachedSongs(albumId: String) = cache?.read(cacheKey("getAlbum", mapOf("id" to albumId)))?.obj("album")?.objects("song")?.map(::song)
     suspend fun songs(albumId: String, allowCachedFallback: Boolean = true) = request("getAlbum", mapOf("id" to albumId), allowCachedFallback = allowCachedFallback).obj("album").objects("song").map(::song)

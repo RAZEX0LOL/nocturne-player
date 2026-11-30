@@ -10,7 +10,7 @@ export type ThemeMode = 'system' | 'dark' | 'black' | 'light'
 export type ResolvedTheme = 'dark' | 'black' | 'light'
 
 export const accentPresets = {
-  indigo: { dark: '#9698FF', light: '#514BCA' },
+  indigo: { dark: '#A6ADFF', light: '#514BCA' },
   cobalt: { dark: '#7EACFF', light: '#2855B6' },
   iris: { dark: '#B59AFF', light: '#6D3FB2' },
 } as const
@@ -20,7 +20,7 @@ export type AccentPreset = keyof typeof accentPresets
 export function presetAccent(preset: AccentPreset, theme: ResolvedTheme): Accent {
   const light = theme === 'light'
   const fill = accentPresets[preset][light ? 'light' : 'dark']
-  return { fill, text: fill, onFill: light ? '#ffffff' : '#111329' }
+  return { fill, text: fill, onFill: light ? '#ffffff' : preset === 'indigo' ? '#111830' : '#111329' }
 }
 
 export function resolveTheme(mode: ThemeMode, systemDark: boolean): ResolvedTheme {

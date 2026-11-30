@@ -12,12 +12,12 @@ import app.nocturne.core.qualityForNetwork
 
 /** Имена сохраняются в настройках, включая пресеты из предыдущих выпусков. */
 enum class AccentTheme(val title: String, val color: Long, val light: Long? = null) {
-    indigo("Индиго", 0xFF9698FF, 0xFF514BCA),
+    indigo("Индиго", 0xFFA6ADFF, 0xFF514BCA),
     cobalt("Кобальт", 0xFF7EACFF, 0xFF2855B6),
     iris("Ирис", 0xFFB59AFF, 0xFF6D3FB2),
     custom("Свой цвет", 0xFF9698FF),
-    cover("Из обложки", 0xFF9698FF, 0xFF514BCA),
-    system("Системный акцент", 0xFF9698FF, 0xFF514BCA),
+    cover("Из обложки", 0xFFA6ADFF, 0xFF514BCA),
+    system("Системный акцент", 0xFFA6ADFF, 0xFF514BCA),
     violet("Фиолетовый", 0xFFA78BFA),
     mint("Мятный", 0xFF5EEAD4),
     dawn("Рассвет", 0xFFFDA4AF),
@@ -100,6 +100,10 @@ class Settings(context: Context) {
     }
     var corners by mutableStateOf(enum(store.getString("appearance.corners", null), Corners.normal))
         private set
+    var recordArtwork by mutableStateOf(store.getBoolean("appearance.recordArtwork", true))
+        private set
+    fun chooseRecordArtwork(value: Boolean) { recordArtwork = value; store.edit().putBoolean("appearance.recordArtwork", value).apply() }
+
     var playerBackground by mutableStateOf(enum(store.getString("appearance.playerBackground", null), PlayerBackground.solid))
         private set
     /** Текст песни: размер (1 — обычный) и строки по центру. */

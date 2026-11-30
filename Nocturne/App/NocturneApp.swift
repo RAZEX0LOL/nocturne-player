@@ -28,6 +28,7 @@ struct RootView: View {
     @State private var settings = false
     @State private var fullPlayer = false
     @State private var pendingPlaylist: PlaylistReturn?
+    @State private var pendingAlbum: Album?
     @State private var libraryPath = NavigationPath()
     @State private var selectedTab = 0
     @State private var downloadsNavigation = 0
@@ -128,15 +129,19 @@ struct RootView: View {
         .sheet(item: $player.informationSong) { SongInformationView(song: $0).appStores(library, player, downloads) }
         .sheet(isPresented: $settings) { SettingsView().appStores(library, player, downloads) }
         .addMusicPresenter()
-        .sheet(isPresented: $fullPlayer, onDismiss: finishPlaylistReturn) {
-            PlayerView(openSourcePlaylist: {
+        .presentPlayer(isPresented: $fullPlayer, onDismiss: finishPlayerNavigation) {
+            PlayerView(onClose: { fullPlayer = false }, openAlbum: { album in
+                pendingAlbum = album
+                fullPlayer = false
+            }, openSourcePlaylist: {
                 guard let track = player.queue.current?.playlistTrack, player.sourcePlaylist(in: library) != nil else { return }
                 pendingPlaylist = PlaylistReturn(track: track)
                 fullPlayer = false
-            }).presentationDragIndicator(.visible).appStores(library, player, downloads)
+            }).appStores(library, player, downloads)
         }
         .onChange(of: library.client?.credentials.account) { _, _ in
             pendingPlaylist = nil
+            pendingAlbum = nil
             libraryPath = NavigationPath()
         }
         .alert(String(localized: "Воспроизведение"), isPresented: Binding(get: { player.error != nil && !fullPlayer && player.informationSong == nil }, set: { if !$0 { player.error = nil } })) {
@@ -150,10 +155,22 @@ struct RootView: View {
         .animation(.spring(duration: 0.3), value: player.notice)
     }
 
-    private func finishPlaylistReturn() {
+    private func finishPlayerNavigation() {
+        if let album = pendingAlbum {
+            pendingAlbum = nil
+            #if targetEnvironment(macCatalyst)
+            macSection = .library(.albums)
+            #else
+            selectedTab = 1
+            #endif
+            libraryPath = NavigationPath([album])
+            return
+        }
         guard let destination = pendingPlaylist else { return }
         pendingPlaylist = nil
-        #if !targetEnvironment(macCatalyst)
+        #if targetEnvironment(macCatalyst)
+        macSection = .library(.playlists)
+        #else
         selectedTab = 1
         #endif
         libraryPath = NavigationPath([destination])
@@ -168,6 +185,7 @@ struct RootView: View {
                 Button(String(localized: "Загрузки")) {
                     UserDefaults.standard.set(LibraryView.Category.downloads.rawValue, forKey: "library.category")
                     #if targetEnvironment(macCatalyst)
+                    libraryPath = NavigationPath()
                     macSection = .library(.downloads)
                     #else
                     libraryPath = NavigationPath()
@@ -201,9 +219,13 @@ struct RootView: View {
 
     private func tabs(nativeAccessory: Bool) -> some View {
         TabView(selection: $selectedTab) {
-            NavigationStack { HomeView(settings: $settings) }
+            NavigationStack { HomeView(settings: $settings, openLibrary: {
+                UserDefaults.standard.set(LibraryView.Category.albums.rawValue, forKey: "library.category")
+                libraryPath = NavigationPath()
+                selectedTab = 1
+            }, openQueue: openSideQueue) }
                 .safeAreaInset(edge: .bottom, spacing: 0) { legacyMiniPlayer(enabled: !nativeAccessory) }
-                .tabItem { Label(String(localized: "Главная"), systemImage: "house.fill") }.tag(0)
+                .tabItem { Label(String(localized: "Обзор"), systemImage: "house") }.tag(0)
             NavigationStack(path: $libraryPath) {
                 LibraryView().navigationDestination(for: PlaylistReturn.self) { $0.destination(in: library) }
             }.id(downloadsNavigation)
@@ -221,6 +243,20 @@ struct RootView: View {
         }
     }
     #endif
+}
+
+private extension View {
+    @ViewBuilder func presentPlayer<Content: View>(isPresented: Binding<Bool>, onDismiss: @escaping () -> Void,
+                                                   @ViewBuilder content: @escaping () -> Content) -> some View {
+        #if targetEnvironment(macCatalyst)
+        // Встроенный в окно плеер получает его настоящую ширину и сохраняет единственное окно Mac.
+        self.disabled(isPresented.wrappedValue).accessibilityHidden(isPresented.wrappedValue)
+            .overlay { if isPresented.wrappedValue { content().background(Theme.background) } }
+            .onChange(of: isPresented.wrappedValue) { _, shown in if !shown { onDismiss() } }
+        #else
+        fullScreenCover(isPresented: isPresented, onDismiss: onDismiss, content: content)
+        #endif
+    }
 }
 
 private struct PlaylistReturn: Hashable {
@@ -268,7 +304,7 @@ struct MacLibraryShell: View {
                     NavigationStack(path: $path) {
                         Group {
                             switch section {
-                            case .home: HomeView(settings: $settings)
+                            case .home: HomeView(settings: $settings, openLibrary: { section = .library(.albums) }, openQueue: { showingQueue = true; if !canShowBothPanels { showingSidebar = false } })
                             case .search: SearchView()
                             case .library(let category): LibraryView(categoryOverride: category)
                             case .playlist(let id):
@@ -301,9 +337,8 @@ struct MacLibraryShell: View {
             MacPlayerBar(openQueue: { showingQueue.toggle() }, open: openPlayer)
         }
         .background(Theme.background)
-        .onChange(of: section) { _, _ in path = NavigationPath() }
         .onChange(of: library.playlists.map(\.id)) { _, ids in
-            if case .playlist(let id) = section, !ids.contains(id) { section = .library(.playlists) }
+            if case .playlist(let id) = section, !ids.contains(id) { path = NavigationPath(); section = .library(.playlists) }
         }
         .task {
             for scene in UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }) {
@@ -330,20 +365,23 @@ struct MacLibraryShell: View {
                 Button { if !path.isEmpty { path.removeLast() } } label: {
                     Image(systemName: "chevron.left").frame(width: 28, height: 36)
                 }.disabled(path.isEmpty).accessibilityLabel(String(localized: "Назад"))
-                Text("NOCTURNE PLAYER").font(.system(size: 12, weight: .bold)).tracking(2).foregroundStyle(Theme.secondary)
+                Text("NOCTURNE PLAYER").font(Theme.listeningMono(.caption, weight: .semibold)).fontDesign(nil)
+                    .tracking(2).foregroundStyle(Theme.secondary)
                 Spacer(minLength: 0)
             }.padding(.horizontal, 10).padding(.top, 8).padding(.bottom, 10)
             ScrollView {
                 VStack(alignment: .leading, spacing: 3) {
-                    navigationButton(.home, String(localized: "Главная"), "house", id: "home")
+                    navigationButton(.home, String(localized: "Обзор"), "house", id: "home")
                         .keyboardShortcut("1", modifiers: .command)
                     navigationButton(.search, String(localized: "Поиск"), "magnifyingglass", id: "search")
                         .keyboardShortcut("f", modifiers: .command)
                     navigationButton(.library(.device), String(localized: "На компьютере"), "desktopcomputer", id: "device")
                     if library.client != nil || library.isDemo {
                         navigationButton(.library(.downloads), String(localized: "Загрузки"), "arrow.down.circle", id: "downloads")
-                        if !library.isOffline {
+                        if !library.isOffline || !library.albums.isEmpty {
                             navigationButton(.library(.albums), String(localized: "Альбомы"), "square.stack", id: "albums")
+                        }
+                        if !library.isOffline {
                             navigationButton(.library(.artists), String(localized: "Артисты"), "person.2", id: "artists")
                         }
                         navigationButton(.library(.playlists), String(localized: "Плейлисты"), "music.note.list", id: "playlists")
@@ -391,7 +429,7 @@ struct MacLibraryShell: View {
     }
 
     private func navigationButton(_ destination: MacSection, _ title: String, _ icon: String, id: String) -> some View {
-        Button { section = destination } label: {
+        Button { path = NavigationPath(); section = destination } label: {
             sidebarLabel(title, icon)
                 .foregroundStyle(section == destination ? Theme.accent : Theme.primary)
                 .background(section == destination ? Theme.accent.opacity(0.14) : .clear, in: RoundedRectangle(cornerRadius: Theme.radius(8)))

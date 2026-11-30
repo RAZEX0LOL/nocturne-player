@@ -1,6 +1,9 @@
 package app.nocturne.music
 
 import java.util.Locale
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 
 /**
  * Язык интерфейса. Ключ — русская строка, как в каталоге на iPhone: исходный текст остаётся
@@ -10,6 +13,24 @@ import java.util.Locale
  * Подстановки помечаются фигурными скобками: `tr("Треков: {n}", "n" to 12)`.
  */
 private val english = mapOf(
+    "Недавно слушали" to "Recently played",
+    "Из медиатеки" to "From your library",
+    "Открыть очередь" to "Open queue",
+    "Управлять очередью" to "Manage queue",
+    "На очереди" to "Up next",
+    "Нет доступных треков" to "No tracks are available",
+    "Пауза" to "Pause",
+    "Открыть альбом" to "Open album",
+    "Обновление медиатеки…" to "Refreshing library…",
+    "Нет свежих данных" to "Library has not been checked yet",
+    "Не удалось обновить медиатеку" to "Could not refresh the library",
+    "Трека больше нет в этом списке" to "This track is no longer in this collection",
+    "Из плейлиста «{name}»" to "From playlist “{name}”",
+    "Из альбома «{name}»" to "From album “{name}”",
+    "Пластинка" to "Record",
+    "Обложка" to "Cover",
+    "Выше" to "Move up",
+    "Ниже" to "Move down",
     "Повторить импорт: {n}" to "Retry import: {n}",
     "Добавлено {added} · Уже есть {duplicates} · Ошибок {failed}" to "Added {added} · Already on device {duplicates} · Failed {failed}",
     "Треки альбома" to "Album tracks",
@@ -328,7 +349,7 @@ private val english = mapOf(
  */
 enum class AppLanguage(val title: String) { system("Как в системе"), ru("Русский"), en("English") }
 
-@Volatile internal var appLanguage: AppLanguage = AppLanguage.system
+internal var appLanguage: AppLanguage by mutableStateOf(AppLanguage.system)
 
 private val useEnglish: Boolean
     get() = when (appLanguage) {

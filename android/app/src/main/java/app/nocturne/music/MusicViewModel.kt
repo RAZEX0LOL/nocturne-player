@@ -44,17 +44,22 @@ internal data class Playback(
     val repeat: PlaybackQueue.Repeat = PlaybackQueue.Repeat.off,
     val queue: List<Song> = emptyList(),
     val index: Int = 0,
+    val source: CollectionTrack? = null,
 )
 
 internal class MusicViewModel(application: Application) : AndroidViewModel(application) {
     var client: NavidromeClient? by mutableStateOf(null); private set
     var demo by mutableStateOf(false); private set
+    private var demoFiles by mutableStateOf<Map<Int, String>>(emptyMap())
+    val demoReady: Boolean get() = !demo || demoFiles.isNotEmpty()
+    private fun demoPath(song: Song) = if (demo && song.id.startsWith("demo-")) song.id.substringAfterLast('-').toIntOrNull()?.let(demoFiles::get) else null
     /** Сервер сохранён, но недоступен: играем то, что на телефоне. */
     var offline by mutableStateOf(false); private set
     /** Человек выбрал обходиться без сервера вовсе. */
     var onDeviceOnly by mutableStateOf(false); private set
 
     var albums by mutableStateOf(emptyList<Album>()); private set
+    var recentlyPlayed by mutableStateOf<Album?>(null); private set
     var favorites by mutableStateOf(emptyList<Album>()); private set
     var starred by mutableStateOf(emptyList<Song>()); private set
     var artists by mutableStateOf(emptyList<Artist>()); private set
@@ -74,10 +79,34 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
     var failedDownloads by mutableStateOf(emptySet<String>()); private set
     var downloadsFull by mutableStateOf(false); private set
     var pinnedIds by mutableStateOf(emptySet<String>()); private set
+    var libraryCheckedAt by mutableStateOf<Long?>(null); private set
+    var refreshFailed by mutableStateOf(false); private set
+    private fun libraryTimeKey(api: NavidromeClient) = "catalog-time:" + accountHash(api.credentials.account)
+    var featuredLoading by mutableStateOf(false); private set
     var recentSongs by mutableStateOf(emptyList<Song>()); private set
     var importFailures by mutableStateOf(emptyList<Uri>()); private set
     var searchFailed by mutableStateOf(false); private set
     var detail by mutableStateOf<Detail?>(null); private set
+    var focusOnSource by mutableStateOf<Pair<CollectionTrack, String>?>(null); private set
+    val playbackSource: CollectionTrack?
+        get() {
+            playback.source?.let { return it }
+            val song = playback.current ?: return null
+            val album = song.albumId?.takeIf { it.isNotBlank() } ?: return null
+            return if ((client != null || demo) && song.album.isNotBlank()) CollectionTrack("album", album, song.album, 0) else null
+        }
+    fun finishSourceFocus() { focusOnSource = null }
+    fun openPlaybackSource() {
+        val source = playbackSource ?: return
+        val song = playback.current ?: return
+        clearDetails()
+        when (source.kind) {
+            "playlist" -> openPlaylist(playlists.firstOrNull { it.id == source.collectionId } ?: Playlist(source.collectionId, source.title))
+            "album" -> openAlbum(albums.firstOrNull { it.id == source.collectionId } ?: Album(source.collectionId, source.title, song.artist, song.coverArt))
+            else -> return
+        }
+        focusOnSource = source to song.id
+    }
     var search by mutableStateOf(SearchResult()); private set
     var searchLoading by mutableStateOf(false); private set
     private var refreshPending = false
@@ -328,7 +357,33 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
     }
 
     fun useDemo() {
-        resetSession(); client = null; demo = true; onDeviceOnly = false
+        resetSession(); client = null; demo = true; onDeviceOnly = false; offline = false
+        val version = sessionVersion
+        viewModelScope.launch {
+            val context = getApplication<Application>()
+            val files = try {
+                withContext(Dispatchers.IO) {
+                    val folder = File(context.cacheDir, "listening-demo-v1").apply { mkdirs() }
+                    (0 until 5).associateWith { index ->
+                        val file = File(folder, "demo_$index.m4a")
+                        if (!file.isFile) {
+                            val temp = File.createTempFile("audio", ".part", folder)
+                            try {
+                                context.assets.open("listening/demo_$index.m4a").use { input ->
+                                    temp.outputStream().use { output -> input.copyTo(output) }
+                                }
+                                if (!temp.renameTo(file) && !file.isFile) throw java.io.IOException("Could not prepare demo audio")
+                            } finally { temp.delete() }
+                        }
+                        file.absolutePath
+                    }
+                }
+            } catch (error: java.io.IOException) {
+                if (sessionVersion == version) report(error)
+                return@launch
+            }
+            if (sessionVersion == version) demoFiles = files
+        }
         albums = DemoLibrary.albums; favorites = albums.takeLast(2)
         artists = albums.map { Artist(it.id, it.artist, 1, it.coverArt) }
     }
@@ -358,6 +413,7 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
             if (client !== api) return
             api.cacheOnly = false
             offline = false
+            restoreQueue()
             refresh()
             flushScrobbles()
             checkRemoteQueue()
@@ -374,12 +430,13 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
         syncJob?.cancel(); remoteQueue = null; listening = null; restored = false
         downloads.use(null)
         pinSync?.cancel(); pinRevision.clear(); pinStore = null; pinnedIds = emptySet(); detailHistory.clear()
+        demoFiles = emptyMap(); libraryCheckedAt = null; refreshFailed = false; featuredLoading = false
         recentSongs = emptyList(); downloaded = emptyList(); coverFiles = emptyMap(); downloading = emptySet()
         searchFailed = false; refreshPending = false
         sessionVersion++; detailJob?.cancel(); searchJob?.cancel(); controller?.stop(); controller?.clearMediaItems()
         queue = null
         albums = emptyList(); favorites = emptyList(); starred = emptyList(); artists = emptyList(); playlists = emptyList()
-        detail = null; search = SearchResult(); searchLoading = false; loading = false; hasMore = false; error = null
+        focusOnSource = null; recentlyPlayed = null; detail = null; search = SearchResult(); searchLoading = false; loading = false; hasMore = false; error = null
     }
 
     // MARK: - Библиотека сервера
@@ -400,31 +457,46 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
                     if (version == sessionVersion) { albums = albums + next; hasMore = next.size == 40 }
                 } else {
                     val results = coroutineScope {
-                        val recent = async { api.albums() }
+                        val recent = async { api.albums(allowCachedFallback = false) }
+                        val played = async { runCatching { api.albums("recent").firstOrNull() }.getOrDefault(recentlyPlayed) }
                         val starredAlbums = async { runCatching { api.albums("starred") }.getOrDefault(favorites) }
                         val people = async { runCatching { api.artists() }.getOrDefault(artists) }
                         val lists = async { runCatching { api.playlists() }.getOrDefault(playlists) }
                         val songs = async { runCatching { api.starredSongs() }.getOrDefault(starred) }
-                        LibraryResult(recent.await(), starredAlbums.await(), people.await(), lists.await(), songs.await())
+                        LibraryResult(recent.await(), starredAlbums.await(), people.await(), lists.await(), songs.await(), played.await())
                     }
                     if (version == sessionVersion) {
-                        albums = results.albums; favorites = results.favorites; artists = results.artists
+                        val firstAlbum = results.albums.singleOrNull()
+                        val recentTracks = firstAlbum?.let { album ->
+                            try {
+                                SongOrder.newest.apply(api.songs(album.id, allowCachedFallback = false), "").take(4)
+                            } catch (failure: Exception) {
+                                if (failure is CancellationException) throw failure
+                                null
+                            }
+                        }
+                        if (version != sessionVersion || wasCacheOnly != api.cacheOnly) return@launch
+                        val sameAlbum = firstAlbum?.id == albums.singleOrNull()?.id
+                        recentSongs = recentTracks ?: if (firstAlbum != null && sameAlbum) recentSongs else emptyList()
+                        refreshFailed = wasCacheOnly || (firstAlbum != null && recentTracks == null)
+                        if (!refreshFailed) {
+                            val checked = System.currentTimeMillis()
+                            libraryCheckedAt = checked
+                            syncPrefs.edit().putLong(libraryTimeKey(api), checked).apply()
+                        }
+                        albums = results.albums; recentlyPlayed = results.recentlyPlayed; favorites = results.favorites; artists = results.artists
                         playlists = (results.playlists + pinnedIds.mapNotNull { pinStore?.read(it)?.playlist }).distinctBy { it.id }
                         starred = results.starred
                         if (!api.cacheOnly) syncPins(api)
-                        recentSongs = emptyList()
-                        if (albums.size == 1) {
-                            val tracks = runCatching { api.songs(albums.single().id) }.getOrDefault(emptyList())
-                            if (version != sessionVersion) return@launch
-                            recentSongs = SongOrder.newest.apply(tracks, "").take(4)
-                        }
                         hasMore = albums.size == 40
                         if (settings.downloadFavorites) download(results.starred.filter { !downloads.isDownloaded(it.id) })
                     }
                 }
             } catch (error: Exception) {
                 if (version == sessionVersion && wasCacheOnly == api.cacheOnly) {
-                    if (error is MusicException && error.kind == MusicException.Kind.network) offline = true else report(error)
+                    refreshFailed = true
+                    if (error is MusicException && error.kind == MusicException.Kind.network) offline = true
+                    else if (more || (error is MusicException && error.kind == MusicException.Kind.auth)) report(error)
                 }
             } finally {
                 if (version == sessionVersion) {
@@ -489,6 +561,7 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
     fun checkAlbum() { detail?.takeIf { it.kind == "Альбом" }?.let { openAlbum(Album(it.id, it.title, it.artist.orEmpty(), coverArt = it.cover)) } }
 
     private fun openPins(api: NavidromeClient) {
+        libraryCheckedAt = syncPrefs.getLong(libraryTimeKey(api), 0L).takeIf { it > 0 }
         val store = PinnedPlaylists(getApplication(), api.credentials.account)
         pinStore = store
         pinnedIds = store.ids
@@ -578,8 +651,8 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
         }
     }
 
-    fun closeDetail() { detailJob?.cancel(); detail = detailHistory.removeLastOrNull() }
-    fun clearDetails() { detailJob?.cancel(); detailHistory.clear(); detail = null }
+    fun closeDetail() { finishSourceFocus(); detailJob?.cancel(); detail = detailHistory.removeLastOrNull() }
+    fun clearDetails() { finishSourceFocus(); detailJob?.cancel(); detailHistory.clear(); detail = null }
 
     fun search(query: String) {
         searchJob?.cancel()
@@ -813,7 +886,7 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
     /** Можно ли сыграть трек прямо сейчас — правило из shared/cases/source.json. */
     fun isPlayable(song: Song) = sourceOf(song) != SourceKind.unavailable
 
-    private fun sourceOf(song: Song) = chooseSource(
+    private fun sourceOf(song: Song) = if (demoPath(song) != null) SourceKind.local else chooseSource(
         song.id,
         Availability(
             local = localIds,
@@ -824,12 +897,46 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
 
     // MARK: - Воспроизведение
 
-    fun play(songs: List<Song>, index: Int = 0, shuffle: Boolean = false) {
-        if (demo) { error = tr("Это демомедиатека. Подключи Navidrome, чтобы слушать свою музыку."); return }
+    fun playDetail(entries: List<IndexedValue<Song>>, index: Int, shuffle: Boolean = false) {
+        val collection = detail ?: return
+        val kind = if (collection.kind == "Плейлист") "playlist" else if (collection.kind == "Альбом") "album" else null
+        playCollection(collection.songs, entries, index, shuffle, kind, collection.id, collection.title)
+    }
+
+    fun playFeatured(album: Album) {
+        if (featuredLoading) return
+        val version = sessionVersion
+        val startingQueue = queue
+        featuredLoading = true
+        viewModelScope.launch {
+            try {
+                val songs = if (demo) DemoLibrary.songs(album) else client?.songs(album.id).orEmpty()
+                if (version != sessionVersion || startingQueue !== queue) return@launch
+                val first = songs.indexOfFirst(::isPlayable)
+                if (first < 0) { notice = tr("Нет доступных треков"); return@launch }
+                playCollection(songs, songs.withIndex().toList(), first, false, "album", album.id, album.name)
+            } catch (error: Exception) {
+                if (error is CancellationException) throw error
+                if (version == sessionVersion) report(error)
+            } finally { if (version == sessionVersion) featuredLoading = false }
+        }
+    }
+
+    private fun playCollection(songs: List<Song>, entries: List<IndexedValue<Song>>, index: Int, shuffle: Boolean, kind: String?, collectionId: String, title: String) {
+        val occurrences = mutableMapOf<String, Int>()
+        val sources = if (kind == null) emptyList() else songs.map { song ->
+            val occurrence = occurrences.getOrDefault(song.id, 0)
+            occurrences[song.id] = occurrence + 1
+            CollectionTrack(kind, collectionId, title, occurrence)
+        }
+        play(entries.map { it.value }, index, shuffle, entries.map { sources.getOrNull(it.index) })
+    }
+
+    fun play(songs: List<Song>, index: Int = 0, shuffle: Boolean = false, sources: List<CollectionTrack?> = emptyList()) {
         val chosen = songs.getOrNull(index) ?: return
         if (!isPlayable(chosen)) { notice = tr("Трек не скачан — недоступен без сети"); return }
         val entries = songs.withIndex().filter { isPlayable(it.value) }
-        val prepared = PlaybackQueue(entries.map { it.value }, entries.indexOfFirst { it.index == index }, shuffle)
+        val prepared = PlaybackQueue(entries.map { it.value }, entries.indexOfFirst { it.index == index }, shuffle, entries.map { sources.getOrNull(it.index) })
         queue = prepared
         pushQueue(prepared, play = true)
     }
@@ -854,8 +961,28 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
 
     fun removeFromQueue(index: Int) {
         val prepared = queue ?: return
-        prepared.items.getOrNull(index)?.let { prepared.remove(it.id) }
-        pushQueue(prepared, play = false, keepPosition = true)
+        val entry = prepared.items.getOrNull(index) ?: return
+        if (index == prepared.position) return
+        prepared.remove(entry.id)
+        controller?.removeMediaItem(index)
+        updatePlayback(); saveQueue(); prepareOffline()
+    }
+
+    fun moveUpcoming(index: Int, direction: Int) {
+        val prepared = queue ?: return
+        val relative = index - prepared.position - 1
+        val destination = relative + direction
+        if (relative !in prepared.upcoming.indices || destination !in prepared.upcoming.indices) return
+        prepared.moveUpcoming(listOf(relative), destination)
+        // Media3 переносит только выбранный элемент и сохраняет текущий аудиобуфер.
+        controller?.moveMediaItem(index, index + direction)
+        updatePlayback(); saveQueue(); prepareOffline()
+    }
+
+    fun waveformPath(song: Song): String? = when (sourceOf(song)) {
+        SourceKind.local -> demoPath(song) ?: localLibrary.pathOf(song.id) ?: downloads.legacyPath(song.id)
+        SourceKind.download -> downloads.pathOf(song.id)
+        else -> null
     }
 
     /**
@@ -886,7 +1013,7 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
 
     private fun mediaItem(song: Song, api: NavidromeClient?): MediaItem {
         val uri = when (sourceOf(song)) {
-            SourceKind.local -> (localLibrary.pathOf(song.id) ?: downloads.legacyPath(song.id))?.let { Uri.fromFile(File(it)).toString() }
+            SourceKind.local -> waveformPath(song)?.let { Uri.fromFile(File(it)).toString() }
             SourceKind.download -> downloads.pathOf(song.id)?.let { Uri.fromFile(File(it)).toString() }
             SourceKind.stream -> api?.stream(song.id, settings.quality(onWifi))
             SourceKind.unavailable -> null
@@ -1119,12 +1246,13 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
         val player = controller ?: return
         val owner = queueOwner ?: return
         val snapshot = snapshots.load() ?: run { restored = true; return }
-        restored = true
-        if (snapshot.account != owner) return
+        if (snapshot.account != owner) { restored = true; return }
         val index = snapshot.natural.indexOfFirst { it.id == snapshot.currentId }.coerceAtLeast(0)
         val prepared = runCatching { snapshot.queueState?.let(PlaybackQueue::restore) ?: PlaybackQueue(snapshot.natural, index, snapshot.shuffle) }.getOrNull() ?: return
         prepared.repeatMode = snapshot.repeat
+        // При старте сначала доступен только кэш. Поток и каталог подключаются позднее.
         if (prepared.current?.song?.let(::isPlayable) != true) return
+        restored = true
         queue = prepared
         listening = snapshot.listening ?: prepared.current?.song?.let { ListeningSession(owner, it.id, startedAt = snapshot.startedAt, submitted = snapshot.scrobbled) }
         listening?.recover(scrobbles.all(owner))
@@ -1189,6 +1317,7 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
             repeat = prepared?.repeatMode ?: PlaybackQueue.Repeat.off,
             queue = songs,
             index = index,
+            source = prepared?.items?.getOrNull(index)?.source,
         )
     }
 
@@ -1239,5 +1368,6 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
         val artists: List<Artist>,
         val playlists: List<Playlist>,
         val starred: List<Song>,
+        val recentlyPlayed: Album?,
     )
 }

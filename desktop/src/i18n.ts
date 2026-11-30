@@ -8,6 +8,16 @@
 export type Language = 'auto' | 'ru' | 'en'
 
 const english: Record<string, string> = {
+  'Разделы медиатеки': 'Library sections',
+  'Навигация': 'Navigation',
+  'На очереди': 'Up next',
+  'Открыть альбом': 'Open album',
+  'Открыть очередь': 'Open queue',
+  'Пластинка': 'Record',
+  'Обложка': 'Cover',
+  'Оформление плеера': 'Player artwork',
+  'Вернуться в плейлист «{name}»': 'Return to playlist “{name}”',
+  'Трека больше нет в этом плейлисте': 'This track is no longer in the playlist',
   'Состав плейлиста изменился. Повтори действие.': 'The playlist has changed. Try the action again.',
   'Ожидает подключения': 'Waiting for a connection',
   'Повторить импорт': 'Retry import',

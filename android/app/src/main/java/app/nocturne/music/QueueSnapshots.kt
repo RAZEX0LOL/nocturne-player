@@ -3,6 +3,7 @@ package app.nocturne.music
 import android.content.Context
 import app.nocturne.core.NavidromeClient
 import app.nocturne.core.PlaybackQueue
+import app.nocturne.core.CollectionTrack
 import app.nocturne.core.Song
 import app.nocturne.core.ListeningSession
 import kotlinx.serialization.json.*
@@ -38,7 +39,15 @@ class QueueSnapshots(context: Context) {
             put("startedAt", snapshot.startedAt)
             put("scrobbled", snapshot.scrobbled)
             snapshot.queueState?.let { state -> put("queueState", buildJsonObject {
-                put("natural", buildJsonArray { state.natural.forEach { entry -> add(buildJsonObject { put("id", entry.id); put("song", NavidromeClient.describe(entry.song)) }) } })
+                put("natural", buildJsonArray { state.natural.forEach { entry ->
+                    add(buildJsonObject {
+                        put("id", entry.id); put("song", NavidromeClient.describe(entry.song))
+                        entry.source?.let { source -> put("source", buildJsonObject {
+                            put("kind", source.kind); put("id", source.collectionId)
+                            put("title", source.title); put("occurrence", source.occurrence)
+                        }) }
+                    })
+                } })
                 put("order", buildJsonArray { state.order.forEach { add(it) } }); state.current?.let { put("current", it) }
                 put("shuffle", state.shuffle); put("repeat", state.repeat.name); put("history", buildJsonArray { state.history.forEach { add(it) } })
             }) }
@@ -65,7 +74,14 @@ class QueueSnapshots(context: Context) {
             startedAt = payload["startedAt"]?.jsonPrimitive?.longOrNull ?: 0,
             scrobbled = payload["scrobbled"]?.jsonPrimitive?.booleanOrNull ?: false,
             queueState = payload["queueState"]?.jsonObject?.let { state -> PlaybackQueue.State(
-                state.getValue("natural").jsonArray.map { raw -> val entry = raw.jsonObject; PlaybackQueue.Entry(entry.getValue("id").jsonPrimitive.content, NavidromeClient.song(entry.getValue("song").jsonObject)) },
+                state.getValue("natural").jsonArray.map { raw ->
+                    val entry = raw.jsonObject
+                    val source = entry["source"]?.jsonObject?.let {
+                        CollectionTrack(it.getValue("kind").jsonPrimitive.content, it.getValue("id").jsonPrimitive.content,
+                            it.getValue("title").jsonPrimitive.content, it.getValue("occurrence").jsonPrimitive.int.coerceAtLeast(0))
+                    }
+                    PlaybackQueue.Entry(entry.getValue("id").jsonPrimitive.content, NavidromeClient.song(entry.getValue("song").jsonObject), source)
+                },
                 state.getValue("order").jsonArray.map { it.jsonPrimitive.content }, state["current"]?.jsonPrimitive?.contentOrNull,
                 state.getValue("shuffle").jsonPrimitive.boolean, PlaybackQueue.Repeat.valueOf(state.getValue("repeat").jsonPrimitive.content),
                 state.getValue("history").jsonArray.map { it.jsonPrimitive.content }) },

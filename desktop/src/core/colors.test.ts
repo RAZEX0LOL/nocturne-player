@@ -9,6 +9,10 @@ describe('тема и свой акцент', () => {
     expect(resolveTheme('light', true)).toBe('light')
   })
 
+  test('стандартный тёмный индиго совпадает с макетом', () => {
+    expect(presetAccent('indigo', 'dark')).toEqual({ fill: '#A6ADFF', text: '#A6ADFF', onFill: '#111830' })
+  })
+
   test('три палитры дают контраст на кнопке и поверхности в обеих темах', () => {
     const contrast = (a: string, b: string) => {
       const [lo, hi] = [luminance(a), luminance(b)].sort((x, y) => x - y)

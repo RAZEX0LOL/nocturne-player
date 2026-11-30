@@ -323,14 +323,17 @@ final class LibraryStore {
 
     /// Stars or unstars a song and keeps the favourites list in sync.
     func setStarred(_ song: Song, _ starred: Bool) async throws {
-        guard let client else { throw MusicError.demo }
-        _ = try await client.request(starred ? "star" : "unstar", parameters: ["id": song.id])
+        if !(isDemo && song.id.hasPrefix("demo-")) {
+            guard let client else { throw MusicError.demo }
+            _ = try await client.request(starred ? "star" : "unstar", parameters: ["id": song.id])
+        }
         starredSongs.removeAll { $0.id == song.id }
         if starred { var copy = song; copy.starred = "local"; starredSongs.insert(copy, at: 0) }
     }
 
     func canStar(_ song: Song) -> Bool {
-        isConnected && !isOffline && !LocalLibrary.isLocal(song.id) && !song.id.hasPrefix("radio-") && !song.id.hasPrefix("radio:")
+        if isDemo { return song.id.hasPrefix("demo-") }
+        return isConnected && !isOffline && !LocalLibrary.isLocal(song.id) && !song.id.hasPrefix("radio-") && !song.id.hasPrefix("radio:")
     }
 
     func isStarred(_ song: Song) -> Bool { starredSongs.contains { $0.id == song.id } }

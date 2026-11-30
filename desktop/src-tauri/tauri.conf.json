@@ -19,7 +19,7 @@
         "minWidth": 720,
         "minHeight": 560,
         "theme": "Dark",
-        "backgroundColor": "#151720",
+        "backgroundColor": "#0D1016",
         "backgroundThrottling": "disabled"
       }
     ],

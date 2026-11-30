@@ -18,7 +18,7 @@ import { moveItems } from '../core/order'
 import { lrclibLyrics } from '../core/lrc'
 import { effectiveReplayGain } from '../core/replaygain'
 import { fromNsp, toNsp, type Nsp, type SmartForm } from '../core/smart'
-import { PlaybackQueue, type QueueState, type RepeatMode } from '../core/queue'
+import { PlaybackQueue, playlistTracks, type PlaylistTrack, type QueueState, type RepeatMode } from '../core/queue'
 import type { ReplayGainMode } from '../core/replaygain'
 import { recoverListening, claimListening, type ListeningSession, keepScrobble, orderedScrobbles, remainingScrobbles, type ScrobblePlay } from '../core/scrobbles'
 import { chooseSource, isLocalId, offlinePreparation, type Availability } from '../core/source'
@@ -67,6 +67,7 @@ export interface Settings {
   theme: ThemeMode
   /** Фон полноэкранного плеера: живые пятна цветов обложки, только размытая обложка или однотонный. */
   playerBackground: 'living' | 'blur' | 'solid'
+  playerArtwork: 'record' | 'cover'
   visualizerStyle: 'bars' | 'wave'
   /** Масштаб всего интерфейса: 0,9 — мельче, 1,25 — крупнее. */
   uiScale: number
@@ -122,7 +123,7 @@ export type View =
   | { kind: 'radio' }
   /** Редактор умного плейлиста: без id — новый. */
   | { kind: 'smart'; id?: string }
-  | { kind: 'playlist'; playlist: Playlist }
+  | { kind: 'playlist'; playlist: Playlist; focusTrack?: PlaylistTrack }
   | { kind: 'favorites' }
   | { kind: 'search' }
 
@@ -232,6 +233,7 @@ const defaultSettings: Settings = {
   eqPresets: {},
   theme: 'dark',
   playerBackground: 'living',
+  playerArtwork: 'record',
   visualizerStyle: 'bars',
   uiScale: 1,
   density: 'comfortable',
@@ -1116,7 +1118,7 @@ class Store {
     if (songs && !this.online) songs = songs.filter((song) => this.isPlayable(song))
     if (!songs?.length) return this.showNotice(t('В плейлисте пока нет треков'))
     if (!validSession()) return
-    await this.play(songs, shuffle ? Math.floor(Math.random() * songs.length) : 0, shuffle)
+    await this.play(songs, shuffle ? Math.floor(Math.random() * songs.length) : 0, shuffle, playlistTracks(playlist.id, songs))
   }
 
   /** Радиостанция играет как трек без длительности: обложки и отметок о прослушивании у неё нет. */
@@ -1235,7 +1237,12 @@ class Store {
     await this.playlistAction(playlist.id, t('Не удалось изменить плейлист.'), async (client) => {
       this.checkPlaylistPositions(playlist.id, before)
       await client.removeFromPlaylist(playlist.id, [...removed])
-      return () => this.confirmedPlaylist(playlist, before.filter((_, index) => !removed.has(index)))
+      return () => {
+        const indexes = before.map((_, index) => index).filter((index) => !removed.has(index))
+        this.state.queue?.updatePlaylistOrigins(playlist.id, before, indexes)
+        this.confirmedPlaylist(playlist, indexes.map((index) => before[index]!))
+        this.saveQueue()
+      }
     })
   }
 
@@ -1246,7 +1253,11 @@ class Store {
     await this.playlistAction(playlist.id, t('Не удалось изменить плейлист.'), async (client) => {
       this.checkPlaylistPositions(playlist.id, before)
       await client.replacePlaylistSongs(playlist.id, reordered.map((song) => song.id))
-      return () => this.confirmedPlaylist(playlist, reordered)
+      return () => {
+        this.state.queue?.updatePlaylistOrigins(playlist.id, before, moveItems(before.map((_, index) => index), from, to))
+        this.confirmedPlaylist(playlist, reordered)
+        this.saveQueue()
+      }
     })
   }
 
@@ -1589,6 +1600,10 @@ class Store {
   }
 
   /** Можно ли сыграть трек прямо сейчас — по правилу из shared/cases/source.json. */
+  localAudioPath(id: string) {
+    return this.localPaths.get(id) ?? this.state.downloads[id]
+  }
+
   isPlayable(song: Song) {
     return this.sourceOf(song.id) !== 'unavailable'
   }
@@ -1606,45 +1621,49 @@ class Store {
 
   // MARK: - Воспроизведение
 
-  async play(songs: Song[], at: number, shuffle = false) {
+  async play(songs: Song[], at: number, shuffle = false, origins?: (PlaylistTrack | undefined)[]) {
     // Без сети из списка играет только то, что лежит на диске.
     const chosen = songs[at]
     const playable = songs.filter((song) => this.isPlayable(song))
     if (!chosen || !this.isPlayable(chosen)) return this.showNotice(t('Трек не скачан — недоступен без сети'))
-    const queue = new PlaybackQueue(playable, songs.slice(0, at).filter((song) => this.isPlayable(song)).length, shuffle)
+    const queue = new PlaybackQueue(playable, songs.slice(0, at).filter((song) => this.isPlayable(song)).length, shuffle, this.playableOrigins(songs, origins))
     this.patch({ queue })
     this.touchQueue()
     await this.startCurrent(true)
   }
 
-  playNext(songs: Song[]) {
+  private playableOrigins(songs: Song[], origins?: (PlaylistTrack | undefined)[]) {
+    return origins?.filter((_, index) => this.isPlayable(songs[index]!))
+  }
+
+  playNext(songs: Song[], origins?: (PlaylistTrack | undefined)[]) {
     const queue = this.state.queue
     const playable = songs.filter((song) => this.isPlayable(song))
     if (!playable.length) return
-    if (!queue) return void this.play(playable, 0)
-    queue.insertNext(playable)
+    if (!queue) return void this.play(playable, 0, false, this.playableOrigins(songs, origins))
+    queue.insertNext(playable, this.playableOrigins(songs, origins))
     this.touchQueue()
     this.showNotice(playable.length === 1 ? t('Сыграет следующим') : t('Следующими: {n}', { n: playable.length }))
   }
 
-  append(songs: Song[]) {
+  append(songs: Song[], origins?: (PlaylistTrack | undefined)[]) {
     const queue = this.state.queue
     const playable = songs.filter((song) => this.isPlayable(song))
     if (!playable.length) return
-    if (!queue) return void this.play(playable, 0)
-    queue.append(playable)
+    if (!queue) return void this.play(playable, 0, false, this.playableOrigins(songs, origins))
+    queue.append(playable, this.playableOrigins(songs, origins))
     this.touchQueue()
     this.showNotice(playable.length === 1 ? t('Добавлено в очередь') : t('В очередь: {n}', { n: playable.length }))
   }
 
   /** Треки, брошенные в очередь: встают на место вставки среди тех, что играют дальше. */
-  insertIntoQueue(songs: Song[], at?: number) {
+  insertIntoQueue(songs: Song[], at?: number, origins?: (PlaylistTrack | undefined)[]) {
     const queue = this.state.queue
     const playable = songs.filter((song) => this.isPlayable(song))
     if (!playable.length) return
-    if (!queue) return void this.play(playable, 0)
+    if (!queue) return void this.play(playable, 0, false, this.playableOrigins(songs, origins))
     const before = queue.upcoming.length
-    queue.append(playable)
+    queue.append(playable, this.playableOrigins(songs, origins))
     if (at !== undefined && at < before) {
       queue.moveUpcoming(playable.map((_, index) => before + index), at)
     }

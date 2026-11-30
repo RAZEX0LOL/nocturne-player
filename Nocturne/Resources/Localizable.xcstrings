@@ -1,6 +1,39 @@
 {
   "sourceLanguage": "ru",
   "strings": {
+    "Дальше": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Up next" } } }
+    },
+    "В плеере": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Now playing" } } }
+    },
+    "Недавно слушали": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Recently played" } } }
+    },
+    "Из медиатеки": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "From your library" } } }
+    },
+    "Обзор": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Overview" } } }
+    },
+    "На очереди": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Up next" } } }
+    },
+    "Управлять очередью": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Manage queue" } } }
+    },
+    "Открыть альбом": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Open album" } } }
+    },
+    "Скачать альбом": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Download album" } } }
+    },
+    "Нет доступных треков": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "No tracks available" } } }
+    },
+    "Очередь пуста": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "The queue is empty" } } }
+    },
     "Пластинка": {
       "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Record" } } }
     },

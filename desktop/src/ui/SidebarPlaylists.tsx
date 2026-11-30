@@ -81,7 +81,7 @@ function PlaylistItem({ playlist, active, onNavigate }: { playlist: Playlist; ac
 }
 
 /** Плейлисты в боковой панели под разделами, как в «Музыке» Apple и в Feishin. */
-export function SidebarPlaylists({ onNavigate }: { onNavigate: () => void }) {
+export function SidebarPlaylists({ onNavigate, whenDragging = false }: { onNavigate: () => void; whenDragging?: boolean }) {
   const { playlists, view } = useStore()
   const drag = useDrag()
   const newKey = 'sidebar-new-playlist'
@@ -94,6 +94,7 @@ export function SidebarPlaylists({ onNavigate }: { onNavigate: () => void }) {
       ),
     [],
   )
+  if (whenDragging && !drag) return null
   const openId = view.kind === 'playlist' ? view.playlist.id : undefined
   return (
     // data-user-content: названия плейлистов — данные человека, их не переводят (сквозной тест знает).

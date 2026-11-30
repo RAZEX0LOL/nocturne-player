@@ -1,3 +1,6 @@
+import { useEffect, useState } from 'react'
+import { fileSource } from '../platform'
+import { localWaveform } from '../audio/waveform'
 import { store, useStore, useTransport } from '../state/store'
 import { Icon } from './Icon'
 import { Slider } from './Slider'
@@ -40,7 +43,7 @@ export function Transport({ large = false }: { large?: boolean }) {
       <button
         onClick={() => store.toggle()}
         className={`grid place-items-center rounded-full transition-transform active:scale-95 ${
-          large ? 'h-16 w-16 bg-white text-black shadow-xl hover:scale-105' : 'playback-primary mx-1 h-9 w-9'
+          large ? 'stage-play h-16 w-16 shadow-xl hover:scale-105' : 'playback-primary mx-1 h-9 w-9'
         }`}
         title={playing ? t('Пауза') : t('Воспроизвести')}
         aria-label={playing ? t('Пауза') : t('Воспроизвести')}
@@ -82,6 +85,38 @@ export function SeekBar({ onDark = false, className = '' }: { onDark?: boolean; 
         className={`flex-1 ${onDark ? 'slider-on-dark' : ''}`}
       />
       <span className={label}>{time(total)}</span>
+    </div>
+  )
+}
+
+export function StageTimeline() {
+  const { queue } = useStore()
+  const { position, duration } = useTransport()
+  const song = queue?.current?.song
+  const path = song && store.localAudioPath(song.id)
+  const total = duration || song?.duration || 0
+  const canAnalyze = total > 0 && total <= 20 * 60
+  const [wave, setWave] = useState<{ path: string; peaks: number[] }>()
+  useEffect(() => {
+    setWave(undefined)
+    if (!path || !canAnalyze) return
+    const controller = new AbortController()
+    void fileSource(path).then((url) => localWaveform(url, controller.signal)).then((peaks) => {
+      if (peaks?.length && !controller.signal.aborted) setWave({ path, peaks })
+    }).catch(() => {})
+    return () => controller.abort()
+  }, [path, canAnalyze])
+  const peaks = wave && path === wave.path ? wave.peaks : undefined
+  return (
+    <div className="stage-timeline">
+      <div className={peaks ? 'stage-rail has-wave' : 'stage-rail'}>
+        {peaks && <div className="stage-wave" aria-hidden="true">
+          {peaks.map((peak, index) => <i key={index} className={index < position / total * peaks.length ? 'elapsed' : ''} style={{ height: `${Math.max(2, peak * 100)}%` }} />)}
+        </div>}
+        <Slider value={Math.min(position, total)} max={Math.max(total, 1)} step={0.5} disabled={!total}
+          onChange={(value) => store.seek(value)} label={t('Перемотка')} className="slider-on-dark w-full" />
+      </div>
+      <div className="stage-times"><time>{time(position)}</time><time>{time(total)}</time></div>
     </div>
   )
 }

@@ -99,6 +99,7 @@ function apply() {
   root.classList.toggle('compact', settings.density === 'compact')
   root.style.setProperty('--card', `${settings.cardSize}px`)
 
+  if (root.dataset.accentMode !== settings.accent) root.dataset.accentMode = settings.accent
   const accent = resolveAccent(settings.accent, palette, settings.accentColor, theme)
   const key = typeof accent === 'string' ? `${accent}|${theme}` : `${accent.fill}|${accent.text}|${accent.onFill}`
   if (key === shownAccent) return

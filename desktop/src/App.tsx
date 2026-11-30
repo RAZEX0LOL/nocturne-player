@@ -31,6 +31,7 @@ import {
   SearchView,
 } from './ui/Views'
 import { t } from './i18n'
+import { modKey } from './native'
 
 interface Section {
   view: View
@@ -78,9 +79,9 @@ const sectionOf: Record<View['kind'], View['kind']> = {
   smart: 'playlists',
 }
 
-function Content({ view }: { view: View }) {
+function Content({ view, onQueue }: { view: View; onQueue: () => void }) {
   switch (view.kind) {
-    case 'home': return <HomeView />
+    case 'home': return <HomeView onQueue={onQueue} />
     case 'local': return <LocalView />
     case 'downloads': return <DownloadsView />
     case 'search': return <SearchView />
@@ -89,7 +90,7 @@ function Content({ view }: { view: View }) {
     case 'artists': return <ArtistsView />
     case 'artist': return <ArtistView artist={view.artist} />
     case 'playlists': return <PlaylistsView />
-    case 'playlist': return <PlaylistView playlist={view.playlist} />
+    case 'playlist': return <PlaylistView playlist={view.playlist} focusTrack={view.focusTrack} />
     case 'favorites': return <FavoritesView />
     case 'genres': return <GenresView />
     case 'genre': return <GenreView genre={view.genre} />
@@ -236,61 +237,60 @@ export function App() {
 
   const active = settingsOpen ? undefined : sectionOf[view.kind]
   const canGoBack = settingsOpen || history.length > 0
+  const shortcuts = sectionsFor(serverless, offline).filter(({ view }) => !['home', 'search'].includes(view.kind) && !settings.hiddenSections.includes(view.kind))
+  const libraryLanding = shortcuts.find(({ view }) => view.kind === 'albums')?.view ?? shortcuts[0]?.view ?? LOCAL.view
 
   return (
     <div className="flex h-full flex-col">
-      <div className="workspace flex min-h-0 flex-1">
-        <nav className="library-nav flex shrink-0 flex-col gap-0.5 px-1.5 pb-2 pt-1">
-          <div className="titlebar-space" data-tauri-drag-region />
-          <div className="flex h-12 items-center gap-1 px-1" data-tauri-drag-region>
-            <button onClick={goBack} disabled={!canGoBack} className="icon-btn" title={t('Назад')} aria-label={t('Назад')}>
-              <Icon name="back" />
+      <header className="room-mast" data-tauri-drag-region>
+        <nav className="room-topnav" aria-label={t('Навигация')} data-tauri-drag-region>
+          <div className="room-brand-slot" data-tauri-drag-region>
+            <button className="room-brand" aria-label="Nocturne Player" onClick={() => store.section(serverless ? LOCAL.view : HOME.view)}>
+              <span className="room-brand-mark" aria-hidden="true"><i /><i /><i /><i /><i /></span>
+              <span>Nocturne <b>Player</b></span>
             </button>
-            <span className="library-brand">Nocturne <span>Player</span></span>
           </div>
-          <div className="sidebar-scroll -mx-1.5 flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-1.5">
-          {sectionsFor(serverless, offline)
-            .filter((section) => !settings.hiddenSections.includes(section.view.kind))
-            .map((section) => (
-            <button
-              key={section.view.kind}
-              onClick={() => {
-                setSettingsOpen(false)
-                store.section(section.view)
-              }}
-              className="nav-item"
-              title={t(section.label)}
-              aria-label={t(section.label)}
-              aria-current={active === section.view.kind ? 'page' : undefined}
-            >
-              <Icon name={section.icon} />
-              <span>{t(section.label)}</span>
+          <div className="room-primary">
+            {!serverless && !settings.hiddenSections.includes('home') && <button aria-current={active === 'home' ? 'page' : undefined} onClick={() => store.section(HOME.view)}>
+              <Icon name="home" size={16} /><span>{t('Главная')}</span>
+            </button>}
+            <button aria-current={active && active !== 'home' && active !== 'search' ? 'page' : undefined} onClick={() => store.section(libraryLanding)}>
+              <Icon name="album" size={16} /><span>{t('Медиатека')}</span>
             </button>
-          ))}
-          {!serverless && !offline && <SidebarPlaylists onNavigate={() => setSettingsOpen(false)} />}
+            {!settings.hiddenSections.includes('search') && <button aria-current={active === 'search' ? 'page' : undefined} onClick={() => store.section(SEARCH.view)}>
+              <Icon name="search" size={16} /><span>{t('Поиск')}</span><kbd>{modKey}F</kbd>
+            </button>}
           </div>
-          {!serverless && (
-            <button onClick={() => void (offline ? store.reconnect() : store.refresh())} className="nav-item" aria-label={offline ? t('Проверить связь') : t('Обновить')} title={offline ? t('Проверить связь') : t('Обновить')}>
-              <Icon name="refresh" />
-              <span>{offline ? t('Проверить связь') : t('Обновить')}</span>
+          <div className="room-tools" data-tauri-drag-region>
+            <button className="room-queue-toggle" aria-pressed={panel === 'queue'} aria-label={t('Открыть очередь')} onClick={() => setPanel(panel === 'queue' ? null : 'queue')}>
+              <Icon name="queue" size={17} /><span>{t('Очередь')}</span>
             </button>
-          )}
-          <button onClick={() => setSettingsOpen(true)} className="nav-item" title={t('Настройки')} aria-label={t('Настройки')} aria-current={settingsOpen ? 'page' : undefined}>
-            <Icon name="settings" />
-            <span>{t('Настройки')}</span>
-          </button>
+            <button className="icon-btn" title={t('Настройки')} aria-label={t('Настройки')} aria-current={settingsOpen ? 'page' : undefined} onClick={() => setSettingsOpen(!settingsOpen)}><Icon name="settings" size={17} /><span className="sr-only">{t('Настройки')}</span></button>
+          </div>
         </nav>
-
+        <nav className="room-shortcuts" aria-label={t('Разделы медиатеки')}>
+          <button onClick={goBack} disabled={!canGoBack} className="icon-btn" title={t('Назад')} aria-label={t('Назад')}><Icon name="back" size={15} /></button>
+          <div className="room-sections">
+            {shortcuts.map((section) => <button key={section.view.kind} className="room-section" aria-label={t(section.label)} title={t(section.label)}
+              aria-current={active === section.view.kind ? 'page' : undefined} onClick={() => store.section(section.view)}>
+              <Icon name={section.icon} size={14} /><span>{t(section.label)}</span>
+            </button>)}
+            {!serverless && !offline && <SidebarPlaylists whenDragging={view.kind === 'home'} onNavigate={() => setSettingsOpen(false)} />}
+          </div>
+          {!serverless && <button onClick={() => void (offline ? store.reconnect() : store.refresh())} className="icon-btn" aria-label={offline ? t('Проверить связь') : t('Обновить')} title={offline ? t('Проверить связь') : t('Обновить')}>
+            <Icon name="refresh" size={15} /><span className="sr-only">{offline ? t('Проверить связь') : t('Обновить')}</span>
+          </button>}
+        </nav>
+      </header>
+      <div className="workspace flex min-h-0 flex-1">
         <main ref={main} onScroll={() => remember()} onClickCapture={(event) => remember(event.target as Element)}
           onKeyDownCapture={(event) => { if (event.key === 'Enter' || event.key === ' ') remember(event.target as Element) }}
           className="content-layer relative min-w-0 flex-1 overflow-y-auto">
-          {/* На Mac заголовка окна нет: за верхнюю полосу содержимого окно тоже перетаскивается. */}
-          <div className="titlebar-space sticky top-0 z-10 -mb-7" data-tauri-drag-region />
           <div
             key={settingsOpen ? 'settings' : JSON.stringify(view)}
             className="page-enter mx-auto max-w-[1400px] space-y-4 px-9 pb-8 pt-7"
           >
-            {settingsOpen ? <SettingsView /> : <Content view={view} />}
+            {settingsOpen ? <SettingsView /> : <Content view={view} onQueue={() => setPanel('queue')} />}
           </div>
         </main>
 

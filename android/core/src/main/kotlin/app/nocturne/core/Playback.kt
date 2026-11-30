@@ -7,12 +7,17 @@ import kotlin.math.pow
  * Очередь воспроизведения — общий для всех платформ порядок треков.
  * Поведение описано в shared/spec/playback.md и проверяется shared/cases/queue.json.
  */
-class PlaybackQueue(songs: List<Song>, startAt: Int, shuffle: Boolean) {
+data class CollectionTrack(val kind: String, val collectionId: String, val title: String, val occurrence: Int) {
+    fun row(songs: List<Song>, songId: String): Int? =
+        songs.indices.asSequence().filter { songs[it].id == songId }.drop(occurrence).firstOrNull()
+}
+
+class PlaybackQueue(songs: List<Song>, startAt: Int, shuffle: Boolean, sources: List<CollectionTrack?> = emptyList()) {
     enum class Repeat { off, all, one }
 
-    data class Entry(val id: String, val song: Song)
+    data class Entry(val id: String, val song: Song, val source: CollectionTrack? = null)
 
-    private var entries: List<Entry> = songs.mapIndexed { index, song -> Entry("$index:${song.id}", song) }
+    private var entries: List<Entry> = songs.mapIndexed { index, song -> Entry("$index:${song.id}", song, sources.getOrNull(index)) }
     /** Порядок, каким он был до перемешивания: по нему восстанавливается список и считается «дальше». */
     private var naturalEntries: List<Entry> = entries
 

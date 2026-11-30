@@ -192,7 +192,7 @@ enum DemoLibrary {
     static func songs(for album: Album) -> [Song] {
         [String(localized: "Первый свет"), String(localized: "Между нами"), String(localized: "Тишина"), "Afterglow", String(localized: "Остаться")].enumerated().map {
             Song(id: "\(album.id)-\($0.offset)", title: $0.element, artist: album.artist,
-                 album: album.name, coverArt: album.coverArt, duration: 24, track: $0.offset + 1)
+                 album: album.name, albumId: album.id, coverArt: album.coverArt, duration: 24, track: $0.offset + 1)
         }
     }
 }

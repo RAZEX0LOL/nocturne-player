@@ -3,6 +3,45 @@ import CryptoKit
 import UIKit
 
 final class NocturneUITests: XCTestCase {
+    @MainActor func testListeningRoomOverviewAlbumAndQueue() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone, "Компактная композиция iPhone")
+        let app = XCUIApplication()
+        app.launchArguments = ["--demo", "-AppleLanguages", "(ru)", "-AppleLocale", "ru_RU",
+                               "-appearance.accent", "indigo", "-appearance.theme", "dark"]
+        app.launch()
+        func capture(_ name: String) {
+            let shot = XCTAttachment(screenshot: app.screenshot())
+            shot.name = name
+            shot.lifetime = .keepAlways
+            add(shot)
+        }
+
+        let listen = app.buttons["home.listen"]
+        let album = app.buttons["home.openAlbum"]
+        XCTAssertTrue(album.waitForExistence(timeout: 20))
+        XCTAssertTrue(listen.isHittable && album.isHittable)
+        XCTAssertTrue(app.staticTexts["Недавно добавлено"].isHittable)
+        listen.tap()
+        let mini = app.buttons["player.open"]
+        XCTAssertTrue(mini.waitForExistence(timeout: 10))
+        XCTAssertEqual(listen.label, "Пауза")
+        listen.tap()
+        XCTAssertEqual(listen.label, "Продолжить")
+        capture("overview-home")
+        album.tap()
+        XCTAssertTrue(app.buttons["Перемешать"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["Слушать"].isHittable)
+        capture("overview-album")
+        mini.tap()
+        XCTAssertTrue(app.buttons["player.queue"].waitForExistence(timeout: 10))
+        capture("overview-player")
+        app.buttons["player.queue"].tap()
+        XCTAssertTrue(app.buttons["queue.close"].waitForExistence(timeout: 10))
+        capture("overview-queue")
+        app.buttons["queue.close"].tap()
+        XCTAssertTrue(app.buttons["player.queue"].isHittable)
+    }
+
     @MainActor func testPhoneWaveformSeeksBundledAudio() throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone, "Нативная шкала телефона")
         let app = XCUIApplication()
@@ -83,10 +122,11 @@ final class NocturneUITests: XCTestCase {
         }
         capture("iPhone playlist player")
         app.buttons["player.queue"].tap()
-        let edit = app.buttons["Изменить"]
-        XCTAssertTrue(edit.waitForExistence(timeout: 10))
+        let more = app.buttons["queue.more"]
+        XCTAssertTrue(more.waitForExistence(timeout: 10))
         capture("iPhone playlist queue")
-        edit.tap()
+        more.tap()
+        app.buttons["Изменить"].tap()
         app.buttons["queue.move.t1"].tap()
         app.buttons["Ниже"].tap()
         let done = app.buttons["queue.close"]
@@ -112,6 +152,57 @@ final class NocturneUITests: XCTestCase {
         capture("iPhone return to playlist")
     }
 
+    @MainActor func testWidePlayerReturnsToDuplicateInPlaylist() async throws {
+        func activate(_ element: XCUIElement) {
+            #if targetEnvironment(macCatalyst)
+            element.click()
+            #else
+            element.tap()
+            #endif
+        }
+        #if !targetEnvironment(macCatalyst)
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "Навигация планшета")
+        XCUIDevice.shared.orientation = .landscapeLeft
+        defer { XCUIDevice.shared.orientation = .portrait }
+        #endif
+        let server = ProcessInfo.processInfo.environment["NOCTURNE_TEST_SERVER"] ?? "http://127.0.0.1:4533"
+        let session = UUID().uuidString
+        let name = "Плейлист " + session.prefix(6)
+        try await createPlaylist(name, ids: ["t0", "t1", "t0", "t2"], server: server)
+        let app = XCUIApplication()
+        app.launchArguments = ["--connect", server + "/source-" + session, "test", "demo", "-downloads.prepareQueue", "NO",
+                               "-AppleLanguages", "(ru)", "-AppleLocale", "ru_RU", "-library.category", "Плейлисты"]
+        app.launch()
+        #if targetEnvironment(macCatalyst)
+        let playlist = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label CONTAINS %@",
+                                                        "mac.sidebar.playlist.", name)).firstMatch
+        #else
+        selectTab("Медиатека", in: app)
+        let playlist = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", name)).firstMatch
+        #endif
+        XCTAssertTrue(playlist.waitForExistence(timeout: 15))
+        activate(playlist)
+        let track = app.buttons["playlist.track.2"]
+        XCTAssertTrue(track.waitForExistence(timeout: 10), app.debugDescription)
+        activate(track)
+        let pause = app.buttons["Пауза"].firstMatch
+        XCTAssertTrue(pause.waitForExistence(timeout: 6))
+        activate(pause)
+        #if targetEnvironment(macCatalyst)
+        activate(app.buttons["mac.sidebar.search"])
+        #else
+        selectTab("Поиск", in: app)
+        #endif
+        activate(app.buttons["player.open"])
+        let source = app.buttons["player.sourcePlaylist"]
+        XCTAssertTrue(source.waitForExistence(timeout: 8))
+        XCTAssertTrue(source.label.contains(name))
+        activate(source)
+        XCTAssertTrue(track.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(track.isSelected)
+        XCTAssertFalse(app.buttons["playlist.track.0"].isSelected)
+    }
+
     @MainActor func testPlaylistListenKeepsOrderAndShuffleIsExplicit() async throws {
         let server = ProcessInfo.processInfo.environment["NOCTURNE_TEST_SERVER"] ?? "http://127.0.0.1:4533"
         let name = "Ordered playlist " + UUID().uuidString.prefix(8)
@@ -122,7 +213,7 @@ final class NocturneUITests: XCTestCase {
         app.launch()
         XCTAssertTrue(app.staticTexts["Недавно добавлено"].waitForExistence(timeout: 25))
         // Другие проверки сохраняют очередь в общем моке; тест начинает свой плейлист.
-        if app.buttons["Продолжить"].waitForExistence(timeout: 2) { app.buttons["Закрыть"].firstMatch.tap() }
+        if app.buttons["Закрыть"].firstMatch.waitForExistence(timeout: 2) { app.buttons["Закрыть"].firstMatch.tap() }
         selectTab("Медиатека", in: app)
         let category = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Плейлисты")).firstMatch
         XCTAssertTrue(category.waitForExistence(timeout: 10))
@@ -258,7 +349,7 @@ final class NocturneUITests: XCTestCase {
         let seconds = (wav.count - 44) / 44_100
         func clock(_ value: Int) -> String { String(format: "%d:%02d", value / 60, value % 60) }
         func checkAlbum(_ total: Int, track: Int) {
-            selectTab("Главная", in: app)
+            selectTab("Обзор", in: app)
             let album = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Mock Album")).firstMatch
             XCTAssertTrue(album.waitForExistence(timeout: 15))
             let summary = app.staticTexts["album.summary"]
@@ -351,7 +442,7 @@ final class NocturneUITests: XCTestCase {
         XCTAssertTrue(pin.waitForExistence(timeout: 12))
         pin.tap()
         checkReady("Готово 1 из 1")
-        selectTab("Главная", in: app)
+        selectTab("Обзор", in: app)
         let row = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Тестовый трек 2")).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 12))
         row.press(forDuration: 1)
@@ -477,7 +568,8 @@ final class NocturneUITests: XCTestCase {
 
     @MainActor private func selectTab(_ name: String, in app: XCUIApplication) {
         // На iPad вкладки находятся в верхней панели, которая не всегда имеет тип TabBar.
-        let tab = app.buttons[name].firstMatch
+        let item = app.tabBars.buttons[name].firstMatch
+        let tab = item.exists ? item : app.buttons[name].firstMatch
         XCTAssertTrue(tab.waitForExistence(timeout: 15))
         tab.press(forDuration: 0.15)
         let selected = XCTNSPredicateExpectation(predicate: NSPredicate(format: "selected == true"), object: tab)
@@ -492,27 +584,100 @@ final class NocturneUITests: XCTestCase {
     #if !targetEnvironment(macCatalyst)
     @MainActor func testWideQueueKeepsAlbumInteractive() throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "Широкая панель доступна на iPad")
+        XCUIDevice.shared.orientation = .landscapeLeft
+        defer { XCUIDevice.shared.orientation = .portrait }
         let app = XCUIApplication()
         app.launchArguments = ["--demo", "-AppleLanguages", "(ru)", "-library.category", "Альбомы"]
         app.launch()
         selectTab("Медиатека", in: app)
         let album = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Параллели")).firstMatch
         XCTAssertTrue(album.waitForExistence(timeout: 15))
-        album.tap()
         let listen = app.buttons["Слушать"]
-        XCTAssertTrue(listen.waitForExistence(timeout: 10))
+        for _ in 0..<2 where !listen.exists {
+            album.press(forDuration: 0.15)
+            _ = listen.waitForExistence(timeout: 4)
+        }
+        XCTAssertTrue(listen.exists)
         listen.tap()
         let queue = app.buttons["mini.queue"]
         XCTAssertTrue(queue.waitForExistence(timeout: 10))
-        queue.tap()
+        queue.press(forDuration: 0.15)
         let done = app.buttons["Готово"]
         XCTAssertTrue(done.waitForExistence(timeout: 10))
         XCTAssertTrue(listen.isHittable)
-        XCTAssertTrue(app.buttons["Изменить"].exists)
-        let image = XCTAttachment(screenshot: app.screenshot())
+        XCTAssertTrue(app.buttons["queue.more"].exists)
+        let image = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         image.name = "iPad album and queue"; image.lifetime = .keepAlways; add(image)
         done.tap()
         XCTAssertTrue(listen.isHittable)
+    }
+
+    @MainActor func testTabletPlayerAdaptsToRotation() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "Компоновка планшета")
+        XCUIDevice.shared.orientation = .landscapeLeft
+        defer { XCUIDevice.shared.orientation = .portrait }
+        let app = XCUIApplication()
+        app.launchArguments = ["--demo", "-AppleLanguages", "(ru)", "-AppleLocale", "ru_RU", "-library.category", "Альбомы"]
+        app.launch()
+
+        func capture(_ name: String) {
+            let image = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            image.name = name
+            image.lifetime = .keepAlways
+            add(image)
+        }
+        selectTab("Медиатека", in: app)
+        let album = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Параллели")).firstMatch
+        XCTAssertTrue(album.waitForExistence(timeout: 15))
+        let listen = app.buttons["Слушать"]
+        for _ in 0..<2 where !listen.exists {
+            album.press(forDuration: 0.15)
+            _ = listen.waitForExistence(timeout: 4)
+        }
+        XCTAssertTrue(listen.exists)
+        XCTAssertLessThan(listen.frame.midX, app.staticTexts["Треки"].frame.minX)
+        capture("iPad landscape album")
+        listen.tap()
+        let pause = app.buttons["Пауза"].firstMatch
+        XCTAssertTrue(pause.waitForExistence(timeout: 8))
+        pause.tap()
+        app.buttons["player.open"].tap()
+
+        let title = app.staticTexts["player.title"]
+        let record = app.buttons["player.record"]
+        let cover = app.buttons["player.cover"]
+        let queue = app.buttons["player.queue"]
+        let done = app.buttons["queue.close"]
+        XCTAssertTrue(title.waitForExistence(timeout: 10))
+        XCTAssertEqual(title.label, "Первый свет")
+        XCTAssertTrue(app.sliders["player.waveform"].waitForExistence(timeout: 10))
+        XCTAssertLessThan(record.frame.maxX, title.frame.minX)
+        capture("iPad landscape player")
+        queue.press(forDuration: 0.15)
+        XCTAssertTrue(done.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["queue.toggle"].exists)
+        XCTAssertTrue(cover.isHittable)
+        cover.tap()
+        XCTAssertTrue(cover.isSelected)
+        record.tap()
+        XCTAssertTrue(record.isSelected)
+        capture("iPad landscape player and queue")
+
+        XCUIDevice.shared.orientation = .portrait
+        XCTAssertTrue(done.waitForExistence(timeout: 8))
+        done.tap()
+        XCTAssertTrue(record.waitForExistence(timeout: 8))
+        XCTAssertLessThanOrEqual(record.frame.maxY, title.frame.minY)
+        capture("iPad portrait player")
+        queue.press(forDuration: 0.15)
+        XCTAssertTrue(done.waitForExistence(timeout: 8))
+        XCUIDevice.shared.orientation = .landscapeLeft
+        XCTAssertTrue(done.waitForExistence(timeout: 8))
+        XCTAssertTrue(record.waitForExistence(timeout: 8))
+        XCTAssertTrue(record.isHittable)
+        done.tap()
+        app.buttons["Свернуть плеер"].tap()
+        XCTAssertTrue(listen.waitForExistence(timeout: 8))
     }
 
     @MainActor func testAlbumPlayerAcrossTabsAndAccent() {
@@ -570,7 +735,7 @@ final class NocturneUITests: XCTestCase {
         let pause = app.buttons["Пауза"].firstMatch
         XCTAssertTrue(pause.waitForExistence(timeout: 8))
         pause.tap()
-        selectTab("Главная", in: app)
+        selectTab("Обзор", in: app)
         XCTAssertTrue(mini.isHittable)
         capture("Mini player")
         selectTab("Медиатека", in: app)
@@ -614,6 +779,8 @@ final class NocturneUITests: XCTestCase {
         play.click()
         let transport = app.buttons["player.open"]
         XCTAssertTrue(transport.isEnabled)
+        let pause = app.buttons["player.toggle"]
+        if pause.label == "Пауза" { pause.click() }
         let albumShot = XCTAttachment(screenshot: app.windows.firstMatch.screenshot())
         albumShot.name = "Catalyst Album"
         albumShot.lifetime = .keepAlways
@@ -627,6 +794,17 @@ final class NocturneUITests: XCTestCase {
         transport.click()
         XCTAssertTrue(app.staticTexts["player.title"].waitForExistence(timeout: 10))
         XCTAssertEqual(app.staticTexts["player.title"].label, "Первый свет")
+        let record = app.buttons["player.record"]
+        let cover = app.buttons["player.cover"]
+        XCTAssertTrue(record.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.sliders["player.waveform"].waitForExistence(timeout: 8))
+        cover.click()
+        XCTAssertTrue(cover.isSelected)
+        record.click()
+        let full = XCTAttachment(screenshot: app.windows.firstMatch.screenshot())
+        full.name = "Catalyst Player"
+        full.lifetime = .keepAlways
+        add(full)
         let queueButton = app.buttons["player.queue"]
         XCTAssertTrue(queueButton.waitForExistence(timeout: 10))
         queueButton.click()
@@ -676,7 +854,7 @@ final class NocturneUITests: XCTestCase {
         selectTab("Медиатека", in: app)
         let album = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Mock Album")).firstMatch
         XCTAssertTrue(album.waitForExistence(timeout: 15))
-        if app.buttons["Продолжить"].exists { app.buttons["Закрыть"].firstMatch.tap() }
+        if app.buttons["Закрыть"].firstMatch.exists { app.buttons["Закрыть"].firstMatch.tap() }
         let options = app.buttons["album.options"]
         for _ in 0..<3 where !options.exists {
             album.press(forDuration: 0.15)
@@ -717,7 +895,8 @@ final class NocturneUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["player.title"].waitForExistence(timeout: 10))
         XCTAssertEqual(app.staticTexts["player.title"].label, "Тестовый трек 3")
         if app.buttons["player.toggle"].label == "Пауза" { app.buttons["player.toggle"].press(forDuration: 0.15) }
-        app.buttons["player.information"].press(forDuration: 0.15)
+        app.buttons["player.more"].press(forDuration: 0.15)
+        app.buttons["Информация о треке"].press(forDuration: 0.15)
         XCTAssertTrue(app.staticTexts["Длительность в каталоге"].waitForExistence(timeout: 5))
         let formatShown = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", "WAV", "WAV")).firstMatch
         if !formatShown.exists { print("TRACK_INFORMATION_TREE " + app.debugDescription) }
@@ -727,7 +906,8 @@ final class NocturneUITests: XCTestCase {
         let infoAttachment = XCTAttachment(screenshot: app.screenshot()); infoAttachment.name = "Track information"; infoAttachment.lifetime = .keepAlways; add(infoAttachment)
         app.buttons["Перескачать и перезапустить"].press(forDuration: 0.15)
         XCTAssertTrue(app.staticTexts["Загрузка обновлена"].waitForExistence(timeout: 20))
-        app.buttons["player.information"].press(forDuration: 0.15)
+        app.buttons["player.more"].press(forDuration: 0.15)
+        app.buttons["Информация о треке"].press(forDuration: 0.15)
         XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", "Скачанная копия", "Скачанная копия")).firstMatch.waitForExistence(timeout: 5))
         let fault = URL(string: "http://127.0.0.1:4533/fail-next-stream?id=t2")!
         let ready = expectation(description: "Mock stream failure configured")
@@ -738,7 +918,8 @@ final class NocturneUITests: XCTestCase {
         app.buttons["Перескачать и перезапустить"].press(forDuration: 0.15)
         XCTAssertTrue(app.staticTexts["Не удалось обновить загрузку. Старая копия сохранена."].waitForExistence(timeout: 15))
         app.buttons["Понятно"].press(forDuration: 0.15)
-        app.buttons["player.information"].press(forDuration: 0.15)
+        app.buttons["player.more"].press(forDuration: 0.15)
+        app.buttons["Информация о треке"].press(forDuration: 0.15)
         XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", "Скачанная копия", "Скачанная копия")).firstMatch.waitForExistence(timeout: 5))
     }
 
@@ -1023,7 +1204,7 @@ final class NocturneUITests: XCTestCase {
 
         launch(user: "test")
         waitForStatus("Обновлено ")
-        app.buttons["Все альбомы"].tap()
+        app.buttons["home.library"].tap()
         waitForStatus("Обновлено ")
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Mock Album")).firstMatch.exists)
         selectTab("Медиатека", in: app)

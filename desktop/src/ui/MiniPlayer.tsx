@@ -57,7 +57,7 @@ export function MiniPlayer() {
       onDoubleClick={() => void backToMain()}
       className="relative flex h-full select-none items-center gap-3 overflow-hidden p-3 text-white"
       style={{
-        background: `linear-gradient(135deg, ${first ?? '#292c3a'}, ${second ?? first ?? '#151720'})`,
+        background: `linear-gradient(135deg, ${first ?? 'var(--surface-strong)'}, ${second ?? first ?? 'var(--layer)'})`,
       }}
     >
       <div className="pointer-events-none absolute inset-0 bg-black/45" />

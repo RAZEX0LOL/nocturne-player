@@ -49,8 +49,8 @@ function Row({ title, description, children }: { title: string; description?: st
 }
 
 const THEMES: Array<{ value: Settings['theme']; label: string; preview: [string, string, string] }> = [
-  { value: 'system', label: 'Как в системе', preview: ['#f8f9fd', '#1d202c', accentPresets.indigo.light] },
-  { value: 'dark', label: 'Тёмная', preview: ['#151720', '#292c3a', accentPresets.indigo.dark] },
+  { value: 'system', label: 'Как в системе', preview: ['#f8f9fd', '#151a23', accentPresets.indigo.light] },
+  { value: 'dark', label: 'Тёмная', preview: ['#0d1016', '#222a37', accentPresets.indigo.dark] },
   { value: 'black', label: 'OLED-чёрная', preview: ['#000000', '#141418', accentPresets.indigo.dark] },
   { value: 'light', label: 'Светлая', preview: ['#f8f9fd', '#e2e5f0', accentPresets.indigo.light] },
 ]

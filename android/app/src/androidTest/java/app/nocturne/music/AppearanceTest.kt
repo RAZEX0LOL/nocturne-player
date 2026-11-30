@@ -3,16 +3,25 @@ package app.nocturne.music
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.SharedPreferences
+import androidx.compose.material3.dynamicDarkColorScheme
+import androidx.compose.runtime.SideEffect
+import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.core.graphics.ColorUtils
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
 
 class AppearanceTest {
     @Test fun presetsAndCustomColorsMeetContrastInEveryTheme() {
+        assertEquals(0xFFA6ADFFL, AccentTheme.indigo.color)
+        assertEquals(0xFF514BCAL, requireNotNull(AccentTheme.indigo.light))
+        assertEquals(0xFF0D1016.toInt(), DarkPalette.background.toArgb())
+        assertEquals(0xFF151A23.toInt(), DarkPalette.surface.toArgb())
+        assertEquals(0xFF222A37.toInt(), DarkPalette.raised.toArgb())
         val themes = listOf(DarkPalette, OledPalette, LightPalette)
         for (theme in themes) {
             val approved = listOf(AccentTheme.indigo, AccentTheme.cobalt, AccentTheme.iris)
@@ -53,7 +62,7 @@ class AppearanceTest {
         try {
             store.edit().clear().commit()
             assertEquals(AccentTheme.indigo, Settings(context).accent)
-            listOf(AccentTheme.cover, AccentTheme.violet, AccentTheme.amber, AccentTheme.mint).forEach { saved ->
+            listOf(AccentTheme.system, AccentTheme.cover, AccentTheme.violet, AccentTheme.amber, AccentTheme.mint).forEach { saved ->
                 store.edit().putString("accent", saved.name).putString("theme", "oled").commit()
                 assertEquals(saved, Settings(context).accent)
                 assertEquals(ThemeMode.oled, Settings(context).theme)
@@ -67,6 +76,26 @@ class AppearanceTest {
             assertEquals(AccentTheme.iris, Settings(context).accent)
         } finally {
             store.edit().clear().commit()
+        }
+    }
+}
+
+class ListeningAppearanceTest {
+    @get:Rule val compose = createComposeRule()
+
+    @Test fun systemCoverAndLightIndigoUseTheirSelectedSource() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val observed = java.util.concurrent.atomic.AtomicReference<List<Color>>()
+        compose.setContent {
+            val system = accentColor(AccentTheme.system, DarkPalette)
+            val cover = accentColor(AccentTheme.cover, DarkPalette, .4f to .3f)
+            val light = accentColor(AccentTheme.indigo, LightPalette)
+            SideEffect { observed.set(listOf(system, cover, light)) }
+        }
+        compose.runOnIdle {
+            val system = if (android.os.Build.VERSION.SDK_INT >= 31) dynamicDarkColorScheme(context).primary else Color(AccentTheme.system.color)
+            assertEquals(listOf(readableAccent(system, DarkPalette), readableAccent(coverAccent(.4f, .3f), DarkPalette),
+                Color(0xFF514BCA)), observed.get())
         }
     }
 }

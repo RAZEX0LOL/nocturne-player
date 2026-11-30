@@ -1,6 +1,7 @@
+import { playlistTrackIndex, playlistTracks, type PlaylistTrack } from '../core/queue'
 import { useEffect, useRef, useState } from 'react'
 import type { Album, Artist, Playlist, Song } from '../core/models'
-import { store, useStore, type ShelfId } from '../state/store'
+import { SHELVES, store, useStore, type ShelfId } from '../state/store'
 import { Cover } from './Cover'
 import { confirmAction } from './Dialogs'
 import { SongList, formatTime } from './SongList'
@@ -23,18 +24,19 @@ function Title({ children, action }: { children: React.ReactNode; action?: React
   )
 }
 
-function PlayButtons({ songs, downloadable = false }: { songs: Song[]; downloadable?: boolean }) {
+function PlayButtons({ songs, downloadable = false, playlistId }: { songs: Song[]; downloadable?: boolean; playlistId?: string }) {
   const { client, offline, downloads, downloading } = useStore()
   if (!songs.length) return null
+  const origins = () => playlistId ? playlistTracks(playlistId, songs) : undefined
   const missing = songs.filter((song) => !downloads[song.id])
   const busy = songs.some((song) => downloading[song.id])
   return (
     <div className="flex flex-wrap gap-2">
-      <button onClick={() => void store.play(songs, 0)} className="btn btn-accent">
+      <button onClick={() => void store.play(songs, 0, false, origins())} className="btn btn-accent">
         <Icon name="play" size={14} />
         {t('Слушать')}
       </button>
-      <button onClick={() => void store.play(songs, Math.floor(Math.random() * songs.length), true)} className="btn">
+      <button onClick={() => void store.play(songs, Math.floor(Math.random() * songs.length), true, origins())} className="btn">
         <Icon name="shuffle" size={14} />
         {t('Перемешать')}
       </button>
@@ -99,8 +101,10 @@ function LibraryRefreshStatus() {
   </div>
 }
 
-function FeaturedAlbum({ album, title, showRecent }: { album: Album; title: string; showRecent: boolean }) {
-  const { songs } = useStore()
+function FeaturedAlbum({ album, title, showRecent, onQueue }: { album: Album; title: string; showRecent: boolean; onQueue: () => void }) {
+  const { songs, queue, playing } = useStore()
+  const active = queue?.current?.song.albumId === album.id
+  const upcoming = queue?.upcoming.slice(0, 4) ?? []
   useEffect(() => {
     const state = store.snapshot()
     if (showRecent && !state.songs[album.id] && state.catalogRefresh !== 'checking') void store.checkAlbum(album.id)
@@ -108,9 +112,35 @@ function FeaturedAlbum({ album, title, showRecent }: { album: Album; title: stri
   const latest = showRecent ? (songs[album.id] ?? []).filter((song) => song.created && Number.isFinite(Date.parse(song.created)))
     .sort((a, b) => Date.parse(b.created!) - Date.parse(a.created!)).slice(0, 5) : []
   return <section className="space-y-3">
-    <div className="featured-album space-y-2">
-      <h2 className="section-title">{title}</h2>
-      <AlbumCard album={album} />
+    <div className="home-opening">
+      <article className="featured-album">
+        <div className="featured-art" aria-hidden="true"><Cover id={album.coverArt} size={600} fluid rounded="" /></div>
+        <div className="featured-copy">
+          <span className="featured-context"><Icon name="album" size={14} />{title}</span>
+          <h1>{album.name}</h1>
+          <p className="featured-credit">{[album.artist, album.year].filter(Boolean).join(' · ')}</p>
+          <div className="featured-actions">
+            <button className="btn btn-accent" aria-label={active ? (playing ? t('Пауза') : t('Продолжить')) : t('Слушать альбом {name}', { name: album.name })}
+              onClick={() => active ? store.toggle() : void store.playAlbum(album)}>
+              <Icon name={active && playing ? 'pause' : 'play'} size={16} />
+              {active ? (playing ? t('Пауза') : t('Продолжить')) : t('Слушать')}
+            </button>
+            <button className="featured-link" data-nav-anchor={`album:${album.id}`} onClick={() => store.open({ kind: 'album', album })}>
+              {t('Открыть альбом')}<Icon name="chevronRight" size={14} />
+            </button>
+          </div>
+        </div>
+      </article>
+      <aside className="home-upcoming">
+        <div className="home-queue-title"><h2>{t('На очереди')}</h2><span>{queue?.upcoming.length ?? 0}</span></div>
+        {!upcoming.length && <p className="home-queue-empty">{t('Дальше ничего нет')}</p>}
+        {upcoming.map((entry, index) => <button key={entry.id} className="list-row" onClick={() => void store.select((queue?.position ?? 0) + 1 + index)}>
+          {index ? <span className="home-queue-number">{String(index + 1).padStart(2, '0')}</span> : <Cover id={entry.song.coverArt} size={48} />}
+          <span className="min-w-0 flex-1"><strong className="block truncate">{entry.song.title}</strong><small className="block truncate">{entry.song.artist}</small></span>
+          <time>{formatTime(store.durationOf(entry.song))}</time>
+        </button>)}
+        <button className="home-queue-link" onClick={onQueue}><Icon name="queue" size={14} />{t('Открыть очередь')}</button>
+      </aside>
     </div>
     {showRecent && <>
       <h2 className="section-title">{t('Недавно добавленные треки')}</h2>
@@ -120,7 +150,7 @@ function FeaturedAlbum({ album, title, showRecent }: { album: Album; title: stri
   </section>
 }
 
-export function HomeView() {
+export function HomeView({ onQueue }: { onQueue: () => void }) {
   const { recent, starred, offline, serverless, local, downloadedSongs, shelves, settings } = useStore()
   if (offline || serverless) {
     const onDisk = [...local, ...downloadedSongs]
@@ -141,26 +171,33 @@ export function HomeView() {
   const featuredShelf = settings.homeShelves.find((id) => id !== 'starred' && collections[id].length)
   // При единственном альбоме оставляем одну обложку в первой включённой подборке.
   // Полки — в порядке из настроек «Оформление»; скрытые там на главной не показываются.
+  // На стандартной главной последнее прослушивание уже представлено большой обложкой.
+  // Пользовательский порядок полок остаётся в точности таким, как в настройках.
+  const defaultOrder = SHELVES.length === settings.homeShelves.length && SHELVES.every((id, i) => settings.homeShelves[i] === id)
+  const visibleShelves: ShelfId[] = !singleAlbum && featuredShelf === 'played' && defaultOrder
+    ? ['recent', 'played', 'starred', 'frequent', 'random'] : settings.homeShelves
+  const labels = { played: 'Недавно слушал', recent: 'Недавно добавленные', frequent: 'Часто слушаю', random: 'Случайные альбомы' }
   const shelf = (id: ShelfId) => {
     if (singleAlbum && id !== 'starred') {
       if (id !== featuredShelf) return null
-      const labels = { played: 'Недавно слушал', recent: 'Недавно добавленные', frequent: 'Часто слушаю', random: 'Случайные альбомы' }
-      return <FeaturedAlbum key={id} album={singleAlbum} title={t(labels[id])} showRecent={settings.homeShelves.includes('recent')} />
+      return <FeaturedAlbum key={id} onQueue={onQueue} album={singleAlbum} title={t(labels[id])} showRecent={settings.homeShelves.includes('recent')} />
     }
     if (shelves.loaded && id !== 'starred' && collections[id].length) {
       const order = JSON.stringify(collections[id].map((album) => album.id))
       if (shownAlbums.has(order)) return id === 'recent' ? <LibraryRefreshStatus key={id} /> : null
       shownAlbums.add(order)
     }
+    const albumsFor = (shelf: Exclude<ShelfId, 'starred'>) => shelf === featuredShelf && !singleAlbum && shelves.loaded
+      ? collections[shelf].slice(1) : collections[shelf]
     switch (id) {
       case 'played':
-        return <Shelf key={id} title={t('Недавно слушал')} albums={shelves.played} loading={!shelves.loaded} />
+        return <Shelf key={id} title={t('Недавно слушал')} albums={albumsFor('played')} loading={!shelves.loaded} />
       case 'recent':
         return (
           <div key={id} className="space-y-2">
             <Shelf
               title={t('Недавно добавленные')}
-              albums={recent}
+              albums={albumsFor('recent')}
               loading={!shelves.loaded}
               action={
                 <button onClick={() => store.section({ kind: 'albums' })} className="btn btn-subtle">
@@ -181,13 +218,13 @@ export function HomeView() {
           </section>
         ) : null
       case 'frequent':
-        return <Shelf key={id} title={t('Часто слушаю')} albums={shelves.frequent} loading={!shelves.loaded} />
+        return <Shelf key={id} title={t('Часто слушаю')} albums={albumsFor('frequent')} loading={!shelves.loaded} />
       case 'random':
         return (
           <Shelf
             key={id}
             title={t('Случайные альбомы')}
-            albums={shelves.random}
+            albums={albumsFor('random')}
             loading={!shelves.loaded}
             action={
               <button onClick={() => void store.shuffleShelf()} className="btn btn-subtle">
@@ -200,9 +237,11 @@ export function HomeView() {
     }
   }
   return (
-    <div className="space-y-8">
-      <h1 className="page-title">{greeting()}</h1>
-      {settings.homeShelves.map(shelf)}
+    <div className="room-overview space-y-8">
+      {!singleAlbum && featuredShelf && featuredShelf !== 'starred' && shelves.loaded
+        ? <FeaturedAlbum onQueue={onQueue} album={collections[featuredShelf][0]!} title={t(labels[featuredShelf])} showRecent={false} />
+        : !singleAlbum && <h1 className="page-title">{greeting()}</h1>}
+      {visibleShelves.map(shelf)}
     </div>
   )
 }
@@ -478,7 +517,7 @@ export function PlaylistsView() {
   )
 }
 
-export function PlaylistView({ playlist }: { playlist: Playlist }) {
+export function PlaylistView({ playlist, focusTrack }: { playlist: Playlist; focusTrack?: PlaylistTrack }) {
   const { songs, playlists, smartIds, offline, savedPlaylists, downloads } = useStore()
   const saved = savedPlaylists[playlist.id]
   const smart = smartIds?.has(playlist.id) ?? false
@@ -499,7 +538,7 @@ export function PlaylistView({ playlist }: { playlist: Playlist }) {
           </p>
           {saved && <p className="text-sm text-secondary" role="status">{t('Готово {ready} из {total}', { ready, total: list.length })}{offline && ready < list.length ? ' · ' + t('Ожидает подключения') : ''}</p>}
           <div className="flex flex-wrap gap-2 pt-2">
-            <PlayButtons songs={offline ? list.filter((song) => store.isPlayable(song)) : list} />
+            <PlayButtons playlistId={playlist.id} songs={offline ? list.filter((song) => store.isPlayable(song)) : list} />
             {loaded && (!offline || saved) && <button className="btn" aria-pressed={!!saved}
               onClick={() => saved ? store.unpinPlaylist(playlist.id) : store.savePlaylist(current, list)}>
               <Icon name={saved ? 'check' : 'download'} size={14} />{t('Хранить на устройстве')}
@@ -517,15 +556,19 @@ export function PlaylistView({ playlist }: { playlist: Playlist }) {
           </div>
         </div>
       </div>
+      {loaded && focusTrack && playlistTrackIndex(focusTrack, list) < 0 &&
+        <p role="status" className="text-sm text-secondary">{t('Трека больше нет в этом плейлисте')}</p>}
       {loaded ? (
         list.length && (smart || offline) ? (
-          <SongList songs={list} showAlbum />
+          <SongList songs={list} showAlbum playlistId={playlist.id} focusTrack={focusTrack} />
         ) : list.length ? (
           <>
             <p className="text-xs text-secondary">{t('Порядок меняется перетаскиванием строк. Треки можно перетащить сюда из любого списка.')}</p>
             <SongList
               songs={list}
               showAlbum
+              playlistId={playlist.id}
+              focusTrack={focusTrack}
               listKey={`playlist:${playlist.id}`}
               onReorder={(from, to) => void store.reorderPlaylist(current, from, to)}
               onDropSongs={(dropped) => void store.addToPlaylist(current, dropped)}

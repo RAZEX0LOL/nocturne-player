@@ -4,9 +4,30 @@ import type { Song } from './models'
 
 export type RepeatMode = 'off' | 'all' | 'one'
 
+export interface PlaylistTrack {
+  playlistId: string
+  songId: string
+  occurrence: number
+}
+
+export function playlistTracks(playlistId: string, songs: Song[]): PlaylistTrack[] {
+  const counts = new Map<string, number>()
+  return songs.map(({ id }) => {
+    const occurrence = counts.get(id) ?? 0
+    counts.set(id, occurrence + 1)
+    return { playlistId, songId: id, occurrence }
+  })
+}
+
+export function playlistTrackIndex(track: PlaylistTrack, songs: Song[]): number {
+  let occurrence = 0
+  return songs.findIndex((song) => song.id === track.songId && occurrence++ === track.occurrence)
+}
+
 export interface Entry {
   id: string
   song: Song
+  origin?: PlaylistTrack
 }
 
 export interface QueueState { natural: Entry[]; order: string[]; current?: string; shuffle: boolean; repeat: RepeatMode; history: string[] }
@@ -22,8 +43,8 @@ export class PlaybackQueue {
   repeatMode: RepeatMode = 'off'
   private shuffled = false
 
-  constructor(songs: Song[], startAt: number, shuffle: boolean) {
-    this.entries = songs.map((song, index) => ({ id: `${index}:${song.id}`, song }))
+  constructor(songs: Song[], startAt: number, shuffle: boolean, origins?: (PlaylistTrack | undefined)[]) {
+    this.entries = songs.map((song, index) => ({ id: `${index}:${song.id}`, song, origin: origins?.[index] }))
     this.naturalEntries = this.entries
     this.position = Math.min(Math.max(startAt, 0), Math.max(this.entries.length - 1, 0))
     if (shuffle) this.setShuffle(true)
@@ -92,8 +113,8 @@ export class PlaybackQueue {
     this.position = to
   }
 
-  insertNext(songs: Song[]) {
-    const added = songs.map((song) => ({ id: this.newId(song), song }))
+  insertNext(songs: Song[], origins?: (PlaylistTrack | undefined)[]) {
+    const added = songs.map((song, index) => ({ id: this.newId(song), song, origin: origins?.[index] }))
     this.entries = [...this.entries.slice(0, this.position + 1), ...added, ...this.entries.slice(this.position + 1)]
     if (!this.shuffled) this.naturalEntries = this.entries
     else {
@@ -102,8 +123,8 @@ export class PlaybackQueue {
     }
   }
 
-  append(songs: Song[]) {
-    const added = songs.map((song) => ({ id: this.newId(song), song }))
+  append(songs: Song[], origins?: (PlaylistTrack | undefined)[]) {
+    const added = songs.map((song, index) => ({ id: this.newId(song), song, origin: origins?.[index] }))
     this.entries = [...this.entries, ...added]
     this.naturalEntries = this.shuffled ? [...this.naturalEntries, ...added] : this.entries
   }
@@ -127,6 +148,24 @@ export class PlaybackQueue {
     rest.splice(Math.min(Math.max(to, 0), rest.length), 0, ...moving)
     this.entries = [...this.entries.slice(0, base), ...rest]
     if (!this.shuffled) this.naturalEntries = this.entries
+  }
+
+  /** После нашей правки дубликаты различимы по позициям из подтверждённой операции сервера. */
+  updatePlaylistOrigins(playlistId: string, oldSongs: Song[], remainingIndexes: number[]) {
+    const newOrigins = playlistTracks(playlistId, remainingIndexes.map((index) => oldSongs[index]!))
+    const positions = new Map<string, number[]>()
+    oldSongs.forEach((song, index) => {
+      const indexes = positions.get(song.id) ?? []
+      indexes.push(index)
+      positions.set(song.id, indexes)
+    })
+    const changed = new Map(remainingIndexes.map((oldIndex, index) => [oldIndex, newOrigins[index]!]))
+    for (const entry of this.naturalEntries) {
+      const origin = entry.origin
+      if (origin?.playlistId !== playlistId || origin.occurrence < 0) continue
+      const index = positions.get(origin.songId)?.[origin.occurrence]
+      if (index !== undefined) entry.origin = changed.get(index) ?? { ...origin, occurrence: -1 }
+    }
   }
 
   snapshot(): QueueState {

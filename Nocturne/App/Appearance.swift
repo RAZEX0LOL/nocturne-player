@@ -44,10 +44,11 @@ final class Appearance {
     }
 
     enum PlayerBackground: String, CaseIterable, Identifiable {
-        case blur, gradient, solid
+        case artwork, blur, gradient, solid
         var id: String { rawValue }
         var title: String {
             switch self {
+            case .artwork: String(localized: "Обложка")
             case .blur: String(localized: "Размытая обложка")
             case .gradient: String(localized: "Градиент")
             case .solid: String(localized: "Однотонный")
@@ -131,7 +132,7 @@ final class Appearance {
         accent = Self.stored("accent", AccentChoice.indigo)
         let raw = defaults.string(forKey: "appearance.customAccent").flatMap { UInt32($0, radix: 16) } ?? 0x9698FF
         customAccent = CustomAccent(raw & 0xFFFFFF)
-        playerBackground = Self.stored("playerBackground", PlayerBackground.blur)
+        playerBackground = Self.stored("playerBackground", PlayerBackground.artwork)
         miniButton = Self.stored("miniButton", MiniButton.next)
         libraryGrid = defaults.bool(forKey: "appearance.libraryGrid")
         lyricsScale = defaults.object(forKey: "appearance.lyricsScale") as? Double ?? 1
@@ -189,15 +190,20 @@ enum Theme {
         return .custom(face, size: size, relativeTo: style)
     }
 
+    static func listeningDisplay(_ size: CGFloat) -> Font {
+        _ = listeningFonts
+        return .custom("JetBrainsMono-SemiBold", size: size, relativeTo: .largeTitle)
+    }
+
     /// A corner radius scaled by the "Corners" setting.
     static func radius(_ value: CGFloat) -> CGFloat { value * appearance.corners.scale }
 
-    static var background: Color { isOLED ? .black : palette(0x151720, 0xF8F9FD) }
-    static var surface: Color { isOLED ? palette(0x171717, 0xEEF0F7) : palette(0x1D202C, 0xEEF0F7) }
-    static let raised = palette(0x292C3A, 0xE2E5F0)
-    static let divider = palette(0x373B4B, 0xD2D6E4)
-    static let primary = palette(0xF3F4FB, 0x202231)
-    static let secondary = palette(0xB2B7CA, 0x555D72)
+    static var background: Color { isOLED ? .black : palette(0x0D1016, 0xF8F9FD) }
+    static var surface: Color { isOLED ? palette(0x171717, 0xEEF0F7) : palette(0x151A23, 0xEEF0F7) }
+    static let raised = palette(0x222A37, 0xE2E5F0)
+    static let divider = palette(0x2E3848, 0xD2D6E4)
+    static let primary = palette(0xF4F5FA, 0x202231)
+    static let secondary = palette(0xB6BFCD, 0x555D72)
     static var onAccent: Color {
         if appearance.accent == .custom {
             return palette(appearance.customAccent.dark.foreground, appearance.customAccent.light.foreground)
@@ -208,7 +214,7 @@ enum Theme {
 
     static func color(for choice: Appearance.AccentChoice) -> Color {
         switch choice {
-        case .indigo: return palette(0x9698FF, 0x514BCA)
+        case .indigo: return palette(0xA6ADFF, 0x514BCA)
         case .cobalt: return palette(0x7EACFF, 0x2855B6)
         case .iris: return palette(0xB59AFF, 0x6D3FB2)
         case .custom:

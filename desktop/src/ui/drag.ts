@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react'
+import type { PlaylistTrack } from '../core/queue'
 import type { Song } from '../core/models'
 
 /**
@@ -12,6 +13,7 @@ import type { Song } from '../core/models'
 
 export interface DragPayload {
   songs: Song[]
+  origins?: (PlaylistTrack | undefined)[]
   /** Откуда тащат: позиции строк в своём списке — для перестановки внутри него. */
   source?: { list: string; indexes: number[] }
 }

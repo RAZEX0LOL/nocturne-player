@@ -41,9 +41,12 @@ Copyright 2018 The Manrope Project Authors.
 
 ## JetBrains Mono
 
-В плеере для iPhone используются начертания Regular и SemiBold версии 2.304.
+Приложения для iPhone, iPad, Mac Catalyst и Android включают начертания Regular и SemiBold версии 2.304.
+Настольный клиент для macOS, Windows и Linux включает файлы WOFF2 с латиницей и кириллицей.
 Copyright 2020 The JetBrains Mono Project Authors. SIL Open Font License 1.1.
-[Исходники](https://github.com/JetBrains/JetBrainsMono), [текст лицензии в ресурсах приложения](Nocturne/Resources/Assets.xcassets/JetBrainsMonoLicense.dataset/JetBrains-OFL.txt).
+[Исходники](https://github.com/JetBrains/JetBrainsMono). Текст лицензии входит в сборки для
+[Apple](Nocturne/Resources/Assets.xcassets/JetBrainsMonoLicense.dataset/JetBrains-OFL.txt),
+[Android](android/app/src/main/assets/licenses/JetBrains-OFL.txt) и [настольных систем](desktop/public/fonts/JetBrains-OFL.txt).
 
 ## Системные элементы и демонстрационные материалы
 

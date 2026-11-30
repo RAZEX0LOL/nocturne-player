@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { playlistTrackIndex, playlistTracks, type PlaylistTrack } from '../core/queue'
 import type { Song } from '../core/models'
 import { isLocalId } from '../core/source'
 import { store, useStore } from '../state/store'
@@ -43,7 +44,7 @@ function Rating({ song }: { song: Song }) {
 }
 
 /** Меню для выделенных треков: всё, что можно с ними сделать, в одном месте — как в Feishin. */
-export function songMenu(songs: Song[], options: { onRemove?: () => void; removeLabel?: string; playAll?: () => void } = {}): MenuEntry[] {
+export function songMenu(songs: Song[], options: { onRemove?: () => void; removeLabel?: string; playAll?: () => void; origins?: (PlaylistTrack | undefined)[] } = {}): MenuEntry[] {
   const state = store.snapshot()
   const online = !!state.client && !state.offline
   const playable = songs.filter((song) => store.isPlayable(song))
@@ -72,8 +73,8 @@ export function songMenu(songs: Song[], options: { onRemove?: () => void; remove
       text: many ? t('Играть выбранные ({n})', { n: playable.length }) : t('Играть'),
       action: () => (options.playAll ? options.playAll() : void store.play(playable, 0)),
     },
-    playable.length > 0 && { text: t('Сыграть следующим'), action: () => store.playNext(playable) },
-    playable.length > 0 && { text: t('В конец очереди'), action: () => store.append(playable) },
+    playable.length > 0 && { text: t('Сыграть следующим'), action: () => store.playNext(songs, options.origins) },
+    playable.length > 0 && { text: t('В конец очереди'), action: () => store.append(songs, options.origins) },
     'separator',
     online &&
       server.length > 0 && {
@@ -140,8 +141,12 @@ export function SongList({
   listKey,
   onReorder,
   onDropSongs,
+  playlistId,
+  focusTrack,
 }: {
   songs: Song[]
+  playlistId?: string
+  focusTrack?: PlaylistTrack
   numbered?: boolean
   browse?: boolean
   showAlbum?: boolean
@@ -154,6 +159,9 @@ export function SongList({
   onDropSongs?: (songs: Song[], insertAt?: number) => void
 }) {
   const { queue, starredIds, playing, downloads, downloading, client, offline } = useStore()
+  const origins = useMemo(() => playlistId ? playlistTracks(playlistId, songs) : undefined, [playlistId, songs])
+  const currentOrigin = queue?.current?.origin
+  const currentIndex = currentOrigin && currentOrigin.playlistId === playlistId ? playlistTrackIndex(currentOrigin, songs) : undefined
   const currentId = queue?.current?.song.id
   const online = !!client && !offline
   const [query, setQuery] = useState('')
@@ -213,19 +221,38 @@ export function SongList({
 
   useEffect(() => {
     if (!revealId) return
-    const position = rows.findIndex(({ song }) => song.id === revealId)
+    const position = rows.findIndex(({ song, index }) => song.id === revealId && (currentIndex === undefined || currentIndex === index))
     if (position >= 0) {
       listRef.current?.querySelector(`[data-song-row="${position}"]`)?.scrollIntoView({ block: 'center' })
       setSelected(new Set([position]))
       setRevealId(undefined)
     }
-  }, [revealId, rows])
+  }, [revealId, rows, currentIndex])
+
+  useEffect(() => {
+    if (focusTrack) setQuery('')
+  }, [focusTrack])
+  useEffect(() => {
+    if (!focusTrack) return
+    const index = playlistTrackIndex(focusTrack, songs)
+    if (index < 0) return
+    const frame = requestAnimationFrame(() => {
+      const row = listRef.current?.querySelector<HTMLElement>(`[data-playlist-index="${index}"]`)
+      if (!row) return
+      row.scrollIntoView({ block: 'center' })
+      row.focus({ preventScroll: true })
+      setSelected(new Set([Number(row.dataset.songRow)]))
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [focusTrack, songs])
 
   if (!songs.length) return <p className="px-1 text-secondary">{t('Здесь пока пусто.')}</p>
 
   const selectedRows = rows.filter((_, position) => selected.has(position))
   const selectedSongs = selectedRows.map((row) => row.song)
-  const playFrom = (position: number) => void store.play(rows.map((row) => row.song), position)
+  const originsOf = (chosen: typeof rows) => origins && chosen.map(({ index }) => origins[index])
+  const playRows = (chosen: typeof rows, position: number) => void store.play(chosen.map(({ song }) => song), position, false, originsOf(chosen))
+  const playFrom = (position: number) => playRows(rows, position)
 
   const select = (position: number, event: React.MouseEvent | React.KeyboardEvent) => {
     const toggle = event.metaKey || event.ctrlKey
@@ -258,7 +285,8 @@ export function SongList({
       songMenu(chosenSongs, {
         removeLabel,
         onRemove: onRemove && (() => onRemove(chosenSongs, chosen.map((row) => row.index))),
-        playAll: chosen.length === 1 ? () => playFrom(position) : undefined,
+        origins: originsOf(chosen),
+        playAll: chosen.length === 1 ? () => playFrom(position) : () => playRows(chosen.filter(({ song }) => store.isPlayable(song)), 0),
       }),
     )
   }
@@ -272,7 +300,7 @@ export function SongList({
     } else if (event.key === 'Enter' && selected.size) {
       event.preventDefault()
       if (selected.size === 1) playFrom([...selected][0]!)
-      else void store.play(selectedSongs, 0)
+      else playRows(selectedRows.filter(({ song }) => store.isPlayable(song)), 0)
     } else if ((event.key === 'Delete' || (event.key === 'Backspace' && mod)) && selected.size && remove) {
       event.preventDefault()
       event.stopPropagation()
@@ -330,7 +358,7 @@ export function SongList({
           </option>}
         </select>
         <button className="btn" disabled={!currentId || !songs.some((song) => song.id === currentId)} onClick={() => { setQuery(''); setRevealId(currentId) }}>{t('Текущий трек')}</button>
-        {selectedSongs.length > 0 && <button className="btn" onClick={() => void popupMenu(songMenu(selectedSongs, { onRemove: remove, removeLabel }))}>{t('Выбрано: {n}', { n: selectedSongs.length })}</button>}
+        {selectedSongs.length > 0 && <button className="btn" onClick={() => void popupMenu(songMenu(selectedSongs, { onRemove: remove, removeLabel, origins: originsOf(selectedRows), playAll: () => playRows(selectedRows.filter(({ song }) => store.isPlayable(song)), 0) }))}>{t('Выбрано: {n}', { n: selectedSongs.length })}</button>}
       </div>
       <p className="text-xs text-secondary" aria-live="polite">{rows.length} / {songs.length}</p>
       </>}
@@ -345,7 +373,7 @@ export function SongList({
       </div>
       <ol>
         {rows.map(({ song, index }, position) => {
-          const current = song.id === currentId
+          const current = song.id === currentId && (currentIndex === undefined || currentIndex === index)
           const starred = starredIds.has(song.id)
           const local = isLocalId(song.id)
           const downloaded = !!downloads[song.id]
@@ -356,6 +384,9 @@ export function SongList({
               key={`${song.id}-${index}`}
               data-song-id={song.id}
               data-song-row={position}
+              data-playlist-index={playlistId ? index : undefined}
+              aria-current={current || undefined}
+              tabIndex={-1}
               {...(listKey ? { 'data-drop-row': position, 'data-drop-list': listKey } : {})}
               aria-selected={isSelected}
               onMouseDown={(event) => {
@@ -364,6 +395,7 @@ export function SongList({
                   const chosen = isSelected ? selectedRows : [rows[position]!]
                   return {
                     songs: chosen.map((row) => row.song),
+                    origins: originsOf(chosen),
                     source: listKey ? { list: listKey, indexes: chosen.map((row) => row.index) } : undefined,
                   }
                 })

@@ -18,14 +18,25 @@ const accent = () => page.evaluate(() => document.documentElement.style.getPrope
 const nav = (name) => page.getByRole('navigation').getByRole('button', { name, exact: true })
 const albumName = process.env.ALBUM ?? 'Mock Album'
 try {
-  await page.goto('http://localhost:1431/')
+  await page.goto(process.env.BASE ?? 'http://localhost:1431/')
   const inputs = page.locator('form input')
   await inputs.nth(0).fill(process.env.SERVER ?? 'http://127.0.0.1:4533/indigo-desktop')
   await inputs.nth(1).fill('test')
   await inputs.nth(2).fill('demo')
   await page.locator('button[type=submit]').click()
   await nav('Альбомы').waitFor()
-  assert.equal((await accent()).toLowerCase(), '#9698ff')
+  assert.equal((await accent()).toLowerCase(), '#a6adff')
+  const colors = await page.evaluate(() => {
+    const root = getComputedStyle(document.documentElement)
+    return {
+      background: getComputedStyle(document.querySelector('.workspace main')).backgroundColor,
+      surface: root.getPropertyValue('--surface').trim(),
+      raised: root.getPropertyValue('--surface-strong').trim(),
+      accent: root.getPropertyValue('--accent').trim().toLowerCase(),
+    }
+  })
+  assert.deepEqual(colors, { background: 'rgb(13, 16, 22)', surface: '#151a23', raised: '#222a37', accent: '#a6adff' })
+  console.log('Computed dark Indigo:', colors)
   if (!process.env.ALBUM) {
     await page.locator('main .featured-album').waitFor()
     assert.equal(await page.getByRole('button', { name: 'Слушать альбом ' + albumName, exact: true }).count(), 1)
@@ -76,7 +87,7 @@ try {
   await page.keyboard.press('ArrowRight')
   assert.ok(await option('Кобальт').isChecked())
   const theme = (name) => page.getByRole('radiogroup', { name: 'Тема' }).getByRole('radio', { name, exact: true })
-  for (const [name, dark, light] of [['Индиго', '#9698ff', '#514bca'], ['Кобальт', '#7eacff', '#2855b6'], ['Ирис', '#b59aff', '#6d3fb2']]) {
+  for (const [name, dark, light] of [['Индиго', '#a6adff', '#514bca'], ['Кобальт', '#7eacff', '#2855b6'], ['Ирис', '#b59aff', '#6d3fb2']]) {
     await option(name).check()
     assert.equal((await accent()).toLowerCase(), dark)
     await theme('Светлая').click()
