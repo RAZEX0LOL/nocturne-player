@@ -72,6 +72,7 @@ final class PlayerStore {
     @ObservationIgnored private var remoteTargets: [(MPRemoteCommand, Any)] = []
     @ObservationIgnored private var artworkTask: Task<Void, Never>?
     @ObservationIgnored private var artwork: MPMediaItemArtwork?
+    @ObservationIgnored private var colorArtworkKey: String?
     /// Offline copy lookup, provided by `DownloadStore`; local files are preferred over streaming.
     @ObservationIgnored var localFile: ((String) -> URL?)?
     /// Songs that stream from an external URL (radio stations), keyed by song id.
@@ -309,6 +310,8 @@ final class PlayerStore {
         currentItem = nil; nextItem = nil; itemObservations = [:]
         listening = nil; listeningEntry = nil
         queue = PlaybackQueue(); elapsed = 0; duration = 0; client = nil; artwork = nil
+        colorArtworkKey = nil
+        Appearance.shared.coverColor = nil
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
         publishWidget()
         #if !targetEnvironment(macCatalyst)
@@ -962,14 +965,25 @@ final class PlayerStore {
 
     private func loadArtwork(for song: Song) {
         artworkTask?.cancel()
-        guard let id = song.coverArt, LocalLibrary.isLocal(id) || client != nil else { Appearance.shared.coverColor = nil; return }
+        let albumArt = song.coverArt
+        let demoAsset = LibraryStore.shared.isDemo ? DemoLibrary.coverAsset(albumArt) : nil
+        let account = demoAsset != nil ? "demo" : (client?.credentials.account ?? "local")
+        let key = albumArt.map { ArtworkCache.key(account: LocalLibrary.isLocal($0) ? "local" : account, id: $0, bucket: 640) }
+        // Между треками одного альбома оттенок остаётся, при смене обложки старый цвет сразу уходит.
+        if key != colorArtworkKey {
+            colorArtworkKey = key
+            Appearance.shared.coverColor = nil
+        }
+        guard let id = albumArt else { return }
         let client = client
         artworkTask = Task {
             let image: UIImage?
-            if LocalLibrary.isLocal(id) { image = await ArtworkCache.shared.localImage(id: id, bucket: 640) }
+            if let demoAsset { image = UIImage(named: demoAsset) }
+            else if LocalLibrary.isLocal(id) { image = await ArtworkCache.shared.localImage(id: id, bucket: 640) }
             else if let client { image = await ArtworkCache.shared.image(id: id, bucket: 640, client: client) }
             else { image = nil }
-            guard let image, !Task.isCancelled, self.current?.id == song.id else { return }
+            guard !Task.isCancelled, self.current?.id == song.id else { return }
+            guard let image else { Appearance.shared.coverColor = nil; return }
             artwork = Self.makeArtwork(image)
             Appearance.shared.coverColor = CoverPalette.vibrantColor(of: image)
             updateNowPlaying()

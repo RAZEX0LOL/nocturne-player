@@ -8,7 +8,7 @@ import CoreText
 final class Appearance {
     static let shared = Appearance()
 
-    enum ThemeMode: String, CaseIterable, Identifiable {
+    enum ThemeMode: String, CaseIterable, Identifiable, Codable {
         case dark, oled, light, system
         var id: String { rawValue }
         var title: String {
@@ -21,14 +21,18 @@ final class Appearance {
         }
     }
 
-    enum AccentChoice: String, CaseIterable, Identifiable {
-        case indigo, cobalt, iris, custom, cover, lavender, mint, coral, amber, sky, rose, lime
+    enum AccentChoice: String, CaseIterable, Identifiable, Codable {
+        case indigo, cobalt, iris, lagoon, glacier, orchid, raspberry, custom, cover, lavender, mint, coral, amber, sky, rose, lime
         var id: String { rawValue }
         var title: String {
             switch self {
             case .indigo: String(localized: "Индиго")
             case .cobalt: String(localized: "Кобальт")
             case .iris: String(localized: "Ирис")
+            case .lagoon: String(localized: "Лагуна")
+            case .glacier: String(localized: "Ледник")
+            case .orchid: String(localized: "Орхидея")
+            case .raspberry: String(localized: "Малина")
             case .custom: String(localized: "Свой цвет")
             case .cover: String(localized: "Из обложки")
             case .lavender: String(localized: "Лаванда")
@@ -41,6 +45,52 @@ final class Appearance {
             }
         }
 
+    }
+
+    enum SurfacePalette: String, CaseIterable, Identifiable, Codable {
+        case original, midnight, grove, plum
+        var id: String { rawValue }
+        var title: String {
+            switch self {
+            case .original: String(localized: "Исходная")
+            case .midnight: String(localized: "Полночь")
+            case .grove: String(localized: "Хвоя")
+            case .plum: String(localized: "Слива")
+            }
+        }
+
+        struct Tones {
+            var background, surface, raised, divider: UInt32
+        }
+
+        func tones(dark: Bool) -> Tones {
+            switch (self, dark) {
+            case (.original, true): Tones(background: 0x0D1016, surface: 0x151A23, raised: 0x222A37, divider: 0x2E3848)
+            case (.original, false): Tones(background: 0xF8F9FD, surface: 0xEEF0F7, raised: 0xE2E5F0, divider: 0xD2D6E4)
+            case (.midnight, true): Tones(background: 0x0B1122, surface: 0x151E35, raised: 0x202C48, divider: 0x344563)
+            case (.midnight, false): Tones(background: 0xF3F6FF, surface: 0xE8EDFA, raised: 0xDAE2F5, divider: 0xBBC7E1)
+            case (.grove, true): Tones(background: 0x0D1915, surface: 0x15251E, raised: 0x21362B, divider: 0x354C40)
+            case (.grove, false): Tones(background: 0xF2F7F1, surface: 0xE6EFE5, raised: 0xD6E4D6, divider: 0xB9CDBD)
+            case (.plum, true): Tones(background: 0x19121C, surface: 0x251B2A, raised: 0x35273B, divider: 0x4D3956)
+            case (.plum, false): Tones(background: 0xFAF4FA, surface: 0xF2E8F2, raised: 0xE7D9E8, divider: 0xCEBBD0)
+            }
+        }
+
+        func customColor(_ raw: UInt32) -> CustomAccent {
+            if self == .original { return CustomAccent(raw) }
+            let dark = tones(dark: true), light = tones(dark: false)
+            return CustomAccent(raw, darkSurfaces: [dark.background, dark.surface, dark.raised],
+                                lightSurfaces: [light.background, light.surface, light.raised])
+        }
+    }
+
+    struct SavedStyle: Codable, Equatable {
+        let theme: ThemeMode
+        let palette: SurfacePalette
+        let accent: AccentChoice
+        let customRGB: UInt32
+        let corners: Corners
+        let highContrast: Bool
     }
 
     enum PlayerBackground: String, CaseIterable, Identifiable {
@@ -63,7 +113,7 @@ final class Appearance {
     }
 
     /// Corners of cards, covers and buttons: a multiplier for every radius in the app.
-    enum Corners: String, CaseIterable, Identifiable {
+    enum Corners: String, CaseIterable, Identifiable, Codable {
         case sharp, normal, round
         var id: String { rawValue }
         var title: String {
@@ -98,6 +148,15 @@ final class Appearance {
     }
 
     var theme: ThemeMode { didSet { store(theme.rawValue, "theme") } }
+    var palette: SurfacePalette {
+        didSet {
+            store(palette.rawValue, "palette")
+            let adjusted = palette.customColor(customAccent.raw)
+            if adjusted != customAccent { customAccent = adjusted }
+        }
+    }
+    var highContrast: Bool { didSet { store(highContrast, "highContrast") } }
+    private(set) var savedStyle: SavedStyle?
     var accent: AccentChoice { didSet { store(accent.rawValue, "accent") } }
     var customAccent: CustomAccent { didSet { store(String(format: "%06X", customAccent.raw), "customAccent") } }
     var playerBackground: PlayerBackground { didSet { store(playerBackground.rawValue, "playerBackground") } }
@@ -126,12 +185,27 @@ final class Appearance {
 
     var visibleHome: [HomeSection] { homeOrder.filter { !hiddenHome.contains($0) } }
 
+    private static let preferences: UserDefaults = {
+        #if DEBUG
+        // UI-тест на реальном Mac сохраняет и вновь открывает стиль, не перезаписывая стиль владельца.
+        if let identifier = ProcessInfo.processInfo.environment["NOCTURNE_TEST_STYLE"].flatMap(UUID.init(uuidString:)),
+           let isolated = UserDefaults(suiteName: "app.nocturne.music.tests.style." + identifier.uuidString) {
+            return isolated
+        }
+        #endif
+        return .standard
+    }()
+
     private init() {
-        let defaults = UserDefaults.standard
+        let defaults = Self.preferences
         theme = Self.stored("theme", ThemeMode.dark)
         accent = Self.stored("accent", AccentChoice.indigo)
         let raw = defaults.string(forKey: "appearance.customAccent").flatMap { UInt32($0, radix: 16) } ?? 0x9698FF
-        customAccent = CustomAccent(raw & 0xFFFFFF)
+        let selectedPalette = Self.stored("palette", SurfacePalette.original)
+        palette = selectedPalette
+        highContrast = defaults.bool(forKey: "appearance.highContrast")
+        savedStyle = defaults.data(forKey: "appearance.savedStyle").flatMap { try? JSONDecoder().decode(SavedStyle.self, from: $0) }
+        customAccent = selectedPalette.customColor(raw & 0xFFFFFF)
         playerBackground = Self.stored("playerBackground", PlayerBackground.artwork)
         miniButton = Self.stored("miniButton", MiniButton.next)
         libraryGrid = defaults.object(forKey: "appearance.libraryGrid") as? Bool ?? true
@@ -148,14 +222,75 @@ final class Appearance {
         hiddenHome = Set((defaults.stringArray(forKey: "appearance.hiddenHome") ?? []).compactMap(HomeSection.init))
     }
 
-    private nonisolated static func stored<T: RawRepresentable & Sendable>(_ key: String, _ fallback: T) -> T where T.RawValue == String {
-        guard let raw = UserDefaults.standard.string(forKey: "appearance." + key), let value = T(rawValue: raw) else { return fallback }
+    private static func stored<T: RawRepresentable & Sendable>(_ key: String, _ fallback: T) -> T where T.RawValue == String {
+        guard let raw = preferences.string(forKey: "appearance." + key), let value = T(rawValue: raw) else { return fallback }
         return value
+    }
+
+    var currentStyle: SavedStyle {
+        SavedStyle(theme: theme, palette: palette, accent: accent, customRGB: customAccent.raw, corners: corners, highContrast: highContrast)
+    }
+
+    func saveStyle() {
+        let style = currentStyle
+        guard let data = try? JSONEncoder().encode(style) else { return }
+        store(data, "savedStyle")
+        savedStyle = style
+    }
+
+    func applySavedStyle() {
+        guard let savedStyle else { return }
+        palette = savedStyle.palette
+        customAccent = palette.customColor(savedStyle.customRGB & 0xFFFFFF)
+        accent = savedStyle.accent
+        corners = savedStyle.corners
+        highContrast = savedStyle.highContrast
+        theme = savedStyle.theme
     }
 
     func resetHome() { homeOrder = HomeSection.allCases; hiddenHome = [] }
 
-    private func store(_ value: Any, _ key: String) { UserDefaults.standard.set(value, forKey: "appearance." + key) }
+    private func store(_ value: Any, _ key: String) { Self.preferences.set(value, forKey: "appearance." + key) }
+}
+
+struct PresentedAppearance: ViewModifier {
+    @Bindable private var appearance = Appearance.shared
+    func body(content: Content) -> some View {
+        content.preferredColorScheme(appearance.colorScheme)
+    }
+}
+
+/// Открытая нативная модалка сохраняет traits своего UIWindow; переключение темы должно менять и его.
+struct AppearanceWindowStyle: UIViewRepresentable {
+    let mode: Appearance.ThemeMode
+
+    final class WindowProbe: UIView {
+        var mode: UIUserInterfaceStyle = .unspecified
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            applyMode()
+        }
+        func applyMode() {
+            guard let window, window.overrideUserInterfaceStyle != mode else { return }
+            window.overrideUserInterfaceStyle = mode
+        }
+    }
+
+    func makeUIView(context: Context) -> WindowProbe {
+        let view = WindowProbe(frame: .zero)
+        view.isUserInteractionEnabled = false
+        view.isAccessibilityElement = false
+        return view
+    }
+
+    func updateUIView(_ view: WindowProbe, context: Context) {
+        view.mode = switch mode {
+        case .system: .unspecified
+        case .light: .light
+        case .dark, .oled: .dark
+        }
+        view.applyMode()
+    }
 }
 
 @MainActor
@@ -198,12 +333,34 @@ enum Theme {
     /// A corner radius scaled by the "Corners" setting.
     static func radius(_ value: CGFloat) -> CGFloat { value * appearance.corners.scale }
 
-    static var background: Color { isOLED ? .black : palette(0x0D1016, 0xF8F9FD) }
-    static var surface: Color { isOLED ? palette(0x171717, 0xEEF0F7) : palette(0x151A23, 0xEEF0F7) }
-    static let raised = palette(0x222A37, 0xE2E5F0)
-    static let divider = palette(0x2E3848, 0xD2D6E4)
+    static var background: Color { isOLED ? .black : surfaceColor(\.background) }
+    static var surface: Color { isOLED && appearance.palette == .original ? palette(0x171717, 0xEEF0F7) : surfaceColor(\.surface) }
+    static var raised: Color { surfaceColor(\.raised) }
+    static var divider: Color {
+        let palette = appearance.palette
+        return contrasted(dark: palette.tones(dark: true).divider, light: palette.tones(dark: false).divider,
+                          highDark: 0x8190A6, highLight: 0x697388)
+    }
     static let primary = palette(0xF4F5FA, 0x202231)
-    static let secondary = palette(0xB6BFCD, 0x555D72)
+    static var secondary: Color { contrasted(dark: 0xB6BFCD, light: 0x555D72, highDark: 0xE1E7F2, highLight: 0x383D50) }
+
+    private static func surfaceColor(_ key: KeyPath<Appearance.SurfacePalette.Tones, UInt32>) -> Color {
+        let selected = appearance.palette
+        return palette(selected.tones(dark: true)[keyPath: key], selected.tones(dark: false)[keyPath: key])
+    }
+
+    private static func contrasted(dark: UInt32, light: UInt32, highDark: UInt32, highLight: UInt32) -> Color {
+        let chosen = appearance.highContrast
+        return contrastColor(dark: rgb(dark), light: rgb(light), highDark: rgb(highDark), highLight: rgb(highLight), chosen: chosen)
+    }
+
+    private nonisolated static func contrastColor(dark: UIColor, light: UIColor, highDark: UIColor, highLight: UIColor, chosen: Bool) -> Color {
+        Color(uiColor: UIColor { traits in
+            let high = chosen || traits.accessibilityContrast == .high
+            return traits.userInterfaceStyle == .light ? (high ? highLight : light) : (high ? highDark : dark)
+        })
+    }
+
     static var onAccent: Color {
         if appearance.accent == .custom {
             return palette(appearance.customAccent.dark.foreground, appearance.customAccent.light.foreground)
@@ -217,6 +374,10 @@ enum Theme {
         case .indigo: return palette(0xA6ADFF, 0x514BCA)
         case .cobalt: return palette(0x7EACFF, 0x2855B6)
         case .iris: return palette(0xB59AFF, 0x6D3FB2)
+        case .lagoon: return palette(0x55D6CF, 0x006A65)
+        case .glacier: return palette(0x88CBF0, 0x17648B)
+        case .orchid: return palette(0xE5A3ED, 0x893E94)
+        case .raspberry: return palette(0xFF92AD, 0x9D3153)
         case .custom:
             return palette(appearance.customAccent.dark.fill, appearance.customAccent.light.fill)
         case .cover: return adapted(appearance.coverColor ?? UIColor(hue: 0.72, saturation: 0.34, brightness: 1, alpha: 1))
@@ -251,12 +412,31 @@ enum Theme {
         dynamic(dark: rgb(dark), light: rgb(light))
     }
 
-    /// Light pastel on dark backgrounds, deeper tone on light ones, so contrast stays readable either way.
+    private struct AdaptedTone: Hashable {
+        let hue: CGFloat
+        let saturation: CGFloat
+        let palette: Appearance.SurfacePalette
+    }
+    private static var adjustedTones: [AdaptedTone: Color] = [:]
+
     private static func adapted(_ color: UIColor) -> Color {
         var hue: CGFloat = 0, saturation: CGFloat = 0, brightness: CGFloat = 0, alpha: CGFloat = 0
         color.getHue(&hue, saturation: &saturation, brightness: &brightness, alpha: &alpha)
-        return dynamic(dark: UIColor(hue: hue, saturation: min(saturation, 0.5), brightness: 0.98, alpha: 1),
-                       light: UIColor(hue: hue, saturation: max(min(saturation + 0.25, 0.85), 0.45), brightness: 0.45, alpha: 1))
+        let selected = appearance.palette
+        let key = AdaptedTone(hue: hue, saturation: saturation, palette: selected)
+        if let cached = adjustedTones[key] { return cached }
+        let dark = UIColor(hue: hue, saturation: min(saturation, 0.5), brightness: 0.98, alpha: 1)
+        let light = UIColor(hue: hue, saturation: max(min(saturation + 0.25, 0.85), 0.45), brightness: 0.45, alpha: 1)
+        let d = selected.tones(dark: true), l = selected.tones(dark: false)
+        let darkTone = CustomAccent.resolve(rgbValue(Color(uiColor: dark)) ?? 0xA6ADFF,
+                                           toward: 0xFFFFFF, surfaces: [d.background, d.surface, d.raised])
+        let lightTone = CustomAccent.resolve(rgbValue(Color(uiColor: light)) ?? 0x514BCA,
+                                            toward: 0, surfaces: [l.background, l.surface, l.raised])
+        let tone = palette(darkTone.fill, lightTone.fill)
+        // Частое обновление таймлайна использует тот же тон. Новые обложки не должны растить кэш без конца.
+        if adjustedTones.count >= 48 { adjustedTones.removeAll(keepingCapacity: true) }
+        adjustedTones[key] = tone
+        return tone
     }
 
     /// Built outside the main actor on purpose: SwiftUI resolves dynamic colours on its background

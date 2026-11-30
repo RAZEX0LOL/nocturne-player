@@ -144,6 +144,7 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
     var remoteQueue by mutableStateOf<RemoteQueue?>(null); private set
     /** Вышедшая новая версия приложения и ход её загрузки (null — не качается). */
     var appUpdate by mutableStateOf<app.nocturne.core.AppUpdate?>(null); private set
+    var checkingForAppUpdate by mutableStateOf(false); private set
     var updateProgress by mutableStateOf<Float?>(null); private set
 
     val settings = Settings(application)
@@ -1206,7 +1207,8 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
      */
     fun checkForAppUpdate(manual: Boolean = false) {
         val now = System.currentTimeMillis()
-        if (!manual && (BuildConfig.DEBUG || now - lastUpdateCheck < 6 * 60 * 60 * 1000L)) return
+        if (checkingForAppUpdate || !manual && (BuildConfig.DEBUG || now - lastUpdateCheck < 6 * 60 * 60 * 1000L)) return
+        checkingForAppUpdate = true
         lastUpdateCheck = now
         viewModelScope.launch {
             runCatching { updater.check() }
@@ -1219,6 +1221,7 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
                     android.util.Log.w("Nocturne", "update check failed", it)
                     if (manual) error = "${tr("Не удалось проверить обновления.")} ${it.message.orEmpty()}"
                 }
+            checkingForAppUpdate = false
         }
     }
 

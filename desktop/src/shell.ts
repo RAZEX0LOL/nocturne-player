@@ -4,6 +4,7 @@ import { isMac, isWindows } from './native'
 import { isDesktop } from './platform'
 import { coverUrl, store, type State } from './state/store'
 import { miniAccent, setSystemAccent } from './theme'
+import { surfacePalettes } from './core/colors'
 
 /**
  * Связь окна с системой вокруг него: системный плеер Windows, кнопки в превью на панели задач,
@@ -266,7 +267,8 @@ async function followMini() {
     const state = store.snapshot()
     const song = state.queue?.current?.song
     const accent = miniAccent()
-    const next = `${song?.id}|${state.playing}|${Math.floor(state.position)}|${state.palette?.coverArt}|${accent}`
+    const { surfacePalette, highContrast } = state.settings
+    const next = `${song?.id}|${state.playing}|${Math.floor(state.position)}|${state.palette?.coverArt}|${accent}|${surfacePalette}|${highContrast}`
     if (next === key && !force) return
     key = next
     // Адрес обложки подписывается заново при каждом запросе — берём его один раз на трек,
@@ -285,7 +287,8 @@ async function followMini() {
       playing: state.playing,
       position: state.position,
       duration: state.duration || song?.duration || 0,
-      colors: state.palette?.colors ?? [],
+      colors: state.palette?.colors.length ? state.palette.colors : [...surfacePalettes[surfacePalette].dark.slice(0, 2)],
+      highContrast,
       accent,
     }).catch(() => {})
   }

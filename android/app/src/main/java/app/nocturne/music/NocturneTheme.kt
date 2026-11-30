@@ -43,6 +43,30 @@ internal val LightPalette = Palette(
     Color(0xFF555D72), Color(0xFFD2D6E4), Color.White, dark = false,
 )
 
+private data class FamilySurfaces(val background: Long, val surface: Long, val raised: Long, val line: Long)
+private val paletteSurfaces = mapOf(
+    SurfacePalette.midnight to (FamilySurfaces(0xFF0B1122, 0xFF151E35, 0xFF202C48, 0xFF344563) to
+        FamilySurfaces(0xFFF3F6FF, 0xFFE8EDFA, 0xFFDAE2F5, 0xFFBBC7E1)),
+    SurfacePalette.grove to (FamilySurfaces(0xFF0D1915, 0xFF15251E, 0xFF21362B, 0xFF354C40) to
+        FamilySurfaces(0xFFF2F7F1, 0xFFE6EFE5, 0xFFD6E4D6, 0xFFB9CDBD)),
+    SurfacePalette.plum to (FamilySurfaces(0xFF19121C, 0xFF251B2A, 0xFF35273B, 0xFF4D3956) to
+        FamilySurfaces(0xFFFAF4FA, 0xFFF2E8F2, 0xFFE7D9E8, 0xFFCEBBD0)),
+)
+
+internal fun interfacePalette(family: SurfacePalette, dark: Boolean, oled: Boolean, highContrast: Boolean): Palette {
+    val base = if (oled) OledPalette else if (dark) DarkPalette else LightPalette
+    val palette = paletteSurfaces[family]?.let { (night, day) ->
+        val colors = if (dark) night else day
+        base.copy(background = if (oled) Color.Black else Color(colors.background), surface = Color(colors.surface),
+            raised = Color(colors.raised), line = Color(colors.line))
+    } ?: base
+    return if (!highContrast) palette else palette.copy(
+        ink = if (dark) Color.White else Color(0xFF101219),
+        muted = if (dark) Color(0xFFE1E5EF) else Color(0xFF303644),
+        line = if (dark) Color(0xFF9EAABD) else Color(0xFF626A7A),
+    )
+}
+
 internal val LocalPalette = staticCompositionLocalOf { DarkPalette }
 internal val Background: Color @Composable get() = LocalPalette.current.background
 internal val Surface: Color @Composable get() = LocalPalette.current.surface
@@ -59,7 +83,8 @@ internal fun coverAccent(hue: Float, saturation: Float): Color =
 internal fun readableAccent(base: Color, palette: Palette): Color {
     val target = if (palette.dark) Color.White else Color.Black
     for (step in 0..100) {
-        val candidate = ColorUtils.blendARGB(base.toArgb(), target.toArgb(), step / 100f)
+        // blendARGB иногда округляет альфу двух непрозрачных цветов до 254.
+        val candidate = ColorUtils.setAlphaComponent(ColorUtils.blendARGB(base.toArgb(), target.toArgb(), step / 100f), 255)
         if (ColorUtils.calculateContrast(candidate, palette.raised.toArgb()) >= 4.5 &&
             ColorUtils.calculateContrast(palette.onAccent.toArgb(), candidate) >= 4.5) return Color(candidate)
     }
@@ -80,7 +105,7 @@ internal fun customAccentColor(rgb: Int, palette: Palette): Color {
     val input = rgb or 0xFF000000.toInt()
     val endpoint = if (palette.dark) AndroidColor.WHITE else AndroidColor.BLACK
     // Эталонные тонированные поверхности общие с iOS и Desktop, чтобы выбранный HEX выглядел одинаково на всех устройствах.
-    val surfaces = if (palette.dark) listOf(Color(0xFF151720), Color(0xFF1D202C), Color(0xFF292C3A))
+    val surfaces = if (palette.dark) listOf(Color(0xFF151720), Color(0xFF1D202C), Color(0xFF292C3A), palette.raised)
         else listOf(palette.background, palette.surface, palette.raised)
     for (step in 0..50) {
         val candidate = mixRgb(input, endpoint, step / 50.0)
@@ -127,14 +152,16 @@ internal fun customAccentColor(rgb: Int, palette: Palette): Color {
     cover: Pair<Float, Float>? = null,
     corners: Corners = Corners.normal,
     customAccent: Int = 0x9698FF,
+    surfacePalette: SurfacePalette = SurfacePalette.original,
+    highContrast: Boolean = false,
     content: @Composable () -> Unit,
 ) {
-    val palette = when (theme) {
-        ThemeMode.dark -> DarkPalette
-        ThemeMode.oled -> OledPalette
-        ThemeMode.light -> LightPalette
-        ThemeMode.system -> if (isSystemInDarkTheme()) DarkPalette else LightPalette
+    val dark = when (theme) {
+        ThemeMode.system -> isSystemInDarkTheme()
+        ThemeMode.light -> false
+        else -> true
     }
+    val palette = interfacePalette(surfacePalette, dark, oled = theme == ThemeMode.oled, highContrast = highContrast)
     val color = accentColor(accent, palette, cover, customAccent)
     val onAccent = if (accent != AccentTheme.custom) palette.onAccent
         else if (ColorUtils.calculateContrast(AndroidColor.BLACK, color.toArgb()) > ColorUtils.calculateContrast(AndroidColor.WHITE, color.toArgb()))

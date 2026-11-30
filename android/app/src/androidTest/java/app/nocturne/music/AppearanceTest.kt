@@ -39,6 +39,73 @@ class AppearanceTest {
         }
     }
 
+    @Test fun studioPaletteContrastAcrossFamilyModeAndAccent() {
+        for (family in SurfacePalette.entries) for (mode in listOf(ThemeMode.dark, ThemeMode.light, ThemeMode.oled)) {
+            for (contrast in listOf(false, true)) {
+                val p = interfacePalette(family, mode != ThemeMode.light, mode == ThemeMode.oled, contrast)
+                if (mode == ThemeMode.oled) assertEquals(Color.Black, p.background)
+                val surfaces = listOf(p.background, p.surface, p.raised)
+                val foregrounds = listOf(p.ink, p.muted) + AccentTheme.entries.map { accent ->
+                    readableAccent(Color(if (p.dark) accent.color else accent.light ?: accent.color), p)
+                } + listOf(0x000000, 0xFFFFFF, 0x456789).map { customAccentColor(it, p) }
+                for (foreground in foregrounds) for (surface in surfaces) {
+                    assertTrue("$family $mode $contrast $foreground / $surface",
+                        ColorUtils.calculateContrast(foreground.toArgb(), surface.toArgb()) >= 4.5)
+                }
+                if (contrast) for (surface in surfaces) assertTrue(ColorUtils.calculateContrast(p.line.toArgb(), surface.toArgb()) >= 3)
+            }
+        }
+    }
+
+    @Test fun liveNativeEqualizerUsesChangesFromAnotherSettingsInstance() {
+        val ctx = InstrumentationRegistry.getInstrumentation().targetContext
+        val context = object : ContextWrapper(ctx) {
+            override fun getSharedPreferences(name: String, mode: Int) = ctx.getSharedPreferences("eq-studio-test-$name", mode)
+        }
+        val originalLanguage = appLanguage
+        val player = android.media.MediaPlayer()
+        val effects = AudioEffects(context)
+        val audio = java.io.File.createTempFile("equalizer-test", ".m4a", ctx.cacheDir)
+        try {
+            ctx.assets.open("listening/demo_0.m4a").use { input -> audio.outputStream().use { input.copyTo(it) } }
+            player.setDataSource(audio.absolutePath)
+            player.prepare()
+            val between = Settings(context)
+            between.enableEqualizer(false)
+            effects.attach(player.audioSessionId)
+            val monitor = android.media.audiofx.Equalizer(-1, player.audioSessionId)
+            try {
+                assertTrue(monitor.numberOfBands > 0)
+                for (preset in listOf("Бас", "Верх")) {
+                    val gains = Settings.EQ_PRESETS.getValue(preset)
+                    between.saveEqualizerGains(gains)
+                    between.enableEqualizer(true)
+                    effects.apply()
+                    assertTrue(monitor.enabled)
+                    for (n in 0 until monitor.numberOfBands) {
+                        val band = n.toShort()
+                        val frequency = monitor.getCenterFreq(band) / 1000
+                        val nearest = Settings.EQ_BANDS.indices.minBy { kotlin.math.abs(Settings.EQ_BANDS[it] - frequency) }
+                        val expected = (gains[nearest] * 100).toInt().coerceIn(monitor.bandLevelRange[0].toInt(), monitor.bandLevelRange[1].toInt())
+                        assertEquals("$preset at $frequency Hz", expected, monitor.getBandLevel(band).toInt())
+                    }
+                }
+                between.enableEqualizer(false)
+                effects.apply()
+                // У второго клиента AudioFlinger статус приходит независимо от ответа setEnabled.
+                val deadline = android.os.SystemClock.elapsedRealtime() + 2_000
+                while (monitor.enabled && android.os.SystemClock.elapsedRealtime() < deadline) Thread.sleep(25)
+                org.junit.Assert.assertFalse(monitor.enabled)
+            } finally { monitor.release() }
+        } finally {
+            effects.release()
+            player.release()
+            audio.delete()
+            context.getSharedPreferences("settings", Context.MODE_PRIVATE).edit().clear().commit()
+            appLanguage = originalLanguage
+        }
+    }
+
     @Test fun customColorsMatchApprovedDarkAndLightPairs() {
         val examples = listOf(
             Triple(0x000000, 0xADADAD, 0x000000),

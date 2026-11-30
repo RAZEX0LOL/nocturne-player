@@ -3,6 +3,13 @@ import AVKit
 import MediaPlayer
 
 
+extension DemoLibrary {
+    static func coverAsset(_ id: String?) -> String? {
+        guard let id, let index = albums.firstIndex(where: { $0.coverArt == id }) else { return nil }
+        return "ListeningCover" + String(index)
+    }
+}
+
 struct Cover: View {
     let id: String?
     var size: CGFloat = 64
@@ -11,7 +18,7 @@ struct Cover: View {
     @State private var loaded: (key: String, image: UIImage)?
 
     private var cacheKey: String? {
-        guard let id, !(library.isDemo && id.hasPrefix("demo-")) else { return nil }
+        guard let id, !(library.isDemo && DemoLibrary.coverAsset(id) != nil) else { return nil }
         if LocalLibrary.isLocal(id) { return ArtworkCache.key(account: "local", id: id, bucket: ArtworkCache.bucket(for: size, scale: displayScale)) }
         guard let client = library.client else { return nil }
         return ArtworkCache.key(account: client.credentials.account, id: id, bucket: ArtworkCache.bucket(for: size, scale: displayScale))
@@ -22,7 +29,7 @@ struct Cover: View {
         let image = key.flatMap { key in loaded?.key == key ? loaded?.image : ArtworkCache.memoryImage(key) }
         Group {
             if let image { Image(uiImage: image).resizable().scaledToFill() }
-            else if library.isDemo, let id, id.hasPrefix("demo-") { Image("ListeningCover" + String((Int(id.suffix(1)) ?? 0) % 6)).resizable().scaledToFill() }
+            else if library.isDemo, let asset = DemoLibrary.coverAsset(id) { Image(asset).resizable().scaledToFill() }
             else {
                 ZStack {
                     LinearGradient(colors: [Theme.surface, Theme.accent.opacity(0.22)], startPoint: .topLeading, endPoint: .bottomTrailing)

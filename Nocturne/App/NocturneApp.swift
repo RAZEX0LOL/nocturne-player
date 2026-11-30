@@ -18,6 +18,7 @@ extension View {
     /// modal gets them handed over explicitly. Harmless on iOS: it re-installs the same objects.
     func appStores(_ library: LibraryStore, _ player: PlayerStore, _ downloads: DownloadStore) -> some View {
         environment(library).environment(player).environment(downloads)
+            .modifier(PresentedAppearance())
     }
 }
 
@@ -147,6 +148,10 @@ struct RootView: View {
         .alert(String(localized: "Воспроизведение"), isPresented: Binding(get: { player.error != nil && !fullPlayer && player.informationSong == nil }, set: { if !$0 { player.error = nil } })) {
             Button(String(localized: "Понятно")) { player.error = nil }
         } message: { Text(player.error ?? "") }
+        .background {
+            AppearanceWindowStyle(mode: Appearance.shared.theme)
+                .frame(width: 0, height: 0).allowsHitTesting(false).accessibilityHidden(true)
+        }
         .preferredColorScheme(Appearance.shared.colorScheme)
         .fontDesign(Appearance.shared.roundedFont ? .rounded : .default)
         .tint(Theme.accent)
@@ -443,7 +448,7 @@ struct MacLibraryShell: View {
         Button { path = NavigationPath(); section = destination } label: {
             sidebarLabel(title, icon)
                 .foregroundStyle(section == destination ? Theme.accent : Theme.primary)
-                .background(section == destination ? Theme.accent.opacity(0.14) : .clear, in: RoundedRectangle(cornerRadius: Theme.radius(8)))
+                .background(section == destination ? Theme.accent.opacity(0.10) : .clear, in: RoundedRectangle(cornerRadius: Theme.radius(8)))
         }
         .accessibilityAddTraits(section == destination ? .isSelected : [])
         .accessibilityIdentifier("mac.sidebar.\(id)")
@@ -478,7 +483,9 @@ struct ConnectionView: View {
                                 .foregroundStyle(Theme.secondary).font(.body)
                         }
                     } else {
-                        Text(String(localized: "Подключить Navidrome")).font(.title.bold())
+                        Text(String(localized: "Подключить Navidrome"))
+                            .font(Theme.listeningMono(.title, weight: .semibold)).fontDesign(nil)
+                            .accessibilityAddTraits(.isHeader)
                     }
                     if !adding && !library.isConnected {
                         Button {
@@ -499,7 +506,7 @@ struct ConnectionView: View {
                     VStack(spacing: 16) {
                         field(String(localized: "Адрес сервера")) { TextField("https://music.example.com", text: $server).keyboardType(.URL).textContentType(.URL) }
                         Text(String(localized: "HTTP без шифрования разрешён только для адресов домашней сети: 192.168.x.x, 10.x.x.x, *.local."))
-                            .font(.caption).foregroundStyle(Theme.secondary)
+                            .font(.footnote).foregroundStyle(Theme.secondary)
                         field(String(localized: "Логин")) { TextField(String(localized: "Имя пользователя"), text: $username).textContentType(.username) }
                         field(String(localized: "Пароль")) { SecureField(String(localized: "Пароль Navidrome"), text: $password).textContentType(.password) }
                     }.textInputAutocapitalization(.never).autocorrectionDisabled()
@@ -525,8 +532,7 @@ struct ConnectionView: View {
                             catch { self.error = LibraryStore.message(error) }
                         }.disabled(busy)
                     }
-                    Text("NOCTURNE PLAYER").font(.caption2.weight(.semibold)).tracking(3).foregroundStyle(Theme.secondary).frame(maxWidth: .infinity)
-                }.padding(24)
+                }.frame(maxWidth: 520, alignment: .leading).padding(24).frame(maxWidth: .infinity)
             }.background(Theme.background)
                 .toolbar { if !isInitial { ToolbarItem(placement: .topBarTrailing) { Button(String(localized: "Закрыть")) { dismiss() }.disabled(busy) } } }
                 .interactiveDismissDisabled(busy)
@@ -543,8 +549,10 @@ struct ConnectionView: View {
     }
     private func field<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(title).font(.caption).foregroundStyle(Theme.secondary)
-            content().padding(16).background(Theme.surface, in: RoundedRectangle(cornerRadius: Theme.radius(14)))
+            Text(title).font(Theme.listeningMono(.footnote, weight: .semibold)).fontDesign(nil).foregroundStyle(Theme.secondary)
+            content().padding(14).frame(minHeight: 48)
+                .background(Theme.surface, in: RoundedRectangle(cornerRadius: Theme.radius(10)))
+                .overlay { RoundedRectangle(cornerRadius: Theme.radius(10)).strokeBorder(Theme.divider).allowsHitTesting(false) }
         }
     }
 }

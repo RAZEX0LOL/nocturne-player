@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { accentPresets, customAccent, luminance, presetAccent, resolveTheme } from './colors'
+import { accentPresets, customAccent, luminance, presetAccent, resolveTheme, isPersonalStyle, personalStyle, surfacePalettes } from './colors'
 
 describe('тема и свой акцент', () => {
   test('«как в системе» следует за системой, остальные — как выбраны', () => {
@@ -13,7 +13,7 @@ describe('тема и свой акцент', () => {
     expect(presetAccent('indigo', 'dark')).toEqual({ fill: '#A6ADFF', text: '#A6ADFF', onFill: '#111830' })
   })
 
-  test('три палитры дают контраст на кнопке и поверхности в обеих темах', () => {
+  test('готовые акценты дают контраст на кнопке и поверхности в обеих темах', () => {
     const contrast = (a: string, b: string) => {
       const [lo, hi] = [luminance(a), luminance(b)].sort((x, y) => x - y)
       return (hi! + 0.05) / (lo! + 0.05)
@@ -43,6 +43,33 @@ describe('тема и свой акцент', () => {
       expect(customAccent(raw, 'dark')).toEqual({ fill: dark, text: dark, onFill: '#000000' })
       expect(customAccent(raw, 'light')).toEqual({ fill: light, text: light, onFill: '#ffffff' })
       expect(customAccent(raw, 'black')).toEqual(customAccent(raw, 'dark'))
+    }
+  })
+})
+
+describe('палитры и личный стиль', () => {
+  test('акцент на кнопках и всех рабочих поверхностях имеет контраст не ниже 4,5', () => {
+    const ratio = (a: string, b: string) => {
+      const first = luminance(a), second = luminance(b)
+      return (Math.max(first, second) + 0.05) / (Math.min(first, second) + 0.05)
+    }
+    for (const palette of Object.values(surfacePalettes)) {
+      for (const theme of ['dark','light'] as const) {
+        for (const name of Object.keys(accentPresets) as (keyof typeof accentPresets)[]) {
+          const accent = presetAccent(name, theme)
+          expect(ratio(accent.fill, accent.onFill)).toBeGreaterThanOrEqual(4.5)
+          for (const surface of palette[theme].slice(0,3)) expect(ratio(accent.text, surface)).toBeGreaterThanOrEqual(4.5)
+        }
+      }
+    }
+  })
+
+  test('личный стиль хранит только оформление и опознаёт устаревшие/повреждённые записи', () => {
+    const profile = {theme:'black', surfacePalette:'grove', accent:'custom', accentColor:'#578c98', corners:'round', highContrast:true, volume:.2} as const
+    expect(isPersonalStyle(profile)).toBe(true)
+    expect(personalStyle(profile)).not.toHaveProperty('volume')
+    for (const bad of [null, {}, {...profile,surfacePalette:'unknown'}, {...profile,highContrast:1}, {...profile,accentColor:'#x0x0x0'}]) {
+      expect(isPersonalStyle(bad)).toBe(false)
     }
   })
 })

@@ -40,7 +40,10 @@ final class StatsStore {
     func top(_ key: KeyPath<Play, String>, in plays: [Play], limit: Int = 5) -> [(name: String, count: Int)] {
         Dictionary(grouping: plays, by: { $0[keyPath: key] })
             .map { (name: $0.key, count: $0.value.count) }
-            .sorted { $0.count > $1.count }
+            .sorted { left, right in
+                if left.count == right.count { return left.name.localizedStandardCompare(right.name) == .orderedAscending }
+                return left.count > right.count
+            }
             .prefix(limit).map { $0 }
     }
 

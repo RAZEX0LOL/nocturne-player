@@ -44,11 +44,13 @@ import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.layout.ContentScale
@@ -184,10 +186,7 @@ internal val LocalCoverFiles = staticCompositionLocalOf<Map<String, String>> { e
         }
     }
 
-    if (settingsOpen) ModalBottomSheet(onDismissRequest = { if (!vm.connecting) settingsOpen = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = Background) {
-        SystemBarIcons()
-        SettingsScreen(vm) { settingsOpen = false }
-    }
+    if (settingsOpen) SettingsStudio(vm) { settingsOpen = false }
     if (fullPlayer && vm.playback.current != null) Dialog(onDismissRequest = { fullPlayer = false }, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         SystemBarIcons()
         Surface(Modifier.fillMaxSize(), color = Background) { PlayerScreen(vm, startWithQueue, openAlbum = { album -> fullPlayer = false; vm.finishSourceFocus(); vm.openAlbum(album) }, openSource = { fullPlayer = false; tab = 1; vm.openPlaybackSource() }, close = { fullPlayer = false }) }
@@ -1043,7 +1042,7 @@ private fun Modifier.playerSwipe(onDown: () -> Unit, canDismiss: () -> Boolean =
     }
 }
 
-private fun speedText(value: Float): String = java.text.NumberFormat.getNumberInstance(appLocale()).format(value) + "×"
+internal fun speedText(value: Float): String = java.text.NumberFormat.getNumberInstance(appLocale()).format(value) + "×"
 
 @Composable private fun PlayerTools(vm: MusicViewModel, showLyrics: () -> Unit, showOutput: () -> Unit) {
     var speedMenu by remember { mutableStateOf(false) }
@@ -1238,177 +1237,6 @@ private fun speedText(value: Float): String = java.text.NumberFormat.getNumberIn
         style = MaterialTheme.typography.headlineLarge, fontSize = 36.sp, lineHeight = 43.sp)
 }
 
-@Composable private fun ListeningSettingsGroup(title: String, content: @Composable ColumnScope.() -> Unit) {
-    Surface(shape = rounded(16), color = Surface) {
-        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text(title, fontFamily = ListeningMono, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
-            content()
-        }
-    }
-}
-
-@Composable private fun SettingsScreen(vm: MusicViewModel, close: () -> Unit) {
-    val settings = vm.settings
-    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).testTag("settings_page")) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            ListeningPageTitle(tr("Настройки"), Modifier.weight(1f))
-            TextButton(onClick = close) { Text(tr("Готово")) }
-        }
-        Column(Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            ListeningSettingsGroup(tr("Сервер")) {
-                when {
-                    vm.client != null -> {
-                        Text(vm.client?.credentials?.account.orEmpty(), color = Muted, style = MaterialTheme.typography.bodySmall)
-                        TextButton(onClick = { vm.disconnect(); close() }) { Text(tr("Отключить сервер"), color = MaterialTheme.colorScheme.error) }
-                    }
-                    else -> TextButton(onClick = { vm.showConnect(); close() }) { Text(tr("Подключить Navidrome")) }
-                }
-            }
-            ListeningSettingsGroup(tr("Оформление")) {
-                ChipRow(tr("Тема"), ThemeMode.entries, settings.theme, { tr(it.title) }, settings::chooseTheme)
-                AccentPicker(settings)
-                ChipRow(tr("Язык"), AppLanguage.entries, settings.language, { tr(it.title) }, settings::chooseLanguage)
-                ChipRow(tr("Углы"), Corners.entries, settings.corners, { tr(it.title) }, settings::chooseCorners)
-                ChipRow(tr("Фон плеера"), PlayerBackground.entries, settings.playerBackground, { tr(it.title) }, settings::choosePlayerBackground)
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(tr("Свайп по обложке — смена трека"), Modifier.weight(1f))
-                    Switch(checked = settings.coverSwipe, onCheckedChange = settings::useCoverSwipe)
-                }
-                ChipRow(tr("Размер текста песни"), listOf(0.85f, 1f, 1.2f, 1.45f), settings.lyricsScale, {
-                    when (it) { 0.85f -> tr("Мелкий"); 1f -> tr("Обычный"); 1.2f -> tr("Крупный"); else -> tr("Огромный") }
-                }, settings::chooseLyricsScale)
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(tr("Текст песни по центру"), Modifier.weight(1f))
-                    Switch(checked = settings.lyricsCenter, onCheckedChange = settings::useLyricsCenter)
-                }
-            }
-            ListeningSettingsGroup(tr("Качество потока")) {
-                QualityPicker("Wi-Fi", settings.wifiQuality) { settings.chooseWifiQuality(it) }
-                QualityPicker(tr("Мобильная сеть"), settings.cellularQuality) { settings.chooseCellularQuality(it) }
-                Text(tr("Новое качество применяется со следующего трека."), color = Muted, style = MaterialTheme.typography.bodySmall)
-            }
-            ListeningSettingsGroup(tr("Громкость")) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
-                    ReplayGainMode.entries.forEach { mode ->
-                        FilterChip(
-                            selected = settings.replayGain == mode,
-                            onClick = { settings.chooseReplayGain(mode) },
-                            label = { Text(when (mode) { ReplayGainMode.off -> tr("Выключено"); ReplayGainMode.track -> tr("По треку"); ReplayGainMode.album -> tr("По альбому"); ReplayGainMode.auto -> tr("Авто") }) },
-                        )
-                    }
-                }
-
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
-                    listOf(0f, 2f, 4f, 6f, 8f).forEach { seconds ->
-                        FilterChip(
-                            selected = settings.fadeSeconds == seconds,
-                            onClick = { settings.chooseFadeSeconds(seconds) },
-                            label = { Text(if (seconds == 0f) tr("Без затухания") else tr("{n} с", "n" to seconds.toInt())) },
-                        )
-                    }
-                }
-                Text(tr("Затухание между треками."), color = Muted, style = MaterialTheme.typography.bodySmall)
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(tr("Бесконечное воспроизведение"))
-                        Text(tr("Очередь закончилась — дальше играет похожая музыка, как радио по последнему треку."), color = Muted, style = MaterialTheme.typography.bodySmall)
-                    }
-                    Switch(checked = settings.endless, onCheckedChange = { settings.useEndless(it) })
-                }
-            }
-            ListeningSettingsGroup(tr("Эквалайзер")) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(tr("Включить"), Modifier.weight(1f))
-                    Switch(checked = settings.equalizerEnabled, onCheckedChange = { settings.enableEqualizer(it) })
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
-                    Settings.EQ_PRESETS.forEach { (title, gains) ->
-                        AssistChip(onClick = { settings.enableEqualizer(true); settings.saveEqualizerGains(gains) }, label = { Text(tr(title)) })
-                    }
-                }
-                Settings.EQ_BANDS.forEachIndexed { index, band ->
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(if (band >= 1000) tr("{n}к", "n" to band / 1000) else "$band", Modifier.width(44.dp), color = Muted, style = MaterialTheme.typography.bodySmall)
-                        Slider(
-                            value = settings.equalizerGains.getOrElse(index) { 0f },
-                            onValueChange = { value ->
-                                settings.saveEqualizerGains(settings.equalizerGains.toMutableList().also { it[index] = value })
-                            },
-                            valueRange = -12f..12f, steps = 47, enabled = settings.equalizerEnabled, modifier = Modifier.weight(1f),
-                        )
-                    }
-                }
-            }
-            ListeningSettingsGroup(tr("Текст песни")) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(tr("Искать тексты в LRCLIB"))
-                        Text(tr("Если у Navidrome текста нет, он берётся из открытой базы lrclib.net. Туда уходят название, исполнитель и длительность трека."), color = Muted, style = MaterialTheme.typography.bodySmall)
-                    }
-                    Switch(checked = settings.lrclib, onCheckedChange = { settings.useLrclib(it) })
-                }
-            }
-            ListeningSettingsGroup(tr("Загрузки")) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(tr("Только по Wi-Fi"), Modifier.weight(1f))
-                    Switch(checked = settings.downloadOverWifiOnly, onCheckedChange = { settings.limitDownloadsToWifi(it) })
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(tr("Скачивать избранное"), Modifier.weight(1f))
-                    Switch(checked = settings.downloadFavorites, onCheckedChange = { settings.autoDownloadFavorites(it) })
-                }
-
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(tr("Готовить очередь для офлайна"), Modifier.weight(1f))
-                    Switch(checked = settings.prepareQueue, onCheckedChange = { settings.prepareQueue(it) }, modifier = Modifier.testTag("offline-preparation"))
-                }
-                Text(tr("До трёх следующих треков на неограниченной сети, до 256 МБ. Ручные загрузки не удаляются."), style = MaterialTheme.typography.bodySmall)
-                Text(tr("Лимит места"), style = MaterialTheme.typography.titleSmall)
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(0, 1024, 2048, 5120, 10240).forEach { value ->
-                        FilterChip(selected = settings.downloadLimitMB == value, onClick = { settings.limitDownloadSpace(value) }, label = { Text(if (value == 0) tr("Без лимита") else "${value / 1024} GB") })
-                    }
-                }
-            }
-            ListeningSettingsGroup(tr("Приложение")) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text("Nocturne Player ${BuildConfig.VERSION_NAME}")
-                        Text(tr("Обновления ставятся поверх установленной версии — настройки, загрузки и вход на сервер остаются."), color = Muted, style = MaterialTheme.typography.bodySmall)
-                    }
-                    TextButton(onClick = { vm.checkForAppUpdate(manual = true) }) { Text(tr("Проверить")) }
-                }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable private fun QualityPicker(title: String, current: StreamQuality, choose: (StreamQuality) -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(title, style = MaterialTheme.typography.bodyMedium)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
-            StreamQuality.entries.forEach { quality ->
-                FilterChip(
-                    selected = current == quality,
-                    onClick = { choose(quality) },
-                    label = {
-                        Text(
-                            when (quality) {
-                                StreamQuality.original -> tr("Оригинал")
-                                StreamQuality.mp3High -> "MP3 320"
-                                StreamQuality.mp3Medium -> "MP3 192"
-                                StreamQuality.mp3Low -> "MP3 128"
-                            }
-                        )
-                    },
-                )
-            }
-        }
-    }
-}
-
 @Composable private fun PlayerButton(icon: ImageVector, label: String, click: () -> Unit, tint: Color = Ink) {
     IconButton(onClick = click) { Icon(icon, label, tint = tint, modifier = Modifier.size(27.dp)) }
 }
@@ -1556,8 +1384,8 @@ private fun coverSource(id: String?, client: NavidromeClient?, saved: Map<String
 }
 
 @OptIn(ExperimentalLayoutApi::class)
-@Composable private fun AccentPicker(settings: Settings) {
-    val main = listOf(AccentTheme.indigo, AccentTheme.cobalt, AccentTheme.iris, AccentTheme.custom)
+@Composable internal fun AccentPicker(settings: Settings) {
+    val main = listOf(AccentTheme.indigo, AccentTheme.cobalt, AccentTheme.iris, AccentTheme.lagoon, AccentTheme.glacier, AccentTheme.orchid, AccentTheme.raspberry, AccentTheme.custom)
     var expanded by rememberSaveable { mutableStateOf(settings.accent !in main) }
     var edit by rememberSaveable { mutableStateOf(false) }
     Column {
@@ -1565,12 +1393,12 @@ private fun coverSource(id: String?, client: NavidromeClient?, saved: Map<String
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             AccentTheme.entries.filter { (it in main || expanded) && (it != AccentTheme.system || Build.VERSION.SDK_INT >= 31) }.forEach { choice ->
                 val selected = settings.accent == choice
-                val swatch = accentColor(choice, LocalPalette.current, customAccent = settings.customAccent)
-                FilterChip(selected = selected, onClick = {
+                val swatch = if (selected) MaterialTheme.colorScheme.primary else accentColor(choice, LocalPalette.current, customAccent = settings.customAccent)
+                FilterChip(selected = selected, modifier = Modifier.testTag("accent_${choice.name}"), onClick = {
                     if (choice == AccentTheme.custom) edit = true else settings.chooseAccent(choice)
                 }, leadingIcon = {
                     Box(Modifier.size(18.dp).background(swatch, CircleShape), contentAlignment = Alignment.Center) {
-                        if (selected) Icon(Icons.Rounded.Check, null, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onPrimary)
+                        if (selected) Icon(Icons.Rounded.Check, null, Modifier.size(14.dp), tint = if (androidx.core.graphics.ColorUtils.calculateLuminance(swatch.toArgb()) > .18) Color.Black else Color.White)
                     }
                 }, label = { Text(tr(choice.title)) })
             }
@@ -1588,31 +1416,26 @@ private fun coverSource(id: String?, client: NavidromeClient?, saved: Map<String
                 OutlinedTextField(hex, { input ->
                     val digits = input.removePrefix("#")
                     if (digits.length <= 6 && digits.all { it.digitToIntOrNull(16) != null }) hex = digits.uppercase()
-                }, label = { Text("HEX") }, prefix = { Text("#") }, singleLine = true, trailingIcon = {
+                }, label = { Text("HEX") }, prefix = { Text("#") }, singleLine = true,
+                    supportingText = { Text(tr("Шесть символов, например A6ADFF")) },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii, imeAction = ImeAction.Done),
+                    trailingIcon = {
                     Box(Modifier.size(24.dp).background(Color(0xFF000000.toInt() or rgb), CircleShape))
                 })
                 listOf("Красный" to 16, "Зелёный" to 8, "Синий" to 0).forEach { (name, shift) ->
                     val channel = (rgb shr shift) and 255
-                    Text(tr(name), style = MaterialTheme.typography.labelMedium)
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(tr(name), Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                        Text(channel.toString(), color = Muted, style = MaterialTheme.typography.labelLarge)
+                    }
                     Slider(channel.toFloat(), { new ->
                         val updated = (rgb and (255 shl shift).inv()) or (new.toInt() shl shift)
                         hex = "%06X".format(updated)
-                    }, valueRange = 0f..255f, modifier = Modifier.semantics { contentDescription = tr(name) })
+                    }, valueRange = 0f..255f, modifier = Modifier.semantics { contentDescription = tr(name); stateDescription = channel.toString() })
                 }
             }
-        }, confirmButton = { TextButton(enabled = value != null, onClick = { value?.let(settings::chooseCustomAccent); edit = false }) { Text(tr("Готово")) } },
+        }, confirmButton = { TextButton(enabled = value != null, modifier = Modifier.testTag("custom_confirm"), onClick = { value?.let(settings::chooseCustomAccent); edit = false }) { Text(tr("Готово")) } },
             dismissButton = { TextButton(onClick = { edit = false }) { Text(tr("Отмена")) } })
-    }
-}
-
-@Composable private fun <T> ChipRow(title: String, options: List<T>, selected: T, label: (T) -> String, choose: (T) -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(title, style = MaterialTheme.typography.bodyMedium)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
-            options.forEach { option ->
-                FilterChip(selected = option == selected, onClick = { choose(option) }, label = { Text(label(option)) })
-            }
-        }
     }
 }
 

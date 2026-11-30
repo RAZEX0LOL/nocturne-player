@@ -1,7 +1,7 @@
 import { isMac, isWindows } from './native'
 import { isDesktop } from './platform'
 import { store, type AccentMode, type CoverPalette } from './state/store'
-import { customAccent, presetAccent, resolveTheme, type Accent, type ResolvedTheme } from './core/colors'
+import { accentPresets, isAccentPreset, surfacePalettes, type AccentPreset, customAccent, presetAccent, resolveTheme, type Accent, type ResolvedTheme } from './core/colors'
 
 /**
  * Тема и цвет акцента окна.
@@ -38,7 +38,7 @@ export function setSystemAccent(colors: { fill: string; text: string; fillLight?
 
 function resolveAccent(mode: AccentMode, palette: CoverPalette | undefined, custom: string, theme: ResolvedTheme): Accent | 'mac-system' {
   const light = theme === 'light'
-  if (mode === 'indigo' || mode === 'cobalt' || mode === 'iris') return presetAccent(mode, theme)
+  if (isAccentPreset(mode)) return presetAccent(mode, theme)
   if (mode === 'custom') return customAccent(custom, theme)
   if (mode === 'cover' && palette) {
     // Из обложки приходит светлая пастель: в светлой теме она темнеет, чтобы не теряться на белом.
@@ -66,6 +66,7 @@ const RADIUS_NAMES: Record<string, 0 | 1 | 2> = { '--radius-control': 0, '--radi
 
 let shownAccent = ''
 let shownTheme = ''
+let shownSurface = ''
 
 async function applyWindowTheme(theme: ResolvedTheme) {
   if (!isDesktop()) return
@@ -85,6 +86,16 @@ function apply() {
     shownTheme = theme
     root.dataset.theme = theme
     void applyWindowTheme(theme)
+  }
+
+  const surfaceKey = `${settings.surfacePalette}/${theme}/${settings.highContrast}`
+  if (shownSurface !== surfaceKey) {
+    shownSurface = surfaceKey
+    root.dataset.palette = settings.surfacePalette
+    root.dataset.highContrast = String(settings.highContrast)
+    const colors = surfacePalettes[settings.surfacePalette][theme === 'light' ? 'light' : 'dark']
+    const properties = ['--palette-base', '--palette-surface', '--palette-raised', '--palette-divider']
+    properties.forEach((name, index) => root.style.setProperty(name, colors[index]!))
   }
 
   // Масштаб, плотность и размер обложек — переменные и классы на корне: их читают стили.
@@ -127,7 +138,7 @@ export function startTheme() {
 }
 
 /** Подписи вариантов: на Linux системного акцента нет — выбор системы предлагается на Mac и Windows. */
-export const accentModes: AccentMode[] = ['indigo', 'cobalt', 'iris', ...(isWindows || isMac ? ['system' as const] : []), 'cover', 'custom', 'brand']
+export const accentModes: AccentMode[] = [...(Object.keys(accentPresets) as AccentPreset[]), ...(isWindows || isMac ? ['system' as const] : []), 'cover', 'custom', 'brand']
 
 /** Готовые цвета для «своего» акцента — как палитра в «Параметрах» Windows и «Настройках» Mac. */
 export const ACCENT_SWATCHES = ['#f472b6', '#fb7185', '#f97316', '#facc15', '#4ade80', '#2dd4bf', '#38bdf8', '#818cf8', '#c084fc', '#e2e8f0']

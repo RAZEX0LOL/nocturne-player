@@ -3,6 +3,122 @@ import CryptoKit
 import UIKit
 
 final class NocturneUITests: XCTestCase {
+    @MainActor func testSettingsDirectoryAndDetailScreens() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone, "Настройки iPhone")
+        let app = XCUIApplication()
+        app.launchArguments = ["--demo", "-AppleLanguages", "(ru)", "-AppleLocale", "ru_RU"]
+        app.launch()
+        let settings = app.buttons["Настройки"].firstMatch
+        XCTAssertTrue(settings.waitForExistence(timeout: 15))
+        settings.tap()
+        let sections = app.buttons["settings.sections"]
+        XCTAssertTrue(sections.waitForExistence(timeout: 10))
+
+        func capture(_ name: String) {
+            let picture = XCTAttachment(screenshot: app.screenshot())
+            picture.name = name
+            picture.lifetime = .keepAlways
+            add(picture)
+        }
+        func back() {
+            let button = app.navigationBars.buttons.element(boundBy: 0)
+            XCTAssertTrue(button.waitForExistence(timeout: 8))
+            button.tap()
+        }
+        func open(_ name: String) {
+            XCTAssertTrue(sections.waitForExistence(timeout: 10))
+            sections.tap()
+            let entry = app.buttons[name].firstMatch
+            XCTAssertTrue(entry.waitForExistence(timeout: 8))
+            entry.tap()
+        }
+        capture("Settings directory")
+        let search = app.descendants(matching: .any)["settings.search"].firstMatch
+        search.coordinate(withNormalizedOffset: CGVector(dx: 0.22, dy: 0.5)).tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 8))
+        app.typeText("ReplayGain\n")
+        let sound = app.buttons["settings.group.Звук"]
+        XCTAssertTrue(sound.waitForExistence(timeout: 10))
+        sound.tap()
+        let equalizer = app.buttons["settings.equalizer"]
+        XCTAssertTrue(equalizer.waitForExistence(timeout: 8))
+        equalizer.tap()
+        let enable = app.switches["eq.enabled"]
+        XCTAssertTrue(enable.waitForExistence(timeout: 8))
+        let preset = app.buttons["eq.preset"].firstMatch
+        XCTAssertTrue(preset.waitForExistence(timeout: 8))
+        func selectPreset(_ name: String) {
+            let option = app.buttons[name].firstMatch
+            for _ in 0..<2 where !option.exists {
+                preset.tap()
+                _ = option.waitForExistence(timeout: 4)
+            }
+            XCTAssertTrue(option.exists, app.debugDescription)
+            option.tap()
+            XCTAssertTrue(option.waitForNonExistence(timeout: 8))
+        }
+        selectPreset("Больше баса")
+        let band = app.sliders["eq.band.0"]
+        XCTAssertTrue(band.waitForExistence(timeout: 8))
+        band.adjust(toNormalizedSliderPosition: 0.25)
+        let changed = try XCTUnwrap(band.value as? String)
+        selectPreset("Ровно")
+        XCTAssertNotEqual(band.value as? String, changed)
+        selectPreset("Свой")
+        XCTAssertEqual(band.value as? String, changed)
+        capture("Equalizer bands")
+        back()
+        back()
+        search.coordinate(withNormalizedOffset: CGVector(dx: 0.22, dy: 0.5)).tap()
+        let clear = search.buttons.firstMatch
+        XCTAssertTrue(clear.waitForExistence(timeout: 8))
+        clear.tap()
+        app.typeText("\n")
+        for (group, item, photo) in [("Качество потока", "Wi-Fi", "Streaming quality"), ("Загрузки", "Готовить очередь для офлайна", "Downloads"),
+                                     ("Текст песни", "Текст песни по центру", "Lyrics"), ("Хранилище", "Очистить кэш обложек", "Storage"),
+                                     ("О приложении", "settings.language", "About"), ("Серверы", "Подключить Navidrome", "Servers")] {
+            open(group)
+            XCTAssertTrue(app.descendants(matching: .any)[item].firstMatch.waitForExistence(timeout: 8), group)
+            capture(photo)
+            if group == "Серверы" {
+                app.buttons[item].firstMatch.tap()
+                XCTAssertTrue(app.secureTextFields.firstMatch.waitForExistence(timeout: 8))
+                capture("Server connection")
+                app.buttons["Закрыть"].firstMatch.tap()
+            }
+            back()
+        }
+    }
+
+    @MainActor func testListeningStatisticsPeriods() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone, "Статистика iPhone")
+        let app = XCUIApplication()
+        app.launchArguments = ["--demo", "-AppleLanguages", "(ru)", "-AppleLocale", "ru_RU"]
+        app.launch()
+        let gear = app.buttons["Настройки"].firstMatch
+        let stats = app.buttons["settings.stats"]
+        XCTAssertTrue(gear.waitForExistence(timeout: 12))
+        for _ in 0..<2 where !stats.exists {
+            gear.tap()
+            _ = stats.waitForExistence(timeout: 5)
+        }
+        XCTAssertTrue(stats.exists)
+        stats.tap()
+        let period = app.buttons["stats.period"]
+        XCTAssertTrue(period.waitForExistence(timeout: 8))
+        for (name, image) in [("Неделя", "Listening statistics"), ("Месяц", "Listening statistics month"), ("Всё время", "Listening statistics all time")] {
+            period.tap()
+            let option = app.buttons[name].firstMatch
+            XCTAssertTrue(option.waitForExistence(timeout: 6))
+            option.tap()
+            XCTAssertTrue(option.waitForNonExistence(timeout: 6))
+            let shot = XCTAttachment(screenshot: app.screenshot())
+            shot.name = image
+            shot.lifetime = .keepAlways
+            add(shot)
+        }
+    }
+
     @MainActor func testAlbumArtworkAndPlayerPullDown() throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone, "Жесты плеера на телефоне")
         let app = XCUIApplication()
@@ -1472,8 +1588,16 @@ final class NocturneUITests: XCTestCase {
         func openSetting() -> XCUIElement {
             let settings = app.buttons["Настройки"]
             XCTAssertTrue(settings.waitForExistence(timeout: 20))
-            settings.tap()
+            let sections = app.buttons["settings.sections"]
+            for _ in 0..<2 where !sections.exists {
+                settings.tap()
+                _ = sections.waitForExistence(timeout: 6)
+            }
+            XCTAssertTrue(sections.exists)
+            sections.tap()
+            app.buttons["Загрузки"].firstMatch.tap()
             let toggle = app.switches["Готовить очередь для офлайна"]
+            XCTAssertTrue(toggle.waitForExistence(timeout: 8))
             for _ in 0..<8 {
                 if toggle.exists && toggle.isHittable && toggle.frame.maxY < app.frame.maxY - 80 { break }
                 app.swipeUp()
@@ -1481,13 +1605,21 @@ final class NocturneUITests: XCTestCase {
             XCTAssertTrue(toggle.exists)
             return toggle
         }
+        func setToggle(_ toggle: XCUIElement, to expected: String) {
+            let target = NSPredicate(format: "value == %@", expected)
+            for _ in 0..<2 where !target.evaluate(with: toggle) {
+                let right = toggle.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 0.5))
+                right.withOffset(CGVector(dx: -22, dy: 0)).tap()
+                let updated = XCTNSPredicateExpectation(predicate: target, object: toggle)
+                if XCTWaiter.wait(for: [updated], timeout: 4) == .completed { break }
+            }
+            XCTAssertEqual(toggle.value as? String, expected)
+        }
         app.launch()
         let toggle = openSetting()
         let initial = toggle.value as? String
-        toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
         let expected = initial == "1" ? "0" : "1"
-        let switched = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", expected), object: toggle)
-        XCTAssertEqual(XCTWaiter.wait(for: [switched], timeout: 5), .completed)
+        setToggle(toggle, to: expected)
         let changed = toggle.value as? String
         XCTAssertNotEqual(initial, changed)
         app.terminate()
@@ -1499,9 +1631,7 @@ final class NocturneUITests: XCTestCase {
         attachment.lifetime = .keepAlways
         add(attachment)
         // Возвращаем настройку выделенного симулятора к исходному значению.
-        restored.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
-        let reverted = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", initial ?? "0"), object: restored)
-        XCTAssertEqual(XCTWaiter.wait(for: [reverted], timeout: 5), .completed)
+        setToggle(restored, to: initial ?? "0")
     }
 
     #if !targetEnvironment(macCatalyst)
@@ -1582,6 +1712,172 @@ final class NocturneUITests: XCTestCase {
         app.buttons["library.refresh.action"].tap()
         waitForStatus("Обновлено ")
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Mock Album")).firstMatch.exists)
+    }
+    #endif
+
+    @MainActor func testAppearanceStudioSavesAndRestoresStyle() {
+        let app = XCUIApplication()
+        app.launchEnvironment["NOCTURNE_TEST_STYLE"] = UUID().uuidString
+        app.launchArguments = ["--demo", "-AppleLanguages", "(ru)", "-AppleLocale", "ru_RU"]
+
+        func element(_ id: String) -> XCUIElement { app.descendants(matching: .any)[id].firstMatch }
+
+        func activate(_ item: XCUIElement) {
+            XCTAssertTrue(item.waitForExistence(timeout: 12), item.debugDescription)
+            #if targetEnvironment(macCatalyst)
+            item.click()
+            #else
+            item.tap()
+            #endif
+        }
+
+        func capture(_ name: String) {
+            let item = XCTAttachment(screenshot: app.windows.firstMatch.screenshot())
+            item.name = name
+            item.lifetime = .keepAlways
+            add(item)
+        }
+
+        func assertPreviewColor(_ hex: UInt32) {
+            let item = element("appearance.preview")
+            XCTAssertTrue(item.waitForExistence(timeout: 8))
+            let expected = [Int(hex >> 16), Int((hex >> 8) & 255), Int(hex & 255)]
+            var actual: [Int] = []
+            let deadline = Date().addingTimeInterval(6)
+            repeat {
+                if let shot = item.screenshot().image.cgImage {
+                    let rect = CGRect(x: CGFloat(shot.width) * 0.88, y: CGFloat(shot.height) * 0.10, width: 3, height: 3).integral
+                    if let region = shot.cropping(to: rect) {
+                        var pixel = [UInt8](repeating: 0, count: 4)
+                        pixel.withUnsafeMutableBytes { raw in
+                            guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+                                  let context = CGContext(data: raw.baseAddress, width: 1, height: 1, bitsPerComponent: 8,
+                                                          bytesPerRow: 4, space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+                            else { return }
+                            context.draw(region, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+                        }
+                        actual = pixel.prefix(3).map(Int.init)
+                        if zip(actual, expected).allSatisfy({ abs($0 - $1) <= 12 }) { return }
+                    }
+                }
+                RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+            } while Date() < deadline
+            XCTFail("Preview RGB \(actual) differs from \(expected)")
+        }
+
+        func open() {
+            app.launch()
+            #if targetEnvironment(macCatalyst)
+            activate(app.buttons["mac.settings"])
+            #else
+            let settings = app.buttons["Настройки"].firstMatch
+            let sections = app.buttons["settings.sections"].firstMatch
+            for _ in 0..<2 where !sections.exists {
+                activate(settings)
+                _ = sections.waitForExistence(timeout: 6)
+            }
+            XCTAssertTrue(sections.exists, app.debugDescription)
+            #endif
+            activate(element("settings.appearance"))
+            XCTAssertTrue(element("appearance.preview").waitForExistence(timeout: 12))
+        }
+
+        func selectMenu(_ id: String, _ option: String) {
+            activate(element(id))
+            #if targetEnvironment(macCatalyst)
+            activate(app.menuItems[option].firstMatch)
+            #else
+            activate(app.buttons[option].firstMatch)
+            #endif
+        }
+
+        func jump(_ title: String) { selectMenu("appearance.sections", title) }
+        func choose(_ id: String) {
+            let choice = app.buttons[id].firstMatch
+            activate(choice)
+            let selected = XCTNSPredicateExpectation(predicate: NSPredicate(format: "selected == true"), object: choice)
+            XCTAssertEqual(XCTWaiter.wait(for: [selected], timeout: 8), .completed, choice.debugDescription)
+        }
+
+        open()
+        choose("appearance.palette.midnight")
+        activate(element("appearance.contrast"))
+        jump("Акцентный цвет")
+        choose("appearance.accent.lagoon")
+        jump("Мой стиль")
+        activate(element("appearance.save"))
+        XCTAssertTrue(element("appearance.saved-summary").waitForExistence(timeout: 8))
+
+        jump("Палитра интерфейса")
+        choose("appearance.palette.plum")
+        selectMenu("appearance.theme", "Светлая")
+        jump("Акцентный цвет")
+        choose("appearance.accent.orchid")
+        jump("Палитра интерфейса")
+        assertPreviewColor(0xF2E8F2)
+        capture("Appearance plum light")
+
+        app.terminate()
+        open()
+        XCTAssertTrue(app.buttons["appearance.palette.plum"].isSelected)
+        jump("Мой стиль")
+        activate(element("appearance.apply"))
+        jump("Палитра интерфейса")
+        let midnight = app.buttons["appearance.palette.midnight"].firstMatch
+        let restored = XCTNSPredicateExpectation(predicate: NSPredicate(format: "selected == true"), object: midnight)
+        XCTAssertEqual(XCTWaiter.wait(for: [restored], timeout: 8), .completed)
+        assertPreviewColor(0x151E35)
+        capture("Appearance midnight restored")
+        jump("Акцентный цвет")
+        XCTAssertTrue(app.buttons["appearance.accent.lagoon"].isSelected)
+        choose("appearance.accent.cover")
+        choose("appearance.accent.custom")
+        XCTAssertTrue(element("appearance.custom.picker").waitForExistence(timeout: 8))
+        #if !targetEnvironment(macCatalyst)
+        activate(element("appearance.sections"))
+        let icons = app.buttons["Иконка приложения"].firstMatch
+        if icons.exists {
+            activate(icons)
+            for icon in ["default", "AppIcon-Dawn", "AppIcon-Mint", "AppIcon-Mono", "AppIcon-Light"] {
+                XCTAssertTrue(element("appearance.icon." + icon).waitForExistence(timeout: 8))
+            }
+            capture("Appearance icons")
+        } else {
+            activate(app.buttons["Медиатека"].firstMatch)
+        }
+        #endif
+        jump("Медиатека")
+        activate(element("appearance.home-sections"))
+        XCTAssertTrue(element("appearance.home.recentlyAdded").waitForExistence(timeout: 8))
+        capture("Appearance home sections")
+    }
+
+    #if targetEnvironment(macCatalyst)
+    @MainActor func testCatalystDeepSettingsMenus() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--demo", "-AppleLanguages", "(ru)", "-AppleLocale", "ru_RU"]
+        func group(_ name: String) {
+            app.launch()
+            let settings = app.buttons["mac.settings"]
+            XCTAssertTrue(settings.waitForExistence(timeout: 15))
+            settings.click()
+            let row = app.buttons["settings.group." + name].firstMatch
+            XCTAssertTrue(row.waitForExistence(timeout: 12), app.debugDescription)
+            row.click()
+        }
+        group("Звук")
+        let equalizer = app.buttons["Эквалайзер"].firstMatch
+        XCTAssertTrue(equalizer.waitForExistence(timeout: 10))
+        equalizer.click()
+        XCTAssertTrue(app.descendants(matching: .any)["eq.enabled"].firstMatch.waitForExistence(timeout: 10))
+        app.terminate()
+        group("Серверы")
+        let connect = app.buttons["Подключить Navidrome"].firstMatch
+        XCTAssertTrue(connect.waitForExistence(timeout: 10))
+        connect.click()
+        XCTAssertTrue(app.secureTextFields.firstMatch.waitForExistence(timeout: 10))
+        app.buttons["Закрыть"].firstMatch.click()
+        XCTAssertTrue(connect.waitForExistence(timeout: 10))
     }
     #endif
 

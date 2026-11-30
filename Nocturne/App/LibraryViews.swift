@@ -1453,9 +1453,11 @@ struct PlaylistDetailView: View {
 }
 
 /// Поле остаётся первым ответчиком, когда SwiftUI заменяет историю результатами запроса.
-private struct CatalogSearchField: UIViewRepresentable {
+struct CatalogSearchField: UIViewRepresentable {
     @Binding var text: String
     @Binding var focused: Bool
+    var prompt = String(localized: "Трек, альбом или исполнитель")
+    var identifier = "search.field"
     let submit: (String) -> Void
 
     @MainActor final class Coordinator: NSObject, UITextFieldDelegate {
@@ -1478,9 +1480,9 @@ private struct CatalogSearchField: UIViewRepresentable {
         let field = UISearchTextField(frame: .zero)
         field.delegate = context.coordinator
         field.addTarget(context.coordinator, action: #selector(Coordinator.changed(_:)), for: .editingChanged)
-        field.placeholder = String(localized: "Трек, альбом или исполнитель")
+        field.placeholder = prompt
         field.accessibilityLabel = field.placeholder
-        field.accessibilityIdentifier = "search.field"
+        field.accessibilityIdentifier = identifier
         field.accessibilityTraits.insert(.searchField)
         field.adjustsFontForContentSizeCategory = true
         field.font = .preferredFont(forTextStyle: .body)

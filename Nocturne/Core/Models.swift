@@ -246,10 +246,11 @@ struct CustomAccent: Equatable, Sendable {
     let dark: Pair
     let light: Pair
 
-    init(_ raw: UInt32) {
+    init(_ raw: UInt32, darkSurfaces: [UInt32] = [0x151720, 0x1D202C, 0x292C3A],
+         lightSurfaces: [UInt32] = [0xF8F9FD, 0xEEF0F7, 0xE2E5F0]) {
         self.raw = raw
-        dark = Self.resolve(raw, toward: 0xFFFFFF, surfaces: [0x151720, 0x1D202C, 0x292C3A])
-        light = Self.resolve(raw, toward: 0, surfaces: [0xF8F9FD, 0xEEF0F7, 0xE2E5F0])
+        dark = Self.resolve(raw, toward: 0xFFFFFF, surfaces: darkSurfaces)
+        light = Self.resolve(raw, toward: 0, surfaces: lightSurfaces)
     }
 
     private static func mix(_ from: UInt32, _ to: UInt32, amount: Double) -> UInt32 {
@@ -272,7 +273,7 @@ struct CustomAccent: Equatable, Sendable {
         (max(a, b) + 0.05) / (min(a, b) + 0.05)
     }
 
-    private static func resolve(_ raw: UInt32, toward endpoint: UInt32, surfaces: [UInt32]) -> Pair {
+    static func resolve(_ raw: UInt32, toward endpoint: UInt32, surfaces: [UInt32]) -> Pair {
         // Как на других платформах, проверяем и подложку выбранной строки с 14% акцента.
         var fill = raw
         for step in 0...50 {

@@ -13,6 +13,7 @@ export interface MiniState {
   position: number
   duration: number
   colors: string[]
+  highContrast?: boolean
   accent?: string
 }
 
@@ -65,12 +66,13 @@ export function MiniPlayer() {
     <div
       data-tauri-drag-region
       onDoubleClick={(event) => { if (!(event.target as Element).closest('button')) void backToMain() }}
-      className="relative flex h-full select-none items-center gap-3 overflow-hidden p-3 text-white"
+      data-high-contrast={state.highContrast}
+      className="mini-surface relative flex h-full select-none items-center gap-3 overflow-hidden p-3 text-white"
       style={{
         background: `linear-gradient(135deg, ${first ?? 'var(--surface-strong)'}, ${second ?? first ?? 'var(--layer)'})`,
       }}
     >
-      <div className="pointer-events-none absolute inset-0 bg-black/45" />
+      <div className={`pointer-events-none absolute inset-0 ${state.highContrast ? 'bg-black/80' : 'bg-black/45'}`} />
       {state.albumSongId
         ? <button className="mini-album-art" onClick={() => void backToMain(state.albumSongId)}
             aria-label={state.album ? t('Открыть альбом «{name}»', { name: state.album }) : t('Открыть альбом')}>{art}</button>

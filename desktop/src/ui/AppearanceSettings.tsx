@@ -2,7 +2,8 @@ import type { CSSProperties, ReactNode } from 'react'
 import { PLAYER_BUTTONS, SHELVES, store, useStore, type AccentMode, type PlayerButton, type Settings, type ShelfId } from '../state/store'
 import { isMac } from '../native'
 import { ACCENT_SWATCHES, accentModes } from '../theme'
-import { accentPresets } from '../core/colors'
+import { accentPresets, isAccentPreset, personalStyle, surfacePalettes, type SurfacePalette } from '../core/colors'
+import { Cover } from './Cover'
 import { Icon } from './Icon'
 import { Slider } from './Slider'
 import { t } from '../i18n'
@@ -21,16 +22,12 @@ function Segmented<T extends string | number>({
 }) {
   return (
     <div className="segmented" role="radiogroup" aria-label={label}>
-      {options.map((option) => (
-        <button
-          key={String(option.value)}
-          role="radio"
-          aria-checked={option.value === value}
-          onClick={() => onChange(option.value)}
-          className="segment"
-        >
+      {options.map(option => (
+        <label key={option.value} className="segment">
+          <input type="radio" name={label} value={option.value} checked={option.value === value}
+            onChange={() => onChange(option.value)} className="sr-only" />
           {option.label}
-        </button>
+        </label>
       ))}
     </div>
   )
@@ -48,40 +45,82 @@ function Row({ title, description, children }: { title: string; description?: st
   )
 }
 
-const THEMES: Array<{ value: Settings['theme']; label: string; preview: [string, string, string] }> = [
-  { value: 'system', label: 'Как в системе', preview: ['#f8f9fd', '#151a23', accentPresets.indigo.light] },
-  { value: 'dark', label: 'Тёмная', preview: ['#0d1016', '#222a37', accentPresets.indigo.dark] },
-  { value: 'black', label: 'OLED-чёрная', preview: ['#000000', '#141418', accentPresets.indigo.dark] },
-  { value: 'light', label: 'Светлая', preview: ['#f8f9fd', '#e2e5f0', accentPresets.indigo.light] },
-]
+const THEMES = { system: 'Как в системе', dark: 'Тёмная', black: 'OLED-чёрная', light: 'Светлая' } as const
+const PALETTE_LABELS: Record<SurfacePalette, string> = { original: 'Оригинальная', midnight: 'Полночь', grove: 'Хвоя', plum: 'Слива' }
 
-/** Плитка темы с мини-окном: фон, панель и полоска акцента — видно до выбора, как это будет. */
-function ThemeTile({ theme, active }: { theme: (typeof THEMES)[number]; active: boolean }) {
-  const [base, panel, accent] = theme.preview
-  const split = theme.value === 'system'
-  return (
-    <button
-      onClick={() => store.update({ theme: theme.value })}
-      className={`theme-tile ${active ? 'is-active' : ''}`}
-      role="radio"
-      aria-checked={active}
-      aria-label={t(theme.label)}
-    >
-      <span
-        className="theme-preview"
-        style={{ background: split ? `linear-gradient(135deg, ${base} 50%, ${panel} 50%)` : base }}
-      >
-        {!split && (
-          <>
-            <span className="absolute left-2 top-2 h-[calc(100%-16px)] w-[30%] rounded" style={{ background: panel }} />
-            <span className="absolute bottom-3 right-3 h-2 w-[40%] rounded-full" style={{ background: accent }} />
-            <span className="absolute right-3 top-3 h-2 w-[30%] rounded-full opacity-40" style={{ background: panel === '#ffffff' ? '#cfcfd8' : '#55556a' }} />
-          </>
-        )}
-      </span>
-      <span className="text-sm">{t(theme.label)}</span>
-    </button>
-  )
+function StylePreview({ settings, player = false }: { settings: Settings; player?: boolean }) {
+  const { queue, recent, local, lyrics } = useStore()
+  const song = queue?.current?.song ?? local[0]
+  const album = recent[0]
+  const cover = song?.coverArt ?? album?.coverArt
+  const title = song?.title ?? album?.name ?? 'Nocturne Player'
+  const artist = song?.artist ?? album?.artist
+  const previewLabel = t(player ? 'Предпросмотр плеера' : 'Предпросмотр стиля')
+  const sleeve = player && settings.playerArtwork === 'cover'
+  const firstLine = lyrics?.songID === song?.id ? lyrics?.lines.find(line => line.value.trim())?.value : undefined
+  return <figure className="style-preview" aria-label={previewLabel}>
+    <div className={sleeve ? "preview-sleeve" : "preview-record"} aria-hidden="true">
+      {cover ? <Cover id={cover} size={112} rounded={sleeve ? "" : "rounded-full"} /> : <Icon name="album" size={32} />}
+    </div>
+    <figcaption className="preview-copy">
+      <span className="studio-caption">{previewLabel}</span>
+      <strong>{title}</strong>
+      {player
+        ? <span className="preview-lyrics" style={{ fontSize: `${settings.lyricsScale}em`, textAlign: settings.lyricsAlign }}>{firstLine || t('Образец текста песни')}</span>
+        : artist && <span className="preview-artist">{artist}</span>}
+      <span className="preview-timeline" aria-hidden="true"><i /></span>
+    </figcaption>
+    {!player && <div className="preview-style"><span>{t(PALETTE_LABELS[settings.surfacePalette])}</span><span>{t(ACCENT_LABELS[settings.accent])}</span></div>}
+  </figure>
+}
+
+function ThemeChoices({ settings }: { settings: Settings }) {
+  return <section className="settings-group">
+    <h2>{t('Тема')}</h2>
+    <div className="theme-choices" role="radiogroup" aria-label={t('Тема')}>
+      {(Object.entries(THEMES) as [Settings['theme'],string][]).map(([id,label]) => <label key={id} className="theme-tile">
+        <input type="radio" name="theme-mode" className="sr-only" checked={settings.theme === id} onChange={() => store.update({ theme: id })} />
+        <i className={`mode-swatch mode-${id}`} aria-hidden="true" /><span>{t(label)}</span>
+      </label>)}
+    </div>
+  </section>
+}
+
+function PaletteChoices({ settings }: { settings: Settings }) {
+  return <section className="settings-group">
+    <h2>{t('Палитра интерфейса')}</h2>
+    <div className="surface-choices" role="radiogroup" aria-label={t('Палитра интерфейса')}>
+      {(Object.keys(surfacePalettes) as SurfacePalette[]).map(id => {
+        const { dark, light } = surfacePalettes[id]
+        return <label key={id} className="surface-choice">
+          <input type="radio" name="surface" className="sr-only" checked={settings.surfacePalette === id} onChange={() => store.update({ surfacePalette: id })} />
+          <span className="surface-paint" aria-hidden="true">
+            {dark.slice(0,3).map((tone,i) => <i key={tone} style={{'--sample-dark':tone,'--sample-light':light[i]} as CSSProperties} />)}
+          </span>
+          <span className="surface-name">{t(PALETTE_LABELS[id])}<i aria-hidden="true">{settings.surfacePalette === id && <Icon name="check" size={12}/>}</i></span>
+        </label>
+      })}
+    </div>
+  </section>
+}
+
+function PersonalStyleCard({ settings }: { settings: Settings }) {
+  const style = personalStyle(settings)
+  const saved = settings.savedStyle
+  const active = saved && Object.keys(style).every(key => style[key as keyof typeof style] === saved[key as keyof typeof style])
+  return <section className="settings-group">
+    <h2>{t('Личный стиль')}</h2>
+    <div className="style-bookmark card">
+      <div className="min-w-0">
+        <div className="saved-style-title" aria-live="polite">{saved ? [t(PALETTE_LABELS[saved.surfacePalette]), t(ACCENT_LABELS[saved.accent])].join(' · ') : t('Мой стиль')}</div>
+        <div className="text-secondary">{saved ? [t(THEMES[saved.theme]), saved.highContrast ? t('Повышенный контраст') : undefined].filter(Boolean).join(' · ') : t('Сохраните тему, палитру, акцент, углы и контраст.')}</div>
+      </div>
+      <div className="bookmark-actions">
+        <button className="btn" disabled={active} onClick={() => store.update({ savedStyle: style })}>{t('Сохранить стиль')}</button>
+        <button className="btn btn-accent" disabled={!saved || active} onClick={() => saved && store.update(personalStyle(saved))}>{t('Применить стиль')}</button>
+      </div>
+    </div>
+  </section>
 }
 
 const SHELF_LABELS: Record<ShelfId, string> = {
@@ -160,38 +199,32 @@ const PLAYER_BUTTON_LABELS: Record<PlayerButton, string> = {
   queue: 'Очередь',
 }
 
-const ACCENT_LABELS: Record<AccentMode, string> = { system: 'Системный', cover: 'Из обложки', brand: 'Классический фиолетовый', indigo: 'Индиго', cobalt: 'Кобальт', iris: 'Ирис', custom: 'Свой' }
+const ACCENT_LABELS: Record<AccentMode, string> = { system: 'Системный', cover: 'Из обложки', brand: 'Классический фиолетовый', indigo: 'Индиго', cobalt: 'Кобальт', iris: 'Ирис', lagoon: 'Лагуна', glacier: 'Ледник', orchid: 'Орхидея', raspberry: 'Малина', custom: 'Свой' }
 
-/** «Оформление»: всё, что меняет вид, в одном месте и сразу видно. */
-export function AppearanceSettings() {
+export function AppearanceSettings({ section }: { section: 'appearance' | 'player' | 'library' }) {
   const { settings } = useStore()
   return (
-    <div className="space-y-6">
-      <section className="space-y-2">
-        <h2 className="px-1 text-sm font-semibold">{t('Тема')}</h2>
-        <div className="grid grid-cols-2 gap-2 md:grid-cols-4" role="radiogroup" aria-label={t('Тема')}>
-          {THEMES.map((theme) => (
-            <ThemeTile key={theme.value} theme={theme} active={settings.theme === theme.value} />
-          ))}
-        </div>
-      </section>
-
+    <div className="studio-sections">
+      {section === 'appearance' && <>
+      <StylePreview settings={settings} />
+      <ThemeChoices settings={settings} />
+      <PaletteChoices settings={settings} />
       <section className="space-y-1">
         <h2 className="px-1 pb-1 text-sm font-semibold">{t('Цвет акцента')}</h2>
-        <Row title={t('Источник')} description={t('Кнопки, ползунки, выделение и полоска выбранного раздела.')}>
+        <div className="card accent-browser">
           <div className="accent-choices" role="radiogroup" aria-label={t('Цвет акцента')}>
             {accentModes.map((mode) => (
               <label key={mode} className="accent-choice">
                 <input type="radio" name="accent" value={mode} checked={settings.accent === mode}
                   onChange={() => store.update({ accent: mode })} />
-                {(mode === 'indigo' || mode === 'cobalt' || mode === 'iris') && (
+                {isAccentPreset(mode) && (
                   <span className="accent-dot" style={{ '--dot-dark': accentPresets[mode].dark, '--dot-light': accentPresets[mode].light } as CSSProperties} aria-hidden="true" />
                 )}
                 <span>{t(ACCENT_LABELS[mode])}</span>
               </label>
             ))}
           </div>
-        </Row>
+        </div>
         {settings.accent === 'custom' && (
           <Row title={t('Свой цвет')}>
             <div className="flex flex-wrap items-center gap-2">
@@ -214,7 +247,60 @@ export function AppearanceSettings() {
       </section>
 
       <section className="space-y-1">
+        <h2 className="px-1 pb-1 text-sm font-semibold">{t('Форма')}</h2>
+        <Row title={t('Углы')} description={t('Окна, карточки, кнопки и обложки.')}>
+          <Segmented
+            label={t('Углы')}
+            value={settings.corners}
+            options={[
+              { value: 'sharp', label: t('Острые') },
+              { value: 'normal', label: t('Как в системе') },
+              { value: 'round', label: t('Круглые') },
+            ]}
+            onChange={(corners) => store.update({ corners })}
+          />
+        </Row>
+        {isMac && (
+          <Row title={t('Шрифт')}>
+            <Segmented
+              label={t('Шрифт')}
+              value={settings.fontStyle}
+              options={[
+                { value: 'system', label: t('Системный') },
+                { value: 'rounded', label: t('Скруглённый') },
+              ]}
+              onChange={(fontStyle) => store.update({ fontStyle })}
+            />
+          </Row>
+        )}
+        <Row title={t('Масштаб интерфейса')} description={t('Всё приложение крупнее или мельче, как масштаб в системе.')}>
+          <Segmented
+            label={t('Масштаб интерфейса')}
+            value={settings.uiScale}
+            options={[
+              { value: 0.9, label: '90%' },
+              { value: 1, label: '100%' },
+              { value: 1.1, label: '110%' },
+              { value: 1.25, label: '125%' },
+            ]}
+            onChange={(uiScale) => store.update({ uiScale })}
+          />
+        </Row>
+        <Row title={t('Повышенный контраст')} description={t('Более чёткие границы и подписи.')}>
+          <input className="toggle" type="checkbox" checked={settings.highContrast} aria-label={t('Повышенный контраст')} onChange={event => store.update({highContrast:event.target.checked})} />
+        </Row>
+      </section>
+      <PersonalStyleCard settings={settings}/>
+      </>}
+      {section === 'player' && <>
+      <StylePreview settings={settings} player />
+      <section className="space-y-1">
         <h2 className="px-1 pb-1 text-sm font-semibold">{t('Полноэкранный плеер')}</h2>
+        <Row title={t('Вид плеера')}>
+          <Segmented label={t('Вид плеера')} value={settings.playerArtwork}
+            options={[{ value: 'record', label: t('Пластинка') },{ value: 'cover', label: t('Обложка') }]}
+            onChange={playerArtwork => store.update({playerArtwork})} />
+        </Row>
         <Row title={t('Фон')}>
           <Segmented
             label={t('Фон')}
@@ -271,34 +357,7 @@ export function AppearanceSettings() {
         </Row>
       </section>
 
-      <section className="space-y-1">
-        <h2 className="px-1 pb-1 text-sm font-semibold">{t('Форма')}</h2>
-        <Row title={t('Углы')} description={t('Окна, карточки, кнопки и обложки.')}>
-          <Segmented
-            label={t('Углы')}
-            value={settings.corners}
-            options={[
-              { value: 'sharp', label: t('Острые') },
-              { value: 'normal', label: t('Как в системе') },
-              { value: 'round', label: t('Круглые') },
-            ]}
-            onChange={(corners) => store.update({ corners })}
-          />
-        </Row>
-        {isMac && (
-          <Row title={t('Шрифт')}>
-            <Segmented
-              label={t('Шрифт')}
-              value={settings.fontStyle}
-              options={[
-                { value: 'system', label: t('Системный') },
-                { value: 'rounded', label: t('Скруглённый') },
-              ]}
-              onChange={(fontStyle) => store.update({ fontStyle })}
-            />
-          </Row>
-        )}
-      </section>
+
 
       <section className="space-y-1">
         <h2 className="px-1 pb-1 text-sm font-semibold">{t('Панель плеера')}</h2>
@@ -327,21 +386,10 @@ export function AppearanceSettings() {
         </div>
       </section>
 
+      </>}
+      {section === 'library' && <>
       <section className="space-y-1">
         <h2 className="px-1 pb-1 text-sm font-semibold">{t('Размеры')}</h2>
-        <Row title={t('Масштаб интерфейса')} description={t('Всё приложение крупнее или мельче, как масштаб в системе.')}>
-          <Segmented
-            label={t('Масштаб интерфейса')}
-            value={settings.uiScale}
-            options={[
-              { value: 0.9, label: '90%' },
-              { value: 1, label: '100%' },
-              { value: 1.1, label: '110%' },
-              { value: 1.25, label: '125%' },
-            ]}
-            onChange={(uiScale) => store.update({ uiScale })}
-          />
-        </Row>
         <Row title={t('Плотность списков')}>
           <Segmented
             label={t('Плотность списков')}
@@ -365,7 +413,7 @@ export function AppearanceSettings() {
       </section>
 
       <section className="space-y-1">
-        <h2 className="px-1 pb-1 text-sm font-semibold">{t('Боковое меню')}</h2>
+        <h2 className="px-1 pb-1 text-sm font-semibold">{t('Разделы медиатеки')}</h2>
         <div className="card grid grid-cols-1 gap-x-6 px-4 py-2 sm:grid-cols-2 lg:grid-cols-3">
           {SECTION_LABELS.map(({ kind, label }) => {
             const hidden = settings.hiddenSections.includes(kind)
@@ -390,6 +438,7 @@ export function AppearanceSettings() {
           })}
         </div>
       </section>
+      </>}
     </div>
   )
 }

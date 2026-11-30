@@ -1,6 +1,54 @@
 {
   "sourceLanguage": "ru",
   "strings": {
+    "Предпросмотр": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Preview" } } }
+    },
+    "Другие цвета": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "More colors" } } }
+    },
+    "Разделы оформления": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Appearance sections" } } }
+    },
+    "Применить стиль": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Apply style" } } }
+    },
+    "Сохранить стиль": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Save style" } } }
+    },
+    "Повышенный контраст": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Higher contrast" } } }
+    },
+    "Мой стиль": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "My style" } } }
+    },
+    "Палитра интерфейса": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Interface palette" } } }
+    },
+    "Малина": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Raspberry" } } }
+    },
+    "Орхидея": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Orchid" } } }
+    },
+    "Ледник": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Glacier" } } }
+    },
+    "Лагуна": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Lagoon" } } }
+    },
+    "Слива": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Plum" } } }
+    },
+    "Хвоя": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Grove" } } }
+    },
+    "Полночь": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Midnight" } } }
+    },
+    "Исходная": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Original" } } }
+    },
     "Трек, альбом или исполнитель": {
       "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Track, album or artist" } } }
     },
@@ -901,6 +949,39 @@
         }
       }
     },
+    "Поиск по настройкам": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Search settings" } } }
+    },
+    "%@ дБ": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "%@ dB" } } }
+    },
+    "%@ кГц": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "%@ kHz" } } }
+    },
+    "%lld Гц": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "%lld Hz" } } }
+    },
+    "Неделя": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Week" } } }
+    },
+    "Месяц": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Month" } } }
+    },
+    "Всё время": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "All time" } } }
+    },
+    "Период": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Period" } } }
+    },
+    "Время прослушивания": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Listening time" } } }
+    },
+    "Прослушивания": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Plays" } } }
+    },
+    "Пока нет прослушиваний": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "No plays yet" } } }
+    },
     "Язык": {
       "localizations": {
         "en": {
@@ -1118,12 +1199,12 @@
     },
     "Nocturne Player сохраняет только аудиофайлы": {},
     "OpenSubsonic API": {},
-    "ReplayGain выравнивает громкость по тегам файлов: «по треку» для перемешанных очередей, «по альбому» сохраняет задуманную разницу между треками, «авто» выбирает сам. Бесконечное воспроизведение: очередь кончилась — дальше играет похожая музыка. Таймер сна плавно затихает за последние полминуты.": {
+    "ReplayGain использует метки громкости в файлах. Режим «По альбому» сохраняет разницу громкости между его треками. «Бесконечное воспроизведение» добавляет похожую музыку в конце очереди.": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "ReplayGain evens out loudness using file tags: “by track” for shuffled queues, “by album” keeps the intended differences between songs, “auto” picks for you. Endless playback: when the queue ends, similar music keeps playing. The sleep timer fades out over the last half minute."
+            "value": "ReplayGain reads loudness tags from your files. Album mode preserves volume differences between tracks on an album. Endless playback adds similar music when the queue ends."
           }
         }
       }
@@ -2639,12 +2720,12 @@
         }
       }
     },
-    "Оригинал передаёт файл без перекодирования: FLAC и ALAC звучат лучше, но занимают в 3–5 раз больше трафика. Форматы, которые %@ не воспроизводит (например, OGG), выбирай только с MP3. Новое качество применяется со следующего трека.": {
+    "Оригинал сохраняет формат файла. Для экономии трафика или воспроизведения несовместимого формата выбери MP3. Новое качество действует со следующего трека.": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Original sends the file without transcoding: FLAC and ALAC sound better but use 3–5× more data. For formats %@ can’t play (such as OGG), choose MP3. The new quality applies from the next track."
+            "value": "Original keeps the source format. Choose MP3 to use less data or play an unsupported format. The new quality takes effect with the next track."
           }
         }
       }

@@ -393,6 +393,7 @@ class NavigationTest {
         }
         compose.onNodeWithContentDescription(tr("Настройки")).performClick()
         compose.waitForIdle()
+        compose.onNodeWithTag("settings_downloads").performScrollTo().performClick()
         compose.onNodeWithText(tr("Готовить очередь для офлайна")).performScrollTo().assertIsDisplayed()
         val preparation = compose.onNodeWithTag("offline-preparation")
         preparation.assertIsOff().performClick().assertIsOn()

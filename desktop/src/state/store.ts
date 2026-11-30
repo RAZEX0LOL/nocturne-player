@@ -43,10 +43,10 @@ export interface CoverPalette {
 }
 
 /** Откуда акцент: система (Windows, Mac), обложка играющего трека, готовая палитра или свой. */
-export type AccentMode = AccentPreset | 'system' | 'cover' | 'brand' | 'custom'
+export type { AccentMode } from '../core/colors'
 
 export type { ThemeMode } from '../core/colors'
-import type { AccentPreset, ThemeMode } from '../core/colors'
+import { isPersonalStyle, personalStyle, isSurfacePalette, type PersonalStyle } from '../core/colors'
 
 export type ShelfId = 'played' | 'recent' | 'starred' | 'frequent' | 'random'
 
@@ -56,7 +56,8 @@ export const SHELVES: ShelfId[] = ['played', 'recent', 'starred', 'frequent', 'r
 export type PlayerButton = 'speed' | 'sleep' | 'mini' | 'lyrics' | 'queue'
 export const PLAYER_BUTTONS: PlayerButton[] = ['speed', 'sleep', 'mini', 'lyrics', 'queue']
 
-export interface Settings {
+export interface Settings extends PersonalStyle {
+  savedStyle?: PersonalStyle
   /** Очередь кончилась — дальше играет похожая музыка (как радио по последнему треку). */
   prepareQueue: boolean
   downloadLimitMB: number
@@ -65,7 +66,6 @@ export interface Settings {
   playbackRate: number
   /** Свои пресеты эквалайзера: название → усиления полос. */
   eqPresets: Record<string, number[]>
-  theme: ThemeMode
   /** Фон полноэкранного плеера: живые пятна цветов обложки, только размытая обложка или однотонный. */
   playerBackground: 'living' | 'blur' | 'solid'
   playerArtwork: 'record' | 'cover'
@@ -84,12 +84,8 @@ export interface Settings {
   /** Текст песни: размер (1 — обычный) и выравнивание строк. */
   lyricsScale: number
   lyricsAlign: 'left' | 'center'
-  /** Углы окон, карточек и кнопок: острые, как в системе или круглые. */
-  corners: 'sharp' | 'normal' | 'round'
   /** Шрифт интерфейса: системный или скруглённый (SF Rounded — только на Mac). */
   fontStyle: 'system' | 'rounded'
-  /** Свой цвет акцента (режим 'custom'). */
-  accentColor: string
   /** Искать текст в LRCLIB, если у Navidrome его нет: названия треков уходят стороннему сервису. */
   lrclib: boolean
   /** Закрытие окна сворачивает в трей (Windows, Linux), музыка играет дальше. */
@@ -100,7 +96,6 @@ export interface Settings {
   visualizer: boolean
   /** Показывать текущий трек в Discord через встроенное приложение. */
   discord: boolean
-  accent: AccentMode
   quality: StreamQuality
   replayGain: ReplayGainMode
   fadeSeconds: number
@@ -234,6 +229,8 @@ const defaultSettings: Settings = {
   playbackRate: 1,
   eqPresets: {},
   theme: 'dark',
+  surfacePalette: 'original',
+  highContrast: false,
   playerBackground: 'living',
   playerArtwork: 'record',
   visualizerStyle: 'bars',
@@ -2154,7 +2151,12 @@ function updatePositionState(position: number, duration: number) {
 function readSettings(): Settings {
   try {
     const saved = localStorage.getItem(SETTINGS_KEY)
-    return saved ? { ...defaultSettings, ...JSON.parse(saved) } : defaultSettings
+    if (!saved) return defaultSettings
+    const settings: Settings = { ...defaultSettings, ...JSON.parse(saved) }
+    if (!isSurfacePalette(settings.surfacePalette)) settings.surfacePalette = 'original'
+    settings.highContrast = settings.highContrast === true
+    settings.savedStyle = isPersonalStyle(settings.savedStyle) ? personalStyle(settings.savedStyle) : undefined
+    return settings
   } catch {
     return defaultSettings
   }

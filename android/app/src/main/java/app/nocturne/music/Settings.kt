@@ -1,6 +1,7 @@
 package app.nocturne.music
 
 import android.content.Context
+import android.content.SharedPreferences
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -15,6 +16,10 @@ enum class AccentTheme(val title: String, val color: Long, val light: Long? = nu
     indigo("Индиго", 0xFFA6ADFF, 0xFF514BCA),
     cobalt("Кобальт", 0xFF7EACFF, 0xFF2855B6),
     iris("Ирис", 0xFFB59AFF, 0xFF6D3FB2),
+    lagoon("Лагуна", 0xFF55D6CF, 0xFF006A65),
+    glacier("Ледник", 0xFF88CBF0, 0xFF17648B),
+    orchid("Орхидея", 0xFFE5A3ED, 0xFF893E94),
+    raspberry("Малина", 0xFFFF92AD, 0xFF9D3153),
     custom("Свой цвет", 0xFF9698FF),
     cover("Из обложки", 0xFFA6ADFF, 0xFF514BCA),
     system("Системный акцент", 0xFFA6ADFF, 0xFF514BCA),
@@ -49,6 +54,15 @@ enum class ThemeMode(val title: String) {
     system("Как в системе"),
 }
 
+enum class SurfacePalette(val title: String) {
+    original("Оригинальная"), midnight("Полночь"), grove("Хвоя"), plum("Слива");
+}
+
+data class AppearanceStyle(
+    val theme: ThemeMode, val palette: SurfacePalette, val accent: AccentTheme,
+    val customAccent: Int, val corners: Corners, val highContrast: Boolean,
+)
+
 /**
  * Настройки приложения в SharedPreferences: их читают и плеер, и интерфейс.
  * Значения простые, поэтому хранилище тоже простое — базы данных здесь не нужно.
@@ -68,6 +82,14 @@ class Settings(context: Context) {
         private set
     var theme by mutableStateOf(enum(store.getString("theme", null), ThemeMode.dark))
         private set
+    var surfacePalette by mutableStateOf(enum(store.getString("appearance.palette", null), SurfacePalette.original))
+        private set
+    var highContrast by mutableStateOf(store.getBoolean("appearance.highContrast", false))
+        private set
+    var savedStyle by mutableStateOf(readSavedStyle())
+        private set
+    val currentStyle: AppearanceStyle get() = AppearanceStyle(theme, surfacePalette, accent, customAccent, corners, highContrast)
+
     /** Скорость воспроизведения, 0,5–2×. */
     var speed by mutableStateOf(store.getFloat("playback.speed", 1f))
         private set
@@ -76,7 +98,7 @@ class Settings(context: Context) {
         private set
     var equalizerEnabled by mutableStateOf(store.getBoolean("eq.enabled", false))
         private set
-    var equalizerGains by mutableStateOf(readGains())
+    var equalizerGains by mutableStateOf(readGains(store))
         private set
     var fadeSeconds by mutableStateOf(store.getFloat("playback.fade", 0f))
         private set
@@ -120,6 +142,43 @@ class Settings(context: Context) {
     fun chooseCellularQuality(value: StreamQuality) { cellularQuality = value; store.edit().putString("quality.cellular", value.name).apply() }
     fun chooseReplayGain(value: ReplayGainMode) { replayGain = value; store.edit().putString("replayGain", value.name).apply() }
     fun chooseTheme(value: ThemeMode) { theme = value; store.edit().putString("theme", value.name).apply() }
+    fun chooseSurfacePalette(value: SurfacePalette) {
+        surfacePalette = value
+        store.edit().putString("appearance.palette", value.name).apply()
+    }
+    fun useHighContrast(value: Boolean) {
+        highContrast = value
+        store.edit().putBoolean("appearance.highContrast", value).apply()
+    }
+
+    private fun readSavedStyle(): AppearanceStyle? {
+        val themeName = store.getString("style.theme", null) ?: return null
+        return AppearanceStyle(enum(themeName, ThemeMode.dark), enum(store.getString("style.palette", null), SurfacePalette.original),
+            enum(store.getString("style.accent", null), AccentTheme.indigo), store.getInt("style.customAccent", 0x9698FF),
+            enum(store.getString("style.corners", null), Corners.normal), store.getBoolean("style.highContrast", false))
+    }
+
+    fun saveStyle() {
+        val style = currentStyle
+        store.edit().putString("style.theme", style.theme.name).putString("style.palette", style.palette.name)
+            .putString("style.accent", style.accent.name).putInt("style.customAccent", style.customAccent)
+            .putString("style.corners", style.corners.name).putBoolean("style.highContrast", style.highContrast).apply()
+        savedStyle = style
+    }
+
+    fun applySavedStyle() {
+        val style = savedStyle ?: return
+        theme = style.theme
+        surfacePalette = style.palette
+        accent = style.accent
+        customAccent = style.customAccent
+        corners = style.corners
+        highContrast = style.highContrast
+        // Одна запись сохраняет выбранную комбинацию полностью даже при закрытии приложения.
+        store.edit().putString("theme", theme.name).putString("appearance.palette", surfacePalette.name)
+            .putString("accent", accent.name).putInt("appearance.customAccent", customAccent)
+            .putString("appearance.corners", corners.name).putBoolean("appearance.highContrast", highContrast).apply()
+    }
     fun chooseSpeed(value: Float) { speed = value; store.edit().putFloat("playback.speed", value).apply() }
     fun useEndless(value: Boolean) { endless = value; store.edit().putBoolean("playback.endless", value).apply() }
     fun chooseAccent(value: AccentTheme) { accent = value; store.edit().putString("accent", value.name).apply() }
@@ -154,15 +213,17 @@ class Settings(context: Context) {
     /** Качество зависит от сети: правило общее для всех платформ (shared/cases/quality.json). */
     fun quality(onWifi: Boolean) = qualityForNetwork(expensive = !onWifi, wifi = wifiQuality, cellular = cellularQuality)
 
-    private fun readGains(): List<Float> {
-        val saved = store.getString("eq.gains", null)?.split(",")?.mapNotNull { it.toFloatOrNull() }
-        return if (saved?.size == EQ_BANDS.size) saved else List(EQ_BANDS.size) { 0f }
-    }
-
     private inline fun <reified T : Enum<T>> enum(name: String?, fallback: T) =
         name?.let { runCatching { enumValueOf<T>(it) }.getOrNull() } ?: fallback
 
     companion object {
+        internal fun readGains(store: SharedPreferences): List<Float> {
+            val values = store.getString("eq.gains", null)?.split(",")?.mapNotNull { it.toFloatOrNull() }
+            return if (values?.size == EQ_BANDS.size && values.all { it.isFinite() }) values.map { it.coerceIn(-12f, 12f) }
+                else List(EQ_BANDS.size) { 0f }
+        }
+
+
         /** Те же полосы, что на iPhone и десктопе, чтобы пресеты звучали одинаково. */
         val EQ_BANDS = listOf(60, 150, 400, 1000, 2400, 6000, 15000)
 
