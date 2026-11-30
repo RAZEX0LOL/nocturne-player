@@ -229,12 +229,14 @@ final class NocturneUITests: XCTestCase {
         #endif
         let layout = app.buttons["library.change-layout"].firstMatch
         XCTAssertTrue(layout.waitForExistence(timeout: 12))
-        XCTAssertEqual(layout.label, "Показать списком")
+        let showsGrid = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "Показать списком"), object: layout)
+        XCTAssertEqual(XCTWaiter.wait(for: [showsGrid], timeout: 8), .completed)
         let album = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Параллели")).firstMatch
         XCTAssertTrue(album.waitForExistence(timeout: 10))
         capture("Library grid")
         activate(layout)
-        XCTAssertEqual(layout.label, "Показать сеткой")
+        let showsList = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "Показать сеткой"), object: layout)
+        XCTAssertEqual(XCTWaiter.wait(for: [showsList], timeout: 8), .completed)
         activate(layout)
 
         #if targetEnvironment(macCatalyst)
@@ -247,16 +249,35 @@ final class NocturneUITests: XCTestCase {
         let recent = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "North")).firstMatch
         activate(recent)
         #else
-        activate(field)
-        field.typeText("North")
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            let input = app.searchFields["search.field"].firstMatch
+            XCTAssertTrue(input.waitForExistence(timeout: 12))
+            let leading = input.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5))
+            leading.withOffset(CGVector(dx: 80, dy: 0)).tap()
+            XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 8), app.debugDescription)
+            app.typeText("North")
+        } else {
+            activate(field)
+            field.typeText("North")
+        }
         #endif
-        XCTAssertEqual(field.value as? String, "North", app.debugDescription)
+        let entered = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "North"), object: field)
+        XCTAssertEqual(XCTWaiter.wait(for: [entered], timeout: 8), .completed, app.debugDescription)
         let albums = app.buttons["search.filter.Альбомы"]
         activate(albums)
         let matched = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Afterglow")).firstMatch
         XCTAssertTrue(matched.waitForExistence(timeout: 10))
         capture("Search album results")
+        #if targetEnvironment(macCatalyst)
         activate(matched)
+        #else
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            let leading = matched.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5))
+            leading.withOffset(CGVector(dx: 24, dy: 0)).tap()
+        } else {
+            activate(matched)
+        }
+        #endif
         XCTAssertTrue(app.buttons["Слушать"].waitForExistence(timeout: 12))
 
         #if targetEnvironment(macCatalyst)
