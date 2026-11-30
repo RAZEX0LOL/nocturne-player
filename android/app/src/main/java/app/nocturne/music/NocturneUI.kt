@@ -48,8 +48,10 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -961,12 +963,23 @@ private fun speedText(value: Float): String = java.text.NumberFormat.getNumberIn
 @Composable private fun PlayerTools(vm: MusicViewModel, showLyrics: () -> Unit, showOutput: () -> Unit) {
     var speedMenu by remember { mutableStateOf(false) }
     Surface(color = Surface) {
-        Column {
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val rate = speedText(vm.settings.speed)
+            val lyrics = tr("Текст песни")
+            val speed = tr("Скорость {speed}", "speed" to rate)
+            val output = tr("Аудиовыход")
+            val measurer = rememberTextMeasurer()
+            val style = MaterialTheme.typography.labelLarge
+            val available = constraints.maxWidth / 3 - with(androidx.compose.ui.platform.LocalDensity.current) { 6.dp.roundToPx() }
+            // Сокращаем видимые подписи до того, как Android начнёт переносить отдельные буквы.
+            val compact = remember(measurer, available, style, lyrics, speed, output) {
+                listOf(lyrics, speed, output).any { measurer.measure(it, style, softWrap = false).size.width > available }
+            }
             HorizontalDivider(color = LocalPalette.current.line)
-            Row(Modifier.fillMaxWidth().testTag("player_tools"), verticalAlignment = Alignment.CenterVertically) {
-                PlayerTool(Icons.AutoMirrored.Rounded.Subject, tr("Текст песни"), "player_lyrics", Modifier.weight(1f), showLyrics)
+            Row(Modifier.fillMaxWidth().padding(top = 1.dp).testTag("player_tools"), verticalAlignment = Alignment.CenterVertically) {
+                PlayerTool(Icons.AutoMirrored.Rounded.Subject, if (compact) tr("Текст") else lyrics, lyrics, "player_lyrics", Modifier.weight(1f), showLyrics)
                 Box(Modifier.weight(1f)) {
-                    PlayerTool(Icons.Rounded.Speed, tr("Скорость {speed}", "speed" to speedText(vm.settings.speed)), "speed", Modifier.fillMaxWidth()) { speedMenu = true }
+                    PlayerTool(Icons.Rounded.Speed, if (compact) rate else speed, speed, "speed", Modifier.fillMaxWidth()) { speedMenu = true }
                     DropdownMenu(expanded = speedMenu, onDismissRequest = { speedMenu = false }) {
                         listOf(.5f, .75f, 1f, 1.25f, 1.5f, 1.75f, 2f).forEach { speed ->
                             DropdownMenuItem(text = { Text(speedText(speed)) },
@@ -975,18 +988,18 @@ private fun speedText(value: Float): String = java.text.NumberFormat.getNumberIn
                         }
                     }
                 }
-                PlayerTool(Icons.Rounded.Speaker, tr("Аудиовыход"), "player_output", Modifier.weight(1f), showOutput)
+                PlayerTool(Icons.Rounded.Speaker, if (compact) tr("Выход") else output, output, "player_output", Modifier.weight(1f), showOutput)
             }
         }
     }
 }
 
-@Composable private fun PlayerTool(icon: ImageVector, title: String, tag: String, modifier: Modifier, onClick: () -> Unit) {
-    Column(modifier.testTag(tag).clickable(role = Role.Button, onClick = onClick).heightIn(min = 62.dp)
+@Composable private fun PlayerTool(icon: ImageVector, title: String, spokenTitle: String, tag: String, modifier: Modifier, onClick: () -> Unit) {
+    Column(modifier.testTag(tag).semantics { contentDescription = spokenTitle }.clickable(role = Role.Button, onClick = onClick).heightIn(min = 62.dp)
         .padding(horizontal = 3.dp, vertical = 5.dp), horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically)) {
         Icon(icon, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
-        Text(title, style = MaterialTheme.typography.labelLarge, textAlign = TextAlign.Center)
+        Text(title, modifier = Modifier.clearAndSetSemantics {}, style = MaterialTheme.typography.labelLarge, textAlign = TextAlign.Center)
     }
 }
 

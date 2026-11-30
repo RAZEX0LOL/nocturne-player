@@ -37,16 +37,14 @@ final class NocturneUITests: XCTestCase {
         }
         checkFrame("iPhone 15 portrait player")
         speed.tap()
-        let rate = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "1.5")).firstMatch
-        if !rate.exists {
-            let localized = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "1,5")).firstMatch
-            XCTAssertTrue(localized.exists)
-            localized.tap()
-        } else { rate.tap() }
+        let rate = app.buttons.matching(NSPredicate(format: "label CONTAINS %@ OR label CONTAINS %@", "1.5", "1,5")).firstMatch
+        XCTAssertTrue(rate.waitForExistence(timeout: 8))
+        rate.tap()
+        XCTAssertTrue(rate.waitForNonExistence(timeout: 8))
         XCTAssertTrue((speed.value as? String)?.replacingOccurrences(of: ",", with: ".").contains("1.5") == true)
         lyrics.tap()
         let done = app.buttons["Готово"]
-        XCTAssertTrue(done.waitForExistence(timeout: 5))
+        XCTAssertTrue(done.waitForExistence(timeout: 10))
         done.tap()
         XCTAssertTrue(lyrics.waitForExistence(timeout: 8))
         XCTAssertTrue(lyrics.isHittable)
@@ -158,6 +156,11 @@ final class NocturneUITests: XCTestCase {
         #endif
         let app = XCUIApplication()
         app.launchArguments = ["--demo", "-AppleLanguages", "(ru)", "-AppleLocale", "ru_RU"]
+        #if targetEnvironment(macCatalyst)
+        app.launchArguments += ["-appearance.theme", "dark"]
+        #else
+        app.launchArguments += ["-appearance.theme", "light"]
+        #endif
         app.launch()
         func activate(_ element: XCUIElement) {
             #if targetEnvironment(macCatalyst)

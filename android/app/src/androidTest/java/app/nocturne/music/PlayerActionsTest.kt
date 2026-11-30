@@ -140,6 +140,9 @@ class PlayerActionsTest {
                 compose.onNodeWithTag("mini_player").performClick()
                 val tools = listOf("player_lyrics","speed","player_output")
                 tools.forEach { compose.onNodeWithTag(it).assertIsDisplayed() }
+                compose.onNodeWithTag("player_lyrics").assertContentDescriptionEquals("Текст песни")
+                compose.onNodeWithTag("speed").assertContentDescriptionContains("Скорость", substring = true)
+                compose.onNodeWithTag("player_output").assertContentDescriptionEquals("Аудиовыход")
                 val stage = compose.onNodeWithTag("player_stage")
                 val scroll = stage.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange]
                 if (compose.activity.resources.configuration.fontScale <= 1.1f) assertEquals(0f, scroll.maxValue(), 0f)

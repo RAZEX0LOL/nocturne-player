@@ -16,6 +16,7 @@ private val english = mapOf(
     "Текст для этого трека не найден." to "No lyrics found for this track.",
     "Скорость {speed}" to "Speed {speed}",
     "Аудиовыход" to "Audio output",
+    "Выход" to "Output",
     "Выбрано" to "Selected",
     "Настройки Bluetooth" to "Bluetooth settings",
     "Недавно слушали" to "Recently played",
