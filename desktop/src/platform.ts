@@ -19,6 +19,8 @@ export interface LocalTrack {
   title: string
   artist?: string
   album?: string
+  albumArtist?: string
+  disc?: number
   track?: number
   duration?: number
   cover?: string

@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react'
-import { coverUrl, useStore } from '../state/store'
+import { coverUrl, store, useStore } from '../state/store'
 import { Icon } from './Icon'
+import type { Song } from '../core/models'
+import { t } from '../i18n'
 
 /** Обложка: адрес подписывается токеном, поэтому получается асинхронно и кешируется в памяти. */
 const cache = new Map<string, string>()
@@ -58,4 +60,18 @@ export function Cover({
       style={fluid ? undefined : { width: size, height: size }}
     />
   )
+}
+
+/** У локального файла и радио может не быть альбома, к которому можно перейти. */
+export function SongArtwork({ song, size, beforeOpen }: { song: Song; size: number; beforeOpen?: () => void }) {
+  const cover = <Cover id={song.coverArt} size={size} rounded="rounded-[var(--radius-control)]" />
+  const route = store.albumRoute(song)
+  if (!route) return cover
+  const label = albumArtworkLabel(route.album.name)
+  return <button data-album-art className="song-art-link" aria-label={label} title={label}
+    onClick={() => { beforeOpen?.(); store.openAlbumOf(song) }}>{cover}</button>
+}
+
+export function albumArtworkLabel(album?: string) {
+  return album ? t('Открыть альбом «{name}»', { name: album }) : t('Открыть альбом')
 }

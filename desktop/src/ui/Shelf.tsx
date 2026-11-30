@@ -9,12 +9,12 @@ import { t } from '../i18n'
  * Карточка альбома: клик открывает альбом, круглая кнопка поверх обложки сразу его играет,
  * не открывая страницу — как в Feishin и Apple Music.
  */
-export function AlbumCard({ album, width }: { album: Album; width?: number }) {
+export function AlbumCard({ album, width, device = false }: { album: Album; width?: number; device?: boolean }) {
   return (
     <div className="group relative min-w-0 shrink-0 snap-start" style={width ? { width } : undefined}>
       <button
         data-nav-anchor={`album:${album.id}`}
-        onClick={() => store.open({ kind: 'album', album })}
+        onClick={() => store.open({ kind: device ? 'deviceAlbum' : 'album', album })}
         className="list-row block w-full min-w-0 space-y-2 rounded-[var(--radius-card)] p-2 text-left"
       >
         <span className="relative block">
@@ -28,7 +28,7 @@ export function AlbumCard({ album, width }: { album: Album; width?: number }) {
         </span>
       </button>
       <button
-        onClick={() => void store.playAlbum(album)}
+        onClick={() => device ? void store.play(store.deviceLibrary.albums.get(album.id)?.songs ?? [], 0, false) : void store.playAlbum(album)}
         className="btn-accent absolute bottom-[4.25rem] right-4 grid h-11 w-11 translate-y-1 place-items-center rounded-full opacity-0 shadow-lg transition-all duration-150 group-hover:translate-y-0 group-hover:opacity-100 focus-visible:opacity-100"
         title={t('Слушать')}
         aria-label={t('Слушать альбом {name}', { name: album.name })}

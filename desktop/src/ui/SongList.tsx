@@ -92,7 +92,7 @@ export function songMenu(songs: Song[], options: { onRemove?: () => void; remove
         ],
       },
     online && single && !isLocalId(single.id) && { text: t('Микс по треку'), action: () => void store.playMix(single) },
-    !!single?.albumId && { text: t('Перейти к альбому'), action: () => store.openAlbumOf(single) },
+    single && !!store.albumRoute(single) && { text: t('Перейти к альбому'), action: () => store.openAlbumOf(single) },
     !!single?.artistId && { text: t('Перейти к исполнителю'), action: () => store.openArtistOf(single) },
     online && single && !isLocalId(single.id) && { text: t('Поделиться ссылкой'), action: () => void store.share(single.id, single.title) },
     'separator',
@@ -451,7 +451,7 @@ export function SongList({
               </span>
               {showAlbum && (
                 <span className="hidden w-[24%] min-w-0 truncate text-sm text-secondary md:block">
-                  {song.albumId ? (
+                  {store.albumRoute(song) ? (
                     <button
                       className="truncate hover:text-primary hover:underline"
                       onClick={(event) => {

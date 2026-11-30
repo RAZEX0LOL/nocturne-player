@@ -6,6 +6,8 @@ import { t } from '../i18n'
 export interface MiniState {
   title?: string
   artist?: string
+  albumSongId?: string
+  album?: string
   cover?: string
   playing: boolean
   position: number
@@ -19,9 +21,9 @@ async function send(action: 'toggle' | 'next' | 'previous') {
   await emitTo('main', 'media-command', { action })
 }
 
-async function backToMain() {
+async function backToMain(albumSongId?: string) {
   const { emitTo } = await import('@tauri-apps/api/event')
-  await emitTo('main', 'mini-expand')
+  await emitTo('main', 'mini-expand', { albumSongId })
   const { getCurrentWindow } = await import('@tauri-apps/api/window')
   await getCurrentWindow().close()
 }
@@ -51,23 +53,28 @@ export function MiniPlayer() {
   const progress = state.duration > 0 ? Math.min(state.position / state.duration, 1) : 0
   const [first, second] = state.colors
 
+  const art = state.cover ? (
+    <img src={state.cover} alt="" draggable={false} className="pointer-events-none relative h-[104px] w-[104px] shrink-0 rounded-lg object-cover shadow-lg" />
+  ) : (
+    <div className="pointer-events-none relative grid h-[104px] w-[104px] shrink-0 place-items-center rounded-lg bg-white/10">
+      <Icon name="note" size={28} />
+    </div>
+  )
+
   return (
     <div
       data-tauri-drag-region
-      onDoubleClick={() => void backToMain()}
+      onDoubleClick={(event) => { if (!(event.target as Element).closest('button')) void backToMain() }}
       className="relative flex h-full select-none items-center gap-3 overflow-hidden p-3 text-white"
       style={{
         background: `linear-gradient(135deg, ${first ?? 'var(--surface-strong)'}, ${second ?? first ?? 'var(--layer)'})`,
       }}
     >
       <div className="pointer-events-none absolute inset-0 bg-black/45" />
-      {state.cover ? (
-        <img src={state.cover} alt="" draggable={false} className="pointer-events-none relative h-[104px] w-[104px] shrink-0 rounded-lg object-cover shadow-lg" />
-      ) : (
-        <div className="pointer-events-none relative grid h-[104px] w-[104px] shrink-0 place-items-center rounded-lg bg-white/10">
-          <Icon name="note" size={28} />
-        </div>
-      )}
+      {state.albumSongId
+        ? <button className="mini-album-art" onClick={() => void backToMain(state.albumSongId)}
+            aria-label={state.album ? t('Открыть альбом «{name}»', { name: state.album }) : t('Открыть альбом')}>{art}</button>
+        : art}
       <div data-tauri-drag-region className="relative flex min-w-0 flex-1 flex-col justify-between self-stretch py-1">
         <div data-tauri-drag-region className="flex items-start gap-1">
           <div data-tauri-drag-region className="min-w-0 flex-1">

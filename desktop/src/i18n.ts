@@ -8,6 +8,8 @@
 export type Language = 'auto' | 'ru' | 'en'
 
 const english: Record<string, string> = {
+  'Разные исполнители': 'Various artists',
+  'Открыть альбом «{name}»': 'Open album “{name}”',
   'Выберите устройство в настройках звука или в регуляторе громкости PulseAudio.': 'Choose a device in sound settings or PulseAudio Volume Control.',
   'Выберите устройство в Параметрах → Система → Звук → Вывод.': 'Choose a device in Settings → System → Sound → Output.',
   'Выберите устройство в Системных настройках → Звук → Выход.': 'Choose a device in System Settings → Sound → Output.',

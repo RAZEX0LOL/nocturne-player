@@ -2,7 +2,7 @@ import { playlistTrackIndex, playlistTracks, type PlaylistTrack } from '../core/
 import { useEffect, useRef, useState } from 'react'
 import type { Album, Artist, Playlist, Song } from '../core/models'
 import { SHELVES, store, useStore, type ShelfId } from '../state/store'
-import { Cover } from './Cover'
+import { Cover, SongArtwork, albumArtworkLabel } from './Cover'
 import { confirmAction } from './Dialogs'
 import { SongList, formatTime } from './SongList'
 import { Icon } from './Icon'
@@ -55,12 +55,12 @@ function PlayButtons({ songs, downloadable = false, playlistId }: { songs: Song[
   )
 }
 
-export function AlbumGrid({ albums, loading = false }: { albums: Album[]; loading?: boolean }) {
+export function AlbumGrid({ albums, loading = false, device = false }: { albums: Album[]; loading?: boolean; device?: boolean }) {
   return (
-    <div className="-mx-2 grid grid-cols-[repeat(auto-fill,minmax(var(--card),1fr))]">
+    <div className="collection-grid">
       {loading
         ? Array.from({ length: 12 }, (_, index) => <AlbumCardSkeleton key={index} />)
-        : albums.map((album, index) => <AlbumCard key={`${album.id}-${index}`} album={album} />)}
+        : albums.map((album, index) => <AlbumCard key={`${album.id}-${index}`} album={album} device={device} />)}
     </div>
   )
 }
@@ -114,7 +114,8 @@ function FeaturedAlbum({ album, title, showRecent, onQueue }: { album: Album; ti
   return <section className="space-y-3">
     <div className="home-opening">
       <article className="featured-album">
-        <div className="featured-art" aria-hidden="true"><Cover id={album.coverArt} size={600} fluid rounded="" /></div>
+        <button className="featured-art" aria-label={albumArtworkLabel(album.name)} data-nav-anchor={`hero:${album.id}`}
+          onClick={() => store.open({ kind: 'album', album })}><Cover id={album.coverArt} size={600} fluid rounded="" /></button>
         <div className="featured-copy">
           <span className="featured-context"><Icon name="album" size={14} />{title}</span>
           <h1>{album.name}</h1>
@@ -134,11 +135,13 @@ function FeaturedAlbum({ album, title, showRecent, onQueue }: { album: Album; ti
       <aside className="home-upcoming">
         <div className="home-queue-title"><h2>{t('На очереди')}</h2><span>{queue?.upcoming.length ?? 0}</span></div>
         {!upcoming.length && <p className="home-queue-empty">{t('Дальше ничего нет')}</p>}
-        {upcoming.map((entry, index) => <button key={entry.id} className="list-row" onClick={() => void store.select((queue?.position ?? 0) + 1 + index)}>
-          {index ? <span className="home-queue-number">{String(index + 1).padStart(2, '0')}</span> : <Cover id={entry.song.coverArt} size={48} />}
+        {upcoming.map((entry, index) => <div key={entry.id} className="list-row home-queue-track">
+          {index ? <span className="home-queue-number">{String(index + 1).padStart(2, '0')}</span> : <SongArtwork song={entry.song} size={48} />}
+          <button className="home-queue-song" onClick={() => void store.select((queue?.position ?? 0) + 1 + index)}>
           <span className="min-w-0 flex-1"><strong className="block truncate">{entry.song.title}</strong><small className="block truncate">{entry.song.artist}</small></span>
           <time>{formatTime(store.durationOf(entry.song))}</time>
-        </button>)}
+          </button>
+        </div>)}
         <button className="home-queue-link" onClick={onQueue}><Icon name="queue" size={14} />{t('Открыть очередь')}</button>
       </aside>
     </div>
@@ -269,8 +272,11 @@ export function AlbumsView() {
   }, [albumsComplete, albums.length])
 
   return (
-    <div className="space-y-6">
-      <Title>{t('Альбомы')}</Title>
+    <div className="collection-page">
+      <h1 className="room-page-title">{t('Медиатека')}</h1>
+      <header className="collection-heading"><h2>{t('Альбомы')}</h2>
+        {!!albums.length && <span>{albums.length}{!albumsComplete && '+'}</span>}
+      </header>
       <AlbumGrid albums={albums} loading={!albums.length && !albumsComplete} />
       {!albumsComplete && albums.length > 0 && <div ref={sentinel} className="h-8" />}
     </div>
@@ -321,27 +327,29 @@ function MoreButton({ entries }: { entries: () => MenuEntry[] }) {
   )
 }
 
-export function AlbumView({ album }: { album: Album }) {
-  const { songs, albumNotes, client, offline, starredAlbums, albumChecks } = useStore()
+export function AlbumView({ album, device = false }: { album: Album; device?: boolean }) {
+  const { songs, albumNotes, client, offline, starredAlbums, albumChecks, downloadedSongs } = useStore()
   const check = albumChecks[album.id]
   const liked = starredAlbums?.some((item) => item.id === album.id)
-  const loaded = songs[album.id]
+  const group = device ? store.deviceLibrary.albums.get(album.id) : undefined
+  const shown = group?.album ?? album
+  const loaded = device ? group?.songs ?? [] : songs[album.id] ?? (offline ? downloadedSongs.filter(song => song.albumId === album.id) : undefined)
   const list = loaded ?? []
   return (
     <div className="space-y-6">
       <header className="album-hero">
         <div className="album-sleeve">
-          <Cover id={album.coverArt} size={360} fluid rounded="sleeve-art" />
+          <Cover id={shown.coverArt} size={360} fluid rounded="sleeve-art" />
         </div>
         <div className="album-details">
           <p className="album-kicker">{t('Альбом')}</p>
-          <h1 className="album-title">{album.name}</h1>
+          <h1 className="album-title">{shown.name}</h1>
           <button
             onClick={() => album.artistId && store.open({ kind: 'artist', artist: { id: album.artistId, name: album.artist ?? '' } })}
             className="album-artist enabled:hover:underline"
             disabled={!album.artistId}
           >
-            {album.artist ?? t('Неизвестный исполнитель')}
+            {shown.artist ?? t(device && list.some(song => song.artist) ? 'Разные исполнители' : 'Неизвестный исполнитель')}
           </button>
           <p className="album-metadata">
             {[album.year, album.genre, t('Треков: {n}', { n: loaded?.length ?? album.songCount ?? 0 }), list.length ? totalTime(list) : '']
@@ -349,17 +357,17 @@ export function AlbumView({ album }: { album: Album }) {
               .join(' · ')}
           </p>
           <div className="flex flex-wrap items-center gap-2 text-xs text-secondary">
-            {check?.checkedAt && <span>{t(check.failed || offline ? 'Сохранённая версия от {time}' : 'Проверено в {time}', {
+            {!device && check?.checkedAt && <span>{t(check.failed || offline ? 'Сохранённая версия от {time}' : 'Проверено в {time}', {
               time: formatLibraryDate(check.checkedAt),
             })}</span>}
             {check?.added.length ? <button className="btn btn-subtle" onClick={() => {
               document.querySelector<HTMLElement>(`main [data-song-id="${CSS.escape(check.added[0]!)}"]`)?.scrollIntoView({ block: 'center' })
             }}>{t('Новые треки: {n}', { n: check.added.length })}</button> : null}
-            {client && !offline && <button className="btn btn-subtle" onClick={() => void store.checkAlbum(album.id)}>{t('Проверить обновления альбома')}</button>}
+            {!device && client && !offline && <button className="btn btn-subtle" onClick={() => void store.checkAlbum(album.id)}>{t('Проверить обновления альбома')}</button>}
           </div>
           <div className="album-actions">
-            <PlayButtons songs={list} downloadable />
-            {client && !offline && starredAlbums && (
+            <PlayButtons songs={list} downloadable={!device} />
+            {!device && client && !offline && starredAlbums && (
               <button className="btn album-heart" aria-pressed={liked}
                 aria-label={liked ? t('Убрать альбом из избранного') : t('Добавить альбом в избранное')}
                 title={liked ? t('Убрать альбом из избранного') : t('Добавить альбом в избранное')}
@@ -371,8 +379,7 @@ export function AlbumView({ album }: { album: Album }) {
               <MoreButton
                 entries={() => [
                   ...songMenu(list),
-                  'separator',
-                  { text: t('Поделиться ссылкой на альбом'), action: () => void store.share(album.id, album.name) },
+                  ...(!device && client && !offline ? ['separator' as const, { text: t('Поделиться ссылкой на альбом'), action: () => void store.share(album.id, album.name) }] : []),
                 ]}
               />
             )}
@@ -621,7 +628,7 @@ export function FavoritesView() {
 }
 
 export function SearchView() {
-  const { search } = useStore()
+  const { search, shelves, recent, local, serverless } = useStore()
   const [query, setQuery] = useState(search?.query ?? '')
 
   // Запрос уходит, когда человек перестал печатать, а не на каждую букву.
@@ -630,18 +637,28 @@ export function SearchView() {
   }, [query])
 
   return (
-    <div className="space-y-6">
-      <h1 className="page-title">{t('Поиск')}</h1>
-      <div className="relative max-w-2xl">
+    <div className="search-page">
+      <h1 className="room-page-title">{t('Поиск')}</h1>
+      <div className="room-search-box">
+        <Icon name="search" size={20} />
+
         <input
           autoFocus
           value={query}
           onChange={(event) => setQuery(event.target.value)}
           placeholder={t('Треки, альбомы, артисты')}
-          className="field pr-10"
+          aria-label={t('Треки, альбомы, артисты')}
+          type="search"
         />
-        <Icon name="search" size={14} className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-secondary" />
+
       </div>
+      {!query.trim() && !serverless && (shelves.played.length || recent.length) > 0 && <section>
+        <h2 className="section-title">{t(shelves.played.length ? 'Недавно слушал' : 'Недавно добавленные')}</h2>
+        <AlbumGrid albums={(shelves.played.length ? shelves.played : recent).slice(0, 4)} />
+      </section>}
+      {!query.trim() && serverless && local.length > 0 && <section>
+        <h2 className="section-title">{t('На компьютере')}</h2><SongList songs={local.slice(0, 6)} showAlbum />
+      </section>}
       {search?.status === 'failed' && <p role="status" className="text-sm text-secondary">
         {t('Сервер недоступен')} <button className="btn btn-subtle" onClick={() => void store.search(query)}>{t('Повторить')}</button>
       </p>}
@@ -772,6 +789,8 @@ function LocalEmpty() {
 
 export function LocalView() {
   const { local, importing, failedImportSources } = useStore()
+  const [showAlbums, setShowAlbums] = useState(false)
+  const groups = store.deviceLibrary.albums
   const button = 'btn'
   return (
     <div className="space-y-6">
@@ -796,7 +815,11 @@ export function LocalView() {
         </button>
       </div>
       {importing && <p className="text-sm text-secondary">{t('Добавляю музыку…')}</p>}
-      {local.length ? (
+      {groups.size > 0 && <div role="group" aria-label={t('На компьютере')} className="device-library-tabs">
+        <button aria-pressed={!showAlbums} onClick={() => setShowAlbums(false)}>{t('Треки')}</button>
+        <button aria-pressed={showAlbums} onClick={() => setShowAlbums(true)}>{t('Альбомы')}</button>
+      </div>}
+      {showAlbums && groups.size > 0 ? <AlbumGrid albums={[...groups.values()].map(group => group.album)} device /> : local.length ? (
         <>
           <p className="text-xs text-secondary">{t('Треков: {n}', { n: local.length })}</p>
           <SongList songs={local} showAlbum onRemove={async (selected) => {

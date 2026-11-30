@@ -1,6 +1,6 @@
 import { useEffect } from 'react'
 import { store, useStore } from '../state/store'
-import { Cover } from './Cover'
+import { SongArtwork } from './Cover'
 import { formatTime } from './SongList'
 import { Icon } from './Icon'
 import { beginDrag, registerDrop, useDrag } from './drag'
@@ -24,7 +24,7 @@ export function QueuePanel({ onClose }: { onClose: () => void }) {
           <section className="space-y-2">
             <h3 className="px-1 text-xs font-semibold text-secondary">{t('Сейчас играет')}</h3>
             <div className="queue-current flex items-center gap-3">
-              <Cover id={current.song.coverArt} size={52} rounded="rounded-[var(--radius-control)]" />
+              <SongArtwork song={current.song} size={52} />
               <div className="min-w-0">
                 <div className="truncate text-sm text-accent-text">{current.song.title}</div>
                 <div className="truncate text-xs text-secondary">{current.song.artist}</div>
@@ -40,7 +40,7 @@ export function QueuePanel({ onClose }: { onClose: () => void }) {
 }
 
 /** Что играет дальше; клик переключает, крестик убирает из очереди. */
-export function UpcomingList({ onDark = false }: { onDark?: boolean }) {
+export function UpcomingList({ onDark = false, onOpenAlbum }: { onDark?: boolean; onOpenAlbum?: () => void }) {
   const { queue } = useStore()
   const drag = useDrag()
   const upcoming = queue?.upcoming ?? []
@@ -71,15 +71,15 @@ export function UpcomingList({ onDark = false }: { onDark?: boolean }) {
           data-drop-row={offset}
           data-drop-list={listKey}
           onMouseDown={(event) => {
-            if ((event.target as HTMLElement).closest('[data-no-drag]')) return
+            if ((event.target as HTMLElement).closest('[data-no-drag], [data-album-art]')) return
             beginDrag(event, () => ({ songs: [entry.song], origins: [entry.origin], source: { list: listKey, indexes: [offset] } }))
           }}
           className={`list-row group relative flex items-center rounded-[var(--radius-control)] ${line(offset) ? 'drop-before' : ''} ${
             line(offset + 1) && offset === upcoming.length - 1 ? 'drop-after' : ''
           }`}
         >
+          <div className="ml-2 shrink-0"><SongArtwork song={entry.song} size={36} beforeOpen={onOpenAlbum} /></div>
           <button onClick={() => void store.select(base + offset)} className="flex min-w-0 flex-1 items-center gap-3 p-2 text-left">
-            <Cover id={entry.song.coverArt} size={36} rounded="rounded-[var(--radius-control)]" />
             <span className="min-w-0 flex-1">
               <span className="block truncate text-sm">{entry.song.title}</span>
               <span className={`block truncate text-xs ${muted}`}>{entry.song.artist}</span>
@@ -115,17 +115,13 @@ export function HistoryList() {
     <section className="space-y-1">
       <h3 className="px-1 text-xs font-semibold text-secondary">{t('Ранее')}</h3>
       {played.map(({ entry, index }) => (
-        <button
-          key={entry.id}
-          onClick={() => void store.select(index)}
-          className="list-row flex w-full min-w-0 items-center gap-3 rounded-[var(--radius-control)] p-2 text-left opacity-70 hover:opacity-100"
-        >
-          <Cover id={entry.song.coverArt} size={32} rounded="rounded-[var(--radius-control)]" />
-          <span className="min-w-0 flex-1">
+        <div key={entry.id} className="list-row flex w-full items-center gap-2 rounded-[var(--radius-control)] px-2">
+          <SongArtwork song={entry.song} size={32} />
+          <button onClick={() => void store.select(index)} className="min-w-0 flex-1 py-2 text-left">
             <span className="block truncate text-sm">{entry.song.title}</span>
             <span className="block truncate text-xs text-secondary">{entry.song.artist}</span>
-          </span>
-        </button>
+          </button>
+        </div>
       ))}
     </section>
   )

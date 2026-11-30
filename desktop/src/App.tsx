@@ -68,6 +68,7 @@ const sectionOf: Record<View['kind'], View['kind']> = {
   search: 'search',
   albums: 'albums',
   album: 'albums',
+  deviceAlbum: 'local',
   artists: 'artists',
   artist: 'artists',
   playlists: 'playlists',
@@ -87,6 +88,7 @@ function Content({ view, onQueue }: { view: View; onQueue: () => void }) {
     case 'search': return <SearchView />
     case 'albums': return <AlbumsView />
     case 'album': return <AlbumView album={view.album} />
+    case 'deviceAlbum': return <AlbumView album={view.album} device />
     case 'artists': return <ArtistsView />
     case 'artist': return <ArtistView artist={view.artist} />
     case 'playlists': return <PlaylistsView />
@@ -135,6 +137,7 @@ export function App() {
   // иначе страница открылась бы под ними, невидимой.
   useEffect(() => {
     setSettingsOpen(false)
+    setNowPlaying(false)
   }, [view])
 
   useLayoutEffect(() => {

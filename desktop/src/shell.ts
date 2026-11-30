@@ -279,6 +279,8 @@ async function followMini() {
     await emitTo(MINI, 'player-state', {
       title: song?.title,
       artist: song?.artist,
+      album: song?.album,
+      albumSongId: song && store.albumRoute(song) ? song.id : undefined,
       cover,
       playing: state.playing,
       position: state.position,
@@ -289,7 +291,11 @@ async function followMini() {
   }
   store.subscribe(() => void send())
   await listen('mini-ready', () => void send(true))
-  await listen('mini-expand', async () => {
+  await listen<{ albumSongId?: string } | null>('mini-expand', async ({ payload }) => {
+    if (payload?.albumSongId) {
+      const song = store.snapshot().queue?.items.find(entry => entry.song.id === payload.albumSongId)?.song
+      if (song) store.openAlbumOf(song)
+    }
     const { getCurrentWindow } = await import('@tauri-apps/api/window')
     const window = getCurrentWindow()
     await window.unminimize()

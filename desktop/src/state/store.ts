@@ -14,6 +14,7 @@ import {
   displayDuration, type Song,
   type StructuredLyrics,
 } from '../core/models'
+import { indexDeviceAlbums } from '../core/device-albums'
 import { moveItems } from '../core/order'
 import { lrclibLyrics } from '../core/lrc'
 import { effectiveReplayGain } from '../core/replaygain'
@@ -115,6 +116,7 @@ export type View =
   | { kind: 'downloads' }
   | { kind: 'albums' }
   | { kind: 'album'; album: Album }
+  | { kind: 'deviceAlbum'; album: Album }
   | { kind: 'artists' }
   | { kind: 'artist'; artist: Artist }
   | { kind: 'playlists' }
@@ -393,6 +395,7 @@ class Store {
   private listeners = new Set<() => void>()
   private engine = new AudioEngine()
   /** Пути своих файлов по id: в состоянии окна они не нужны, только плееру. */
+  deviceLibrary = indexDeviceAlbums([], [])
   private localPaths = new Map<string, string>()
   /** Время начала прослушивания: по нему отправляется отметка, как требует протокол. */
   private startedAt = 0
@@ -1143,9 +1146,19 @@ class Store {
   }
 
   /** Перейти к альбому трека: сведений об альбоме у трека немного, остальное догрузит страница. */
+  albumRoute(song: Song): Extract<View, { kind: 'album' | 'deviceAlbum' }> | undefined {
+    if (isLocalId(song.id)) {
+      const group = this.deviceLibrary.bySong.get(song.id)
+      return group ? { kind: 'deviceAlbum', album: group.album } : undefined
+    }
+    if (!song.albumId || isRadio(song) || song.streamUrl) return
+    if (!this.online && !this.state.songs[song.albumId]?.length && !this.state.downloadedSongs.some(copy => copy.albumId === song.albumId)) return
+    return { kind: 'album', album: { id: song.albumId, name: song.album ?? '', artist: song.artist, artistId: song.artistId, coverArt: song.coverArt } }
+  }
+
   openAlbumOf(song: Song) {
-    if (!song.albumId) return
-    this.open({ kind: 'album', album: { id: song.albumId, name: song.album ?? '', artist: song.artist, artistId: song.artistId, coverArt: song.coverArt } })
+    const route = this.albumRoute(song)
+    if (route) this.open(route)
   }
 
   openArtistOf(song: Song) {
@@ -1369,6 +1382,7 @@ class Store {
           coverArt: track.cover ? `file:${track.cover}` : undefined,
         }))
         .sort(byAlbumThenTrack)
+      this.deviceLibrary = indexDeviceAlbums(library.tracks, local, library.folder)
       this.patch({
         local,
         downloading: Object.fromEntries((this.repository()?.read<DownloadJob[]>('downloads') ?? []).map((job) => [job.song.id, true as const])),

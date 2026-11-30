@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { store, useStore, type PlayerButton } from '../state/store'
 import { popupMenu } from '../shell'
-import { Cover } from './Cover'
+import { Cover, SongArtwork } from './Cover'
 import { Icon } from './Icon'
 import { Slider } from './Slider'
 import { SeekBar, Transport } from './Transport'
@@ -29,6 +29,7 @@ export function Player({
   const unmuted = useRef(1)
   const song = queue?.current?.song
   if (!song) return null
+  const album = store.albumRoute(song)
   const starred = starredIds.has(song.id)
   const canStar = !!client && !offline && !song.id.startsWith('local:') && !song.id.startsWith('radio:')
   const muted = settings.volume === 0
@@ -45,13 +46,13 @@ export function Player({
   return (
     <footer className="playback-bar">
       <div className="flex min-w-0 items-center gap-3">
-        <button onClick={onExpand} className="group relative shrink-0" title={t('Сейчас играет')} aria-label={t('Сейчас играет')}>
+        {album ? <SongArtwork song={song} size={46} /> : <button onClick={onExpand} className="group relative shrink-0" title={t('Сейчас играет')} aria-label={t('Сейчас играет')}>
           <Cover id={song.coverArt} size={46} rounded="rounded-[var(--radius-card)]" />
           <span className="absolute inset-0 grid place-items-center rounded-[var(--radius-card)] bg-black/50 text-white opacity-0 transition-opacity group-hover:opacity-100">
             <Icon name="expand" size={16} />
           </span>
-        </button>
-        <button onClick={onExpand} className="min-w-0 text-left">
+        </button>}
+        <button onClick={onExpand} className="min-w-0 text-left" aria-label={album ? t('Сейчас играет') : undefined} title={t('Сейчас играет')}>
           <div className="truncate font-semibold hover:underline">{song.title}</div>
           <div className="truncate text-xs text-secondary">{song.artist ?? t('Неизвестный исполнитель')}</div>
         </button>

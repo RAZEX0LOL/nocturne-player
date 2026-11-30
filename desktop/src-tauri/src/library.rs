@@ -28,6 +28,8 @@ pub struct LocalTrack {
     title: String,
     artist: Option<String>,
     album: Option<String>,
+    album_artist: Option<String>,
+    disc: Option<u32>,
     track: Option<u32>,
     duration: Option<f64>,
     cover: Option<String>,
@@ -148,6 +150,8 @@ fn read_track(root: &Path, path: &Path, covers: &Path) -> LocalTrack {
         title: title_from_name,
         artist: None,
         album: folder_name,
+        album_artist: None,
+        disc: None,
         track: number_from_name,
         duration: None,
         cover: None,
@@ -165,6 +169,8 @@ fn read_track(root: &Path, path: &Path, covers: &Path) -> LocalTrack {
     }
     track.artist = clean(tag.artist()).or(track.artist);
     track.album = clean(tag.album()).or(track.album);
+    track.album_artist = tag.get_string(&ItemKey::AlbumArtist).map(str::trim).filter(|text| !text.is_empty()).map(str::to_string);
+    track.disc = tag.disk();
     track.track = tag.track().or(track.track);
 
     // Обложку достаём один раз и держим в кеше: читать её из файла на каждый показ дорого.
@@ -191,6 +197,8 @@ pub async fn local_library(app: AppHandle) -> Result<LocalLibrary, String> {
                 tracks.push(LocalTrack { id: format!("local:legacy:{}", stable_hash(&download.path)), path: download.path, title,
                     artist: download.song.get("artist").and_then(Value::as_str).map(str::to_string),
                     album: download.song.get("album").and_then(Value::as_str).map(str::to_string),
+                    album_artist: download.song.get("albumArtist").and_then(Value::as_str).map(str::to_string),
+                    disc: download.song.get("discNumber").and_then(Value::as_u64).map(|n| n as u32),
                     track: download.song.get("track").and_then(Value::as_u64).map(|n| n as u32),
                     duration: download.measured_duration.or_else(|| download.song.get("duration").and_then(Value::as_f64)), cover: download.cover });
             }

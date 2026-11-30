@@ -68,22 +68,33 @@ export function SettingsView() {
   const [tab, setTab] = useState<'appearance' | 'playback' | 'app'>('appearance')
 
   return (
-    <div className="max-w-4xl space-y-1">
-      <h1 className="page-title pb-2">{t('Настройки')}</h1>
-      <div className="settings-tabs" role="tablist">
+    <div className="settings-page">
+      <h1 className="room-page-title">{t('Настройки')}</h1>
+      <div className="settings-layout">
+      <div className="settings-tabs" role="tablist" aria-label={t('Настройки')}>
         {(
           [
-            ['appearance', t('Оформление')],
-            ['playback', t('Звук и воспроизведение')],
-            ['app', t('Приложение')],
+            ['appearance', t('Оформление'), 'album'],
+            ['playback', t('Звук и воспроизведение'), 'headphones'],
+            ['app', t('Приложение'), 'settings'],
           ] as const
-        ).map(([id, label]) => (
-          <button key={id} role="tab" aria-selected={tab === id} onClick={() => setTab(id)} className="settings-tab">
-            {label}
+        ).map(([id, label, icon], index, tabs) => (
+          <button key={id} role="tab" id={`settings-tab-${id}`} aria-controls={tab === id ? 'settings-panel' : undefined}
+            tabIndex={tab === id ? 0 : -1} aria-selected={tab === id} onClick={() => setTab(id)} className="settings-tab"
+            onKeyDown={event => {
+              const step = ['ArrowRight', 'ArrowDown'].includes(event.key) ? 1 : ['ArrowLeft', 'ArrowUp'].includes(event.key) ? -1 : 0
+              if (!step && event.key !== 'Home' && event.key !== 'End') return
+              event.preventDefault()
+              const to = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : (index + step + tabs.length) % tabs.length
+              setTab(tabs[to]![0])
+              event.currentTarget.parentElement?.querySelectorAll('button')[to]?.focus()
+            }}>
+            <Icon name={icon} size={17} /><span>{label}</span>
           </button>
         ))}
       </div>
 
+      <div id="settings-panel" className="settings-pane" role="tabpanel" aria-labelledby={`settings-tab-${tab}`}>
       {tab === 'appearance' && <AppearanceSettings />}
 
       {tab === 'playback' && (
@@ -294,6 +305,8 @@ export function SettingsView() {
       </Group>
       </>
       )}
+      </div>
+      </div>
     </div>
   )
 }

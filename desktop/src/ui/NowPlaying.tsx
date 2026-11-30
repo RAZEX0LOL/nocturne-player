@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type PointerEvent } from 'react'
 import { coverUrl, store, useStore } from '../state/store'
 import { isDesktop, openSoundSettings } from '../platform'
-import { Cover } from './Cover'
+import { Cover, SongArtwork, albumArtworkLabel } from './Cover'
 import { Icon } from './Icon'
 import { Lyrics } from './LyricsPanel'
 import { UpcomingList } from './QueuePanel'
@@ -65,6 +65,18 @@ export function NowPlaying({ onClose, onMini }: { onClose: () => void; onMini: (
   const [outputHint, setOutputHint] = useState(false)
   const closeButton = useRef<HTMLButtonElement>(null)
   const lastVolume = useRef(settings.volume || 1)
+  const stage = useRef<HTMLDivElement>(null)
+  const drag = useRef<{ id: number; x: number; y: number } | null>(null)
+  const resetDrag = () => {
+    drag.current = null
+    stage.current?.style.removeProperty('--stage-pull')
+  }
+  function dragDistance(event: PointerEvent) {
+    const start = drag.current
+    if (!start || start.id !== event.pointerId) return 0
+    const downward = event.clientY - start.y
+    return downward > Math.abs(event.clientX - start.x) * 1.3 ? downward : 0
+  }
   useEffect(() => {
     const previous = document.activeElement
     closeButton.current?.focus({ preventScroll: true })
@@ -114,9 +126,12 @@ export function NowPlaying({ onClose, onMini }: { onClose: () => void; onMini: (
   })
 
   if (!song) return null
+  const album = store.albumRoute(song)
+  const Art = album ? 'button' : 'div'
+  const openAlbum = () => { onClose(); store.openAlbumOf(song) }
 
   return (
-    <div className="now-playing fixed inset-0 z-30 flex flex-col text-white" role="dialog" aria-modal="true" aria-label={t('Сейчас играет')}
+    <div ref={stage} className="now-playing fixed inset-0 z-30 flex flex-col text-white" role="dialog" aria-modal="true" aria-label={t('Сейчас играет')}
       onKeyDown={(event) => {
         if (event.key !== 'Tab') return
         const controls = [...event.currentTarget.querySelectorAll<HTMLElement>('button:enabled, input:enabled, select:enabled')]
@@ -133,12 +148,28 @@ export function NowPlaying({ onClose, onMini }: { onClose: () => void; onMini: (
         <Visualizer style={settings.visualizerStyle} className="pointer-events-none absolute inset-x-0 bottom-0 h-40 w-full opacity-40" />
       )}
 
-      <header data-tauri-drag-region className="stage-header">
+      <header className="stage-header"
+        onPointerDown={(event) => {
+          if (!event.isPrimary || event.button !== 0 || (event.target as Element).closest('button, [data-tauri-drag-region]')) return
+          drag.current = { id: event.pointerId, x: event.clientX, y: event.clientY }
+          event.currentTarget.setPointerCapture(event.pointerId)
+        }}
+        onPointerMove={(event) => {
+          if (drag.current?.id !== event.pointerId) return
+          const distance = dragDistance(event)
+          stage.current?.style.setProperty('--stage-pull', `${Math.min(distance / 2, 54)}px`)
+        }}
+        onPointerUp={(event) => {
+          const dismiss = dragDistance(event) >= 60
+          resetDrag()
+          if (dismiss) onClose()
+        }}
+        onPointerCancel={resetDrag} onLostPointerCapture={resetDrag}>
         <span className="titlebar-space w-16" data-tauri-drag-region />
         <button ref={closeButton} onClick={onClose} className="stage-close" aria-label={t('Свернуть плеер')}>
           <Icon name="chevronDown" size={18} /><span>{t('Свернуть плеер')}</span>
         </button>
-        <div className="h-full flex-1" data-tauri-drag-region />
+        <div className="stage-grip" aria-hidden="true"><i /></div>
         <button onClick={onMini} className="icon-btn text-white/80 hover:text-white" title={t('Мини-плеер')} aria-label={t('Мини-плеер')}>
           <Icon name="miniPlayer" size={16} />
         </button>
@@ -157,11 +188,13 @@ export function NowPlaying({ onClose, onMini }: { onClose: () => void; onMini: (
       <div data-side={shown} className={`stage-body relative min-h-0 flex-1 ${shown === 'player' ? '' : 'with-panel'}`}>
         <div id="stage-player" className="stage-main">
           <div className="stage-turntable">
-            <div className={`stage-art ${settings.playerArtwork === 'cover' ? 'stage-cover' : 'stage-record'}`} aria-hidden="true">
+            <Art className={`stage-art ${settings.playerArtwork === 'cover' ? 'stage-cover' : 'stage-record'}`} aria-hidden={album ? undefined : true}
+              aria-label={album ? albumArtworkLabel(album.album.name) : undefined} title={album ? albumArtworkLabel(album.album.name) : undefined}
+              onClick={album ? openAlbum : undefined}>
               <div className="stage-label" style={{ animationPlayState: playing ? 'running' : 'paused' }}>
                 {cover ? <img src={cover} alt="" draggable={false} /> : <Cover id={song.coverArt} size={300} fluid rounded="" />}
               </div>
-            </div>
+            </Art>
             <div className="stage-art-options" role="group" aria-label={t('Оформление плеера')}>
               {(['record', 'cover'] as const).map((mode) =>
                 <button key={mode} aria-pressed={settings.playerArtwork === mode} onClick={() => store.update({ playerArtwork: mode })}>
@@ -170,8 +203,8 @@ export function NowPlaying({ onClose, onMini }: { onClose: () => void; onMini: (
             </div>
           </div>
           <section className="stage-notes">
-            {song.album && <button className="stage-album" disabled={!song.albumId} onClick={() => { onClose(); store.openAlbumOf(song) }}>
-              <Icon name="album" size={14} /><span>{song.album}</span>{song.albumId && <Icon name="chevronRight" size={13} />}
+            {song.album && <button className="stage-album" disabled={!album} onClick={openAlbum}>
+              <Icon name="album" size={14} /><span>{song.album}</span>{album && <Icon name="chevronRight" size={13} />}
             </button>}
             <div className="stage-heading">
               <h1 className="stage-title" title={song.title}>{song.title}</h1>
@@ -198,10 +231,10 @@ export function NowPlaying({ onClose, onMini }: { onClose: () => void; onMini: (
           <div key={shown} className="stage-side-content" data-lyrics-scroll={shown === 'lyrics' || undefined}>
           {shown === 'lyrics' ? <Lyrics large /> : <>
             <div className="stage-queue-current">
-              <Cover id={song.coverArt} size={42} />
+              <SongArtwork song={song} size={42} beforeOpen={onClose} />
               <div className="min-w-0"><small>{t('Сейчас играет')}</small><strong className="block truncate">{song.title}</strong></div>
             </div>
-            <UpcomingList onDark />
+            <UpcomingList onDark onOpenAlbum={onClose} />
           </>}
           </div>
         </aside>}
