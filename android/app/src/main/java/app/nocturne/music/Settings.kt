@@ -100,6 +100,10 @@ class Settings(context: Context) {
     }
     var corners by mutableStateOf(enum(store.getString("appearance.corners", null), Corners.normal))
         private set
+    var coverSwipe by mutableStateOf(store.getBoolean("appearance.coverSwipe", true))
+        private set
+    fun useCoverSwipe(value: Boolean) { coverSwipe = value; store.edit().putBoolean("appearance.coverSwipe", value).apply() }
+
     var recordArtwork by mutableStateOf(store.getBoolean("appearance.recordArtwork", true))
         private set
     fun chooseRecordArtwork(value: Boolean) { recordArtwork = value; store.edit().putBoolean("appearance.recordArtwork", value).apply() }

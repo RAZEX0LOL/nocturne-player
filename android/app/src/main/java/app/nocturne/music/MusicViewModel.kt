@@ -95,6 +95,22 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
             val album = song.albumId?.takeIf { it.isNotBlank() } ?: return null
             return if ((client != null || demo) && song.album.isNotBlank()) CollectionTrack("album", album, song.album, 0) else null
         }
+    private fun localAlbumId(artist: String, name: String) = "local:album:" + accountHash("$artist\u0000$name")
+
+    fun albumForSong(song: Song): Album? {
+        if (song.id.startsWith("radio:")) return null
+        if (isLocalId(song.id)) {
+            if (song.album.isBlank()) return null
+            return Album(localAlbumId(song.artist, song.album), song.album, song.artist, song.coverArt)
+        }
+        val source = playback.source?.takeIf { playback.current?.id == song.id && it.kind == "album" }
+        val id = song.albumId?.takeIf(String::isNotBlank) ?: source?.collectionId
+        if (id != null) {
+            return albums.firstOrNull { it.id == id } ?: Album(id, song.album.ifBlank { source?.title ?: tr("Альбом") }, song.artist, song.coverArt)
+        }
+        return albums.singleOrNull { it.name.equals(song.album, true) && it.artist.equals(song.artist, true) }
+    }
+
     fun finishSourceFocus() { focusOnSource = null }
     fun openPlaybackSource() {
         val source = playbackSource ?: return
@@ -510,6 +526,14 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
     }
 
     fun openAlbum(album: Album) {
+        if (isLocalId(album.id)) {
+            val songs = local.filter { it.album == album.name && it.artist == album.artist }
+                .sortedWith(compareBy<Song> { it.track ?: Int.MAX_VALUE }.thenBy { it.title })
+            loadDetail(Detail(album.name, album.coverArt, "Альбом", album.artist, id = album.id)) {
+                copy(songs = songs, loading = false)
+            }
+            return
+        }
         val api = client
         val old = api?.cachedSongs(album.id)
         val key = "album-check:" + accountHash("${api?.credentials?.account}:${album.id}")
@@ -517,7 +541,11 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
         val initial = Detail(album.name, album.coverArt, "Альбом", artist = album.artist, id = album.id,
             songs = old.orEmpty(), checkedAt = syncPrefs.getLong(key, 0L).takeIf { it > 0 }, cached = old != null)
         loadDetail(initial) {
-            if (demo || api == null) return@loadDetail copy(songs = DemoLibrary.songs(album), loading = false)
+            if (demo) return@loadDetail copy(songs = DemoLibrary.songs(album), loading = false)
+            if (api == null || (api.cacheOnly && old == null)) {
+                val saved = downloaded.filter { it.albumId == album.id }.sortedBy { it.track ?: Int.MAX_VALUE }
+                return@loadDetail copy(songs = saved, loading = false, cached = true, available = saved.isNotEmpty())
+            }
             if (api.cacheOnly && old != null) return@loadDetail copy(loading = false)
             try {
                 val fresh = api.songs(album.id, allowCachedFallback = false)

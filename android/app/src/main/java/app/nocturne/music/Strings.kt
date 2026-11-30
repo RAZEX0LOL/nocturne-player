@@ -13,6 +13,10 @@ import androidx.compose.runtime.setValue
  * Подстановки помечаются фигурными скобками: `tr("Треков: {n}", "n" to 12)`.
  */
 private val english = mapOf(
+    "Очистить поиск" to "Clear search",
+    "Открыть альбом «{album}»" to "Open album “{album}”",
+    "Трек, альбом или исполнитель" to "Track, album or artist",
+    "Свайп по обложке — смена трека" to "Swipe artwork to change tracks",
     "Текст для этого трека не найден." to "No lyrics found for this track.",
     "Скорость {speed}" to "Speed {speed}",
     "Аудиовыход" to "Audio output",
@@ -44,6 +48,7 @@ private val english = mapOf(
     "Недавно добавленные треки" to "Recently added tracks",
     "Сохранённая версия от {time}" to "Saved version from {time}",
     "Проверено в {time}" to "Checked at {time}",
+    "Проверено {time}" to "Checked {time}",
     "Проверить обновления" to "Check for changes",
     "Новых треков: {n} · Показать" to "New tracks: {n} · Show",
     "Снять закрепление" to "Unpin playlist",
@@ -355,6 +360,12 @@ private val english = mapOf(
 enum class AppLanguage(val title: String) { system("Как в системе"), ru("Русский"), en("English") }
 
 internal var appLanguage: AppLanguage by mutableStateOf(AppLanguage.system)
+
+internal fun appLocale(system: Locale = Locale.getDefault()): Locale = when (appLanguage) {
+    AppLanguage.ru -> Locale.forLanguageTag("ru")
+    AppLanguage.en -> Locale.ENGLISH
+    AppLanguage.system -> system
+}
 
 private val useEnglish: Boolean
     get() = when (appLanguage) {

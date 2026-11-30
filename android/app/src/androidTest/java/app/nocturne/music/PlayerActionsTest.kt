@@ -9,6 +9,8 @@ import android.content.ComponentName
 import android.graphics.Bitmap
 import android.os.Build
 import android.os.SystemClock
+import androidx.compose.ui.geometry.Offset
+import app.nocturne.core.Song
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
@@ -57,12 +59,21 @@ class PlayerActionsTest {
         }
     }
 
-    private fun source(): MockWebServer {
+    private fun source(collection: Boolean = false): MockWebServer {
         val album = """{"id":"album","name":"Параллели","artist":"Свет внутри","coverArt":"art","songCount":2,"year":2025}"""
         val songs = listOf("Первый свет", "Между нами").mapIndexed { index, title ->
             """{"id":"t$index","title":"$title","artist":"Свет внутри","album":"Параллели","albumId":"album","coverArt":"art","duration":24,"track":${index+1},"suffix":"m4a"}"""
         }.joinToString(",")
-        val cover = context.resources.openRawResource(R.drawable.listening_parallels).use { it.readBytes() }
+        val artists = listOf("Glass House", "North Relay", "Тихие часы")
+        val moreAlbums = listOf("Стекло и дождь", "Ночная линия", "До рассвета").mapIndexed { index, title ->
+            val artist = artists[index]
+            """{"id":"album$index","name":"$title","artist":"$artist","coverArt":"a$index","songCount":2,"year":2024}"""
+        }
+        val catalog = (listOf(album) + if (collection) moreAlbums else emptyList()).joinToString(",")
+        val covers = mapOf("art" to R.drawable.listening_parallels, "a0" to R.drawable.listening_glass,
+            "a1" to R.drawable.listening_relay, "a2" to R.drawable.listening_hours).mapValues { (_, resource) ->
+            context.resources.openRawResource(resource).use { it.readBytes() }
+        }
         val audio = context.assets.open("listening/demo_0.m4a").use { it.readBytes() }
         val server = MockWebServer()
         server.dispatcher = object : Dispatcher() {
@@ -72,10 +83,11 @@ class PlayerActionsTest {
                 if (endpoint in listOf("getCoverArt", "stream")) {
                     val image = endpoint == "getCoverArt"
                     return MockResponse().setHeader("Content-Type", if (image) "image/webp" else "audio/mp4")
-                        .setBody(Buffer().write(if (image) cover else audio))
+                        .setBody(Buffer().write(if (image) covers[url.queryParameter("id")] ?: covers.getValue("art") else audio))
                 }
                 val content = when (endpoint) {
-                    "getAlbumList2" -> ""","albumList2":{"album":[$album]}"""
+                    "getAlbumList2" -> ""","albumList2":{"album":[$catalog]}"""
+                    "search3" -> ""","searchResult3":{"album":[$album],"song":[$songs]}"""
                     "getAlbum" -> ""","album":${album.dropLast(1)},"song":[$songs]}"""
                     "getLyricsBySongId" -> if (url.queryParameter("id") == "t0")
                         ""","lyricsList":{"structuredLyrics":[{"lang":"rus","synced":true,"line":[{"start":0,"value":"Первый свет за окном"},{"start":8000,"value":"Город просыпается"},{"start":16000,"value":"Слышишь этот ритм?"}]}]}"""
@@ -110,6 +122,98 @@ class PlayerActionsTest {
         compose.runOnIdle {
             assertTrue(closed)
             assertEquals(route, router.getSelectedRoute(audio))
+        }
+    }
+
+    @Test fun artworkGesturesAndCollectionScreens() {
+        source(collection = true).use { server ->
+            val endpoint = server.url("/").toString()
+            val model = compose.runOnIdle { ViewModelProvider(compose.activity)[MusicViewModel::class.java] }
+            val oldLanguage = model.settings.language
+            val oldSwipe = model.settings.coverSwipe
+            val oldRecord = model.settings.recordArtwork
+            val directory = File(context.getExternalFilesDir(null), "Music/Test Album " + java.util.UUID.randomUUID())
+            val files = listOf("02 Second.m4a", "01 First.m4a").map { File(directory, it) }
+            try {
+                directory.mkdirs()
+                files.forEach { file -> context.assets.open("listening/demo_0.m4a").use { src -> file.outputStream().use(src::copyTo) } }
+                compose.runOnIdle {
+                    model.settings.chooseLanguage(AppLanguage.ru)
+                    model.settings.useCoverSwipe(true)
+                    model.settings.chooseRecordArtwork(true)
+                    model.showConnect()
+                    model.connect(endpoint, "test", "demo") {}
+                }
+                compose.waitUntil(90_000) { model.albums.firstOrNull()?.id == "album" && !model.loading }
+                compose.onNodeWithTag("featured_artwork").performTouchInput { click(Offset(width * .15f, height * .13f)) }
+                compose.waitUntil(20_000) { model.detail?.id == "album" && model.detail?.songs?.size == 2 }
+                compose.onNodeWithContentDescription("Назад").performClick()
+                compose.onNodeWithTag("featured_play").performClick()
+                compose.waitUntil(20_000) { model.playback.playing && model.playback.position > 0 }
+                compose.runOnIdle { model.toggle() }
+                fun showPlayer() = compose.onNodeWithTag("mini_player").performClick()
+                showPlayer()
+                compose.onNodeWithTag("player_artwork").performTouchInput { swipeLeft() }
+                compose.waitUntil(15_000) { model.playback.current?.id == "t1" }
+                compose.runOnIdle { if (model.playback.playing) model.toggle() }
+                compose.onNodeWithTag("player_artwork").performTouchInput { click() }
+                compose.waitUntil(20_000) { model.detail?.id == "album" && model.detail?.songs?.size == 2 }
+                showPlayer()
+                compose.onNodeWithTag("art_cover").performClick()
+                compose.onNodeWithTag("player_artwork").performTouchInput { click() }
+                compose.waitUntil(15_000) { compose.onAllNodesWithTag("player_header").fetchSemanticsNodes().isEmpty() }
+                showPlayer()
+                compose.onNodeWithTag("player_header").performTouchInput { swipe(center, Offset(center.x, center.y + 135f)) }
+                compose.waitUntil(15_000) { compose.onAllNodesWithTag("player_header").fetchSemanticsNodes().isEmpty() }
+                assertEquals("t1", model.playback.current?.id)
+                showPlayer()
+                compose.runOnIdle { model.settings.useCoverSwipe(false); model.seek(0) }
+                compose.waitUntil(10_000) { model.playback.position < 500L }
+                compose.onNodeWithTag("player_artwork").performTouchInput { swipeRight() }
+                compose.runOnIdle { assertEquals("t1", model.playback.current?.id) }
+                compose.onNodeWithTag("player_artwork").performTouchInput { swipeDown() }
+                compose.waitUntil(15_000) { compose.onAllNodesWithTag("player_header").fetchSemanticsNodes().isEmpty() }
+                compose.onNodeWithTag("tab_1").performClick()
+                compose.onNodeWithTag("library_page").assertIsDisplayed()
+                compose.onNodeWithText("Параллели").assertIsDisplayed()
+                screenshot("library")
+                compose.onNodeWithTag("tab_2").performClick()
+                compose.onNodeWithTag("catalog_search").performTextInput("Первый")
+                compose.waitUntil(15_000) { model.search.songs.any { it.id == "t0" } && !model.searchLoading }
+                compose.onNodeWithTag("catalog_search").performImeAction()
+                compose.waitUntil(10_000) {
+                    compose.runOnUiThread {
+                        val insets = androidx.core.view.ViewCompat.getRootWindowInsets(compose.activity.window.decorView)
+                        insets?.isVisible(androidx.core.view.WindowInsetsCompat.Type.ime()) != true
+                    }
+                }
+                screenshot("search")
+                compose.onNodeWithContentDescription("Очистить поиск").performClick()
+                compose.onNodeWithContentDescription("Настройки").performClick()
+                compose.onNodeWithTag("settings_page").assertIsDisplayed()
+                screenshot("settings")
+                compose.onNodeWithText("Готово").performClick()
+                compose.runOnIdle { model.rescan() }
+                compose.waitUntil(20_000) { model.local.count { it.album == directory.name } == 2 }
+                compose.runOnIdle {
+                    assertNull(model.albumForSong(Song("radio:test", "Radio")))
+                    assertEquals("unlisted", model.albumForSong(Song("remote", "Track", albumId = "unlisted"))?.id)
+                    val local = model.local.first { it.album == directory.name }
+                    model.openAlbum(requireNotNull(model.albumForSong(local)))
+                }
+                compose.waitUntil(10_000) { model.detail?.songs?.size == 2 && model.detail?.title == directory.name }
+                assertEquals(listOf(1, 2), model.detail!!.songs.map { it.track })
+            } finally {
+                compose.runOnIdle {
+                    model.settings.chooseLanguage(oldLanguage)
+                    model.settings.useCoverSwipe(oldSwipe)
+                    model.settings.chooseRecordArtwork(oldRecord)
+                    model.disconnect()
+                }
+                files.forEach { it.delete() }
+                directory.delete()
+                compose.runOnIdle { model.rescan() }
+            }
         }
     }
 

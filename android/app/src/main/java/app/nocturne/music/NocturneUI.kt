@@ -8,6 +8,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.animation.core.withInfiniteAnimationFrameNanos
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -19,6 +23,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -30,6 +35,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.composed
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -54,6 +60,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
@@ -111,7 +118,7 @@ internal val LocalCoverFiles = staticCompositionLocalOf<Map<String, String>> { e
                     val detail = vm.detail
                     CenterAlignedTopAppBar(
                         title = {
-                            if (tab == 0 && detail == null && !vm.onDeviceOnly) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (detail == null && (tab != 0 || !vm.onDeviceOnly)) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Box(Modifier.size(28.dp).clip(rounded(7)).background(accent), contentAlignment = Alignment.Center) {
                                     Icon(Icons.Rounded.GraphicEq, null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(21.dp))
                                 }
@@ -177,13 +184,13 @@ internal val LocalCoverFiles = staticCompositionLocalOf<Map<String, String>> { e
         }
     }
 
-    if (settingsOpen) ModalBottomSheet(onDismissRequest = { if (!vm.connecting) settingsOpen = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = Surface) {
+    if (settingsOpen) ModalBottomSheet(onDismissRequest = { if (!vm.connecting) settingsOpen = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = Background) {
         SystemBarIcons()
         SettingsScreen(vm) { settingsOpen = false }
     }
     if (fullPlayer && vm.playback.current != null) Dialog(onDismissRequest = { fullPlayer = false }, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         SystemBarIcons()
-        Surface(Modifier.fillMaxSize(), color = Background) { PlayerScreen(vm, startWithQueue, openSource = { fullPlayer = false; tab = 1; vm.openPlaybackSource() }, close = { fullPlayer = false }) }
+        Surface(Modifier.fillMaxSize(), color = Background) { PlayerScreen(vm, startWithQueue, openAlbum = { album -> fullPlayer = false; vm.finishSourceFocus(); vm.openAlbum(album) }, openSource = { fullPlayer = false; tab = 1; vm.openPlaybackSource() }, close = { fullPlayer = false }) }
     }
     vm.error?.let { message ->
         AlertDialog(
@@ -398,11 +405,11 @@ internal val LocalCoverFiles = staticCompositionLocalOf<Map<String, String>> { e
 @Composable private fun LibraryStatus(vm: MusicViewModel) {
     val context = LocalContext.current
     val time = vm.libraryCheckedAt?.let { java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.SHORT,
-        context.resources.configuration.locales[0]).format(java.util.Date(it)) }
+        appLocale(context.resources.configuration.locales[0])).format(java.util.Date(it)) }
     val label = when {
         vm.loading -> tr("Обновление медиатеки…")
         vm.offline || vm.refreshFailed -> time?.let { tr("Сохранённая версия от {time}", "time" to it) } ?: tr("Нет свежих данных")
-        time != null -> tr("Проверено в {time}", "time" to time)
+        time != null -> tr("Проверено {time}", "time" to time)
         else -> tr("Нет свежих данных")
     }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -420,7 +427,8 @@ internal val LocalCoverFiles = staticCompositionLocalOf<Map<String, String>> { e
 @Composable private fun FeaturedAlbum(album: Album, vm: MusicViewModel, currentAlbum: Boolean) {
     val state = vm.playback
     val canResume = currentAlbum && state.current != null
-    BoxWithConstraints(Modifier.fillMaxWidth().clip(rounded(16)).background(Surface)) {
+    BoxWithConstraints(Modifier.fillMaxWidth().clip(rounded(16)).background(Surface)
+        .testTag("featured_artwork").clickable(onClickLabel = tr("Открыть альбом"), role = Role.Button) { vm.openAlbum(album) }) {
         val wide = maxWidth >= 600.dp
         Cover(album.coverArt, vm.client, Modifier.matchParentSize())
         Box(Modifier.matchParentSize().background(Brush.horizontalGradient(listOf(Color(0xD0080D19), Color(0x50080D19)))))
@@ -453,9 +461,9 @@ internal val LocalCoverFiles = staticCompositionLocalOf<Map<String, String>> { e
     }
 }
 
-@Composable private fun AlbumCard(album: Album, vm: MusicViewModel) {
+@Composable private fun AlbumCard(album: Album, vm: MusicViewModel, ratio: Float = 1.23f) {
     Column(Modifier.clickable { vm.openAlbum(album) }, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Cover(album.coverArt, vm.client, Modifier.fillMaxWidth().aspectRatio(1.23f))
+        Cover(album.coverArt, vm.client, Modifier.fillMaxWidth().aspectRatio(ratio))
         Text(album.name, fontFamily = ListeningMono, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
         Text(tr(album.artist), maxLines = 1, overflow = TextOverflow.Ellipsis, color = Muted, style = MaterialTheme.typography.bodySmall)
     }
@@ -463,56 +471,68 @@ internal val LocalCoverFiles = staticCompositionLocalOf<Map<String, String>> { e
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable private fun LibraryScreen(vm: MusicViewModel, showAlbums: Boolean, handled: () -> Unit) {
-    // Своё и скачанное — первыми: за ними лезут чаще всего, особенно когда сети нет.
     val categories = when {
         vm.onDeviceOnly -> listOf("На телефоне")
-        vm.offline -> listOf("На телефоне", "Загрузки", "Альбомы", "Плейлисты")
-        else -> listOf("На телефоне", "Загрузки", "Альбомы", "Артисты", "Плейлисты", "Избранное")
+        vm.offline -> listOf("Загрузки", "На телефоне", "Альбомы", "Плейлисты")
+        else -> listOf("Альбомы", "Артисты", "Плейлисты", "Избранное", "На телефоне", "Загрузки")
     }
-    var category by key("library-section") { rememberSaveable { mutableStateOf("На телефоне") } }
+    var category by key("library-section") { rememberSaveable { mutableStateOf(categories.first()) } }
     LaunchedEffect(showAlbums) {
         if (showAlbums) { category = "Альбомы"; handled() }
     }
     val current = category.takeIf { it in categories } ?: categories.first()
 
-    LazyColumn(contentPadding = PaddingValues(24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        item {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
-                categories.forEach { title ->
-                    val badge = when (title) {
-                        "На телефоне" -> vm.local.size
-                        "Загрузки" -> vm.downloaded.size
-                        else -> 0
+    BoxWithConstraints(Modifier.fillMaxSize().padding(horizontal = 18.dp)) {
+        val columns = ((maxWidth + 14.dp) / 168.dp).toInt().coerceIn(if (maxWidth >= 275.dp) 2 else 1, 6)
+        LazyColumn(Modifier.fillMaxWidth().testTag("library_page"), contentPadding = PaddingValues(vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            item { ListeningPageTitle(tr("Медиатека")) }
+            if (categories.size > 1) item {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                    categories.forEach { title ->
+                        val badge = when (title) {
+                            "На телефоне" -> vm.local.size
+                            "Загрузки" -> vm.downloaded.size
+                            else -> 0
+                        }
+                        FilterChip(
+                            selected = current == title,
+                            onClick = { category = title },
+                            label = { Text(if (badge > 0) "${tr(title)} · $badge" else tr(title)) },
+                        )
                     }
-                    FilterChip(
-                        selected = current == title,
-                        onClick = { category = title },
-                        label = { Text(if (badge > 0) "${tr(title)} · $badge" else tr(title)) },
-                    )
                 }
             }
-        }
-        item { OfflineBanner(vm) }
-        when (current) {
-            "На телефоне" -> localSection(vm)
-            "Загрузки" -> downloadsSection(vm)
-            "Альбомы" -> {
-                if (!vm.demo) item { LibraryStatus(vm) }
-                items(vm.albums, key = { it.id }) { AlbumRow(it, vm) }
-                if (vm.hasMore) item { TextButton(onClick = { vm.refresh(true) }, enabled = !vm.loading) { Text(tr("Загрузить ещё")) } }
-            }
-            "Артисты" -> items(vm.artists, key = { it.id }) { artist ->
-                MusicRow(artist.name, tr("Альбомов: {n}", "n" to artist.albumCount), artist.coverArt, vm.client) { vm.openArtist(artist) }
-            }
-            "Плейлисты" -> {
-                if (vm.playlists.isEmpty()) item { EmptyState(tr("Плейлистов пока нет"), tr("Плейлисты из Navidrome появятся здесь.")) }
-                items(vm.playlists, key = { it.id }) { playlist ->
-                    MusicRow(playlist.name, tr("Треков: {n}", "n" to playlist.songCount), playlist.coverArt, vm.client) { vm.openPlaylist(playlist) }
+            if (vm.offline) item { OfflineBanner(vm) }
+            when (current) {
+                "На телефоне" -> localSection(vm)
+                "Загрузки" -> downloadsSection(vm)
+                "Альбомы" -> {
+                    if (!vm.demo) item { LibraryStatus(vm) }
+                    val albums = vm.albums
+                    items((albums.size + columns - 1) / columns, key = { "albums-" + albums[it * columns].id }) { row ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                            repeat(columns) { column ->
+                                val album = albums.getOrNull(row * columns + column)
+                                Box(Modifier.weight(1f)) { if (album != null) AlbumCard(album, vm, ratio = 1f) }
+                            }
+                        }
+                    }
+                    if (vm.hasMore) item { TextButton(onClick = { vm.refresh(true) }, enabled = !vm.loading) { Text(tr("Загрузить ещё")) } }
                 }
-            }
-            else -> {
-                if (vm.starred.isEmpty()) item { EmptyState(tr("Избранного пока нет"), tr("Отмечай треки сердцем — они соберутся здесь.")) }
-                itemsIndexed(vm.starred) { index, song -> SongRow(song, vm) { vm.play(vm.starred, index) } }
+                "Артисты" -> items(vm.artists, key = { it.id }) { artist ->
+                    MusicRow(artist.name, tr("Альбомов: {n}", "n" to artist.albumCount), artist.coverArt, vm.client) { vm.openArtist(artist) }
+                }
+                "Плейлисты" -> {
+                    if (vm.playlists.isEmpty()) item { EmptyState(tr("Плейлистов пока нет"), tr("Плейлисты из Navidrome появятся здесь.")) }
+                    items(vm.playlists, key = { it.id }) { playlist ->
+                        MusicRow(playlist.name, tr("Треков: {n}", "n" to playlist.songCount), playlist.coverArt, vm.client) { vm.openPlaylist(playlist) }
+                    }
+                }
+                else -> {
+                    if (vm.starred.isEmpty()) item { EmptyState(tr("Избранного пока нет"), tr("Отмечай треки сердцем — они соберутся здесь.")) }
+                    itemsIndexed(vm.starred) { index, song -> SongRow(song, vm) { vm.play(vm.starred, index) } }
+                }
             }
         }
     }
@@ -647,7 +667,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.downloadsSection(vm: 
                     }
                 }
             }
-            if (detail.kind == "Альбом" && vm.client != null) {
+            if (detail.kind == "Альбом" && !isLocalId(detail.id) && vm.client != null) {
                 detail.checkedAt?.let { time ->
                     val stamp = android.text.format.DateFormat.getTimeFormat(LocalContext.current).format(java.util.Date(time))
                     Text(tr(if (detail.cached) "Сохранённая версия от {time}" else "Проверено в {time}", "time" to stamp),
@@ -691,7 +711,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.downloadsSection(vm: 
                             Text(tr("Треков: {n}", "n" to songs.size) + if (duration > 0) " · ${timeLabel((duration * 1000).toLong())}" else "",
                                 style = MaterialTheme.typography.bodySmall, color = Muted)
                         }
-                        if (vm.client != null && !vm.offline) {
+                        if (!isLocalId(detail.id) && vm.client != null && !vm.offline) {
                             val missing = detail.songs.any { !vm.isDownloaded(it) }
                             IconButton(onClick = { vm.download(detail.songs) }, enabled = missing && vm.downloading.isEmpty()) {
                                 Icon(if (missing) Icons.Rounded.Download else Icons.Rounded.DownloadDone, tr(if (missing) "Скачать" else "Скачано"))
@@ -803,17 +823,33 @@ private fun androidx.compose.foundation.lazy.LazyListScope.downloadsSection(vm: 
 }
 
 @Composable private fun SearchScreen(vm: MusicViewModel) {
+    val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
     var query by rememberSaveable { mutableStateOf("") }
     LaunchedEffect(query, vm.local, vm.downloaded, vm.offline) { vm.search(query.trim()) }
-    LazyColumn(contentPadding = PaddingValues(24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    LazyColumn(Modifier.widthIn(max = 800.dp).fillMaxWidth().testTag("search_page"),
+        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        item { ListeningPageTitle(tr("Поиск")) }
         item {
             OutlinedTextField(
-                query, { query = it }, placeholder = { Text(tr("Поиск в медиатеке")) },
-                leadingIcon = { Icon(Icons.Rounded.Search, null) }, modifier = Modifier.fillMaxWidth(),
-                singleLine = true, shape = rounded(18),
+                query, { query = it }, placeholder = { Text(tr("Трек, альбом или исполнитель")) },
+                leadingIcon = { Icon(Icons.Rounded.Search, null, tint = MaterialTheme.colorScheme.primary) },
+                trailingIcon = { if (query.isNotEmpty()) IconButton(onClick = { query = "" }) { Icon(Icons.Rounded.Close, tr("Очистить поиск")) } },
+                modifier = Modifier.fillMaxWidth().testTag("catalog_search"),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { keyboard?.hide() }),
+                singleLine = true, shape = rounded(8),
             )
         }
-        if (query.isBlank()) item { EmptyState(tr("Найди своё звучание"), tr("Альбомы, исполнители и любимые треки.")) }
+        if (query.isBlank()) {
+            val suggestions = vm.recentSongs.ifEmpty { vm.local.ifEmpty { vm.downloaded } }.take(8)
+            if (suggestions.isNotEmpty()) {
+                val title = if (vm.recentSongs.isNotEmpty()) {
+                    if (suggestions.any { it.created != null }) "Недавно добавленные треки" else "Треки альбома"
+                } else if (vm.local.isNotEmpty()) "На телефоне" else "Загрузки"
+                item { SectionTitle(tr(title)) }
+                itemsIndexed(suggestions) { index, song -> SongRow(song, vm) { vm.play(suggestions, index) } }
+            }
+        }
         else {
             if (vm.searchLoading) item { Loading() }
             if (vm.searchFailed) item {
@@ -834,7 +870,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.downloadsSection(vm: 
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
-@Composable private fun PlayerScreen(vm: MusicViewModel, initialQueue: Boolean, openSource: () -> Unit, close: () -> Unit) {
+@Composable private fun PlayerScreen(vm: MusicViewModel, initialQueue: Boolean, openAlbum: (Album) -> Unit, openSource: () -> Unit, close: () -> Unit) {
     val state = vm.playback
     val song = state.current ?: return
     var showInformation by remember { mutableStateOf(false) }
@@ -861,16 +897,20 @@ private fun androidx.compose.foundation.lazy.LazyListScope.downloadsSection(vm: 
             BackHandler(inspector && showQueue) { showQueue = false }
             Row(Modifier.fillMaxSize()) {
                 Column(Modifier.weight(1f).fillMaxHeight()) {
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        PlayerButton(Icons.AutoMirrored.Rounded.ArrowBack, tr("Свернуть"), close)
-                        Text(tr("Сейчас играет"), Modifier.weight(1f), fontFamily = ListeningMono,
-                            style = MaterialTheme.typography.titleSmall, maxLines = 2)
-                        TrackOptions(vm) { showInformation = true }
-                        PlayerButton(Icons.AutoMirrored.Rounded.QueueMusic, tr("Очередь"), { showQueue = !showQueue })
+                    Column(Modifier.fillMaxWidth().testTag("player_header").playerSwipe(onDown = close)) {
+                        Box(Modifier.align(Alignment.CenterHorizontally).padding(top = 3.dp).size(32.dp, 4.dp)
+                            .clip(CircleShape).background(Muted.copy(alpha = .65f)))
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            PlayerButton(Icons.AutoMirrored.Rounded.ArrowBack, tr("Свернуть"), close)
+                            Text(tr("Сейчас играет"), Modifier.weight(1f), fontFamily = ListeningMono,
+                                style = MaterialTheme.typography.titleSmall, maxLines = 2)
+                            TrackOptions(vm) { showInformation = true }
+                            PlayerButton(Icons.AutoMirrored.Rounded.QueueMusic, tr("Очередь"), { showQueue = !showQueue })
+                        }
                     }
                     BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp)) {
                         val wide = maxWidth >= 480.dp && maxWidth > maxHeight * 1.15f
-                        PlayerStage(vm, song, wide, constraints.maxHeight, openSource,
+                        PlayerStage(vm, song, wide, constraints.maxHeight, openSource, openAlbum, close,
                             preview = !showQueue && (maxHeight >= 570.dp || wide) && androidx.compose.ui.platform.LocalDensity.current.fontScale <= 1.4f,
                             showQueue = { showQueue = true })
                     }
@@ -897,11 +937,58 @@ private fun androidx.compose.foundation.lazy.LazyListScope.downloadsSection(vm: 
     }
 }
 
+private enum class PlayerDrag { Dismiss, ChangeTrack, Ignore }
+
+private fun Modifier.playerSwipe(onDown: () -> Unit, canDismiss: () -> Boolean = { true },
+    canScroll: (Float) -> Boolean = { false }, previous: () -> Unit = {}, next: () -> Unit = {},
+    horizontal: Boolean = false): Modifier = composed {
+    val dismiss by rememberUpdatedState(onDown)
+    val atTop by rememberUpdatedState(canDismiss)
+    val scrolling by rememberUpdatedState(canScroll)
+    val goBack by rememberUpdatedState(previous)
+    val goNext by rememberUpdatedState(next)
+    pointerInput(horizontal) {
+        val threshold = 52.dp.toPx()
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            var drag: PlayerDrag? = null
+            do {
+                val touch = awaitPointerEvent(PointerEventPass.Initial).changes.firstOrNull { it.id == down.id } ?: break
+                val delta = touch.position - down.position
+                val x = kotlin.math.abs(delta.x)
+                val y = kotlin.math.abs(delta.y)
+                if (drag == null && maxOf(x, y) > viewConfiguration.touchSlop) {
+                    // Даже выключенный свайп не должен превращаться в нажатие по альбому.
+                    drag = when {
+                        x > y * 1.25f -> if (horizontal) PlayerDrag.ChangeTrack else PlayerDrag.Ignore
+                        delta.y > x * 1.25f && atTop() -> PlayerDrag.Dismiss
+                        scrolling(delta.y) -> return@awaitEachGesture
+                        else -> PlayerDrag.Ignore
+                    }
+                }
+                if (drag != null) touch.consume()
+                if (!touch.pressed) {
+                    if (drag == PlayerDrag.Dismiss && delta.y >= threshold) dismiss()
+                    if (drag == PlayerDrag.ChangeTrack && x >= threshold) { if (delta.x < 0) goNext() else goBack() }
+                }
+            } while (touch.pressed)
+        }
+    }
+}
+
 @Composable private fun PlayerStage(vm: MusicViewModel, song: Song, wide: Boolean, viewportHeight: Int,
-    openSource: () -> Unit, preview: Boolean, showQueue: () -> Unit) {
+    openSource: () -> Unit, openAlbum: (Album) -> Unit, close: () -> Unit, preview: Boolean, showQueue: () -> Unit) {
     val scroll = rememberScrollState()
+    val album = remember(song, vm.albums, vm.playback.source) { vm.albumForSong(song) }
     Layout(modifier = Modifier.fillMaxWidth().testTag("player_stage").verticalScroll(scroll), content = {
-        ListeningArtwork(song, vm, Modifier.fillMaxSize())
+        val albumAction = if (album != null) {
+            val name = tr("Открыть альбом «{album}»", "album" to album.name)
+            Modifier.semantics { contentDescription = name }.clickable(role = Role.Button) { openAlbum(album) }
+        } else Modifier
+        ListeningArtwork(song, vm, Modifier.fillMaxSize().testTag("player_artwork")
+            .playerSwipe(onDown = close, canDismiss = { scroll.value == 0 },
+                canScroll = { dy -> if (dy < 0) scroll.canScrollForward else scroll.canScrollBackward },
+                previous = vm::previous, next = vm::next, horizontal = vm.settings.coverSwipe).then(albumAction))
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)) {
             listOf(true to "Пластинка", false to "Обложка").forEach { (record, label) ->
                 FilterChip(selected = vm.settings.recordArtwork == record, onClick = { vm.settings.chooseRecordArtwork(record) },
@@ -956,9 +1043,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.downloadsSection(vm: 
     }
 }
 
-private fun speedText(value: Float): String = java.text.NumberFormat.getNumberInstance(
-    when (appLanguage) { AppLanguage.ru -> java.util.Locale.forLanguageTag("ru"); AppLanguage.en -> java.util.Locale.ENGLISH; else -> java.util.Locale.getDefault() }
-).format(value) + "×"
+private fun speedText(value: Float): String = java.text.NumberFormat.getNumberInstance(appLocale()).format(value) + "×"
 
 @Composable private fun PlayerTools(vm: MusicViewModel, showLyrics: () -> Unit, showOutput: () -> Unit) {
     var speedMenu by remember { mutableStateOf(false) }
@@ -1148,139 +1233,154 @@ private fun speedText(value: Float): String = java.text.NumberFormat.getNumberIn
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@Composable private fun ListeningPageTitle(title: String, modifier: Modifier = Modifier) {
+    Text(title, modifier, fontFamily = ListeningMono, fontWeight = FontWeight.SemiBold,
+        style = MaterialTheme.typography.headlineLarge, fontSize = 36.sp, lineHeight = 43.sp)
+}
+
+@Composable private fun ListeningSettingsGroup(title: String, content: @Composable ColumnScope.() -> Unit) {
+    Surface(shape = rounded(16), color = Surface) {
+        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(title, fontFamily = ListeningMono, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+            content()
+        }
+    }
+}
+
 @Composable private fun SettingsScreen(vm: MusicViewModel, close: () -> Unit) {
     val settings = vm.settings
-    Column(
-        Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(24.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp),
-    ) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).testTag("settings_page")) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(tr("Настройки"), Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+            ListeningPageTitle(tr("Настройки"), Modifier.weight(1f))
             TextButton(onClick = close) { Text(tr("Готово")) }
         }
-
-        SectionTitle(tr("Сервер"))
-        when {
-            vm.client != null -> {
-                Text(vm.client?.credentials?.account.orEmpty(), color = Muted, style = MaterialTheme.typography.bodySmall)
-                TextButton(onClick = { vm.disconnect(); close() }) { Text(tr("Отключить сервер"), color = MaterialTheme.colorScheme.error) }
+        Column(Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            ListeningSettingsGroup(tr("Сервер")) {
+                when {
+                    vm.client != null -> {
+                        Text(vm.client?.credentials?.account.orEmpty(), color = Muted, style = MaterialTheme.typography.bodySmall)
+                        TextButton(onClick = { vm.disconnect(); close() }) { Text(tr("Отключить сервер"), color = MaterialTheme.colorScheme.error) }
+                    }
+                    else -> TextButton(onClick = { vm.showConnect(); close() }) { Text(tr("Подключить Navidrome")) }
+                }
             }
-            else -> TextButton(onClick = { vm.showConnect(); close() }) { Text(tr("Подключить Navidrome")) }
-        }
+            ListeningSettingsGroup(tr("Оформление")) {
+                ChipRow(tr("Тема"), ThemeMode.entries, settings.theme, { tr(it.title) }, settings::chooseTheme)
+                AccentPicker(settings)
+                ChipRow(tr("Язык"), AppLanguage.entries, settings.language, { tr(it.title) }, settings::chooseLanguage)
+                ChipRow(tr("Углы"), Corners.entries, settings.corners, { tr(it.title) }, settings::chooseCorners)
+                ChipRow(tr("Фон плеера"), PlayerBackground.entries, settings.playerBackground, { tr(it.title) }, settings::choosePlayerBackground)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(tr("Свайп по обложке — смена трека"), Modifier.weight(1f))
+                    Switch(checked = settings.coverSwipe, onCheckedChange = settings::useCoverSwipe)
+                }
+                ChipRow(tr("Размер текста песни"), listOf(0.85f, 1f, 1.2f, 1.45f), settings.lyricsScale, {
+                    when (it) { 0.85f -> tr("Мелкий"); 1f -> tr("Обычный"); 1.2f -> tr("Крупный"); else -> tr("Огромный") }
+                }, settings::chooseLyricsScale)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(tr("Текст песни по центру"), Modifier.weight(1f))
+                    Switch(checked = settings.lyricsCenter, onCheckedChange = settings::useLyricsCenter)
+                }
+            }
+            ListeningSettingsGroup(tr("Качество потока")) {
+                QualityPicker("Wi-Fi", settings.wifiQuality) { settings.chooseWifiQuality(it) }
+                QualityPicker(tr("Мобильная сеть"), settings.cellularQuality) { settings.chooseCellularQuality(it) }
+                Text(tr("Новое качество применяется со следующего трека."), color = Muted, style = MaterialTheme.typography.bodySmall)
+            }
+            ListeningSettingsGroup(tr("Громкость")) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                    ReplayGainMode.entries.forEach { mode ->
+                        FilterChip(
+                            selected = settings.replayGain == mode,
+                            onClick = { settings.chooseReplayGain(mode) },
+                            label = { Text(when (mode) { ReplayGainMode.off -> tr("Выключено"); ReplayGainMode.track -> tr("По треку"); ReplayGainMode.album -> tr("По альбому"); ReplayGainMode.auto -> tr("Авто") }) },
+                        )
+                    }
+                }
 
-        SectionTitle(tr("Оформление"))
-        ChipRow(tr("Тема"), ThemeMode.entries, settings.theme, { tr(it.title) }, settings::chooseTheme)
-        AccentPicker(settings)
-        ChipRow(tr("Язык"), AppLanguage.entries, settings.language, { tr(it.title) }, settings::chooseLanguage)
-        ChipRow(tr("Углы"), Corners.entries, settings.corners, { tr(it.title) }, settings::chooseCorners)
-        ChipRow(tr("Фон плеера"), PlayerBackground.entries, settings.playerBackground, { tr(it.title) }, settings::choosePlayerBackground)
-        ChipRow(tr("Размер текста песни"), listOf(0.85f, 1f, 1.2f, 1.45f), settings.lyricsScale, {
-            when (it) { 0.85f -> tr("Мелкий"); 1f -> tr("Обычный"); 1.2f -> tr("Крупный"); else -> tr("Огромный") }
-        }, settings::chooseLyricsScale)
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(tr("Текст песни по центру"), Modifier.weight(1f))
-            Switch(checked = settings.lyricsCenter, onCheckedChange = settings::useLyricsCenter)
-        }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                    listOf(0f, 2f, 4f, 6f, 8f).forEach { seconds ->
+                        FilterChip(
+                            selected = settings.fadeSeconds == seconds,
+                            onClick = { settings.chooseFadeSeconds(seconds) },
+                            label = { Text(if (seconds == 0f) tr("Без затухания") else tr("{n} с", "n" to seconds.toInt())) },
+                        )
+                    }
+                }
+                Text(tr("Затухание между треками."), color = Muted, style = MaterialTheme.typography.bodySmall)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(tr("Бесконечное воспроизведение"))
+                        Text(tr("Очередь закончилась — дальше играет похожая музыка, как радио по последнему треку."), color = Muted, style = MaterialTheme.typography.bodySmall)
+                    }
+                    Switch(checked = settings.endless, onCheckedChange = { settings.useEndless(it) })
+                }
+            }
+            ListeningSettingsGroup(tr("Эквалайзер")) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(tr("Включить"), Modifier.weight(1f))
+                    Switch(checked = settings.equalizerEnabled, onCheckedChange = { settings.enableEqualizer(it) })
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                    Settings.EQ_PRESETS.forEach { (title, gains) ->
+                        AssistChip(onClick = { settings.enableEqualizer(true); settings.saveEqualizerGains(gains) }, label = { Text(tr(title)) })
+                    }
+                }
+                Settings.EQ_BANDS.forEachIndexed { index, band ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(if (band >= 1000) tr("{n}к", "n" to band / 1000) else "$band", Modifier.width(44.dp), color = Muted, style = MaterialTheme.typography.bodySmall)
+                        Slider(
+                            value = settings.equalizerGains.getOrElse(index) { 0f },
+                            onValueChange = { value ->
+                                settings.saveEqualizerGains(settings.equalizerGains.toMutableList().also { it[index] = value })
+                            },
+                            valueRange = -12f..12f, steps = 47, enabled = settings.equalizerEnabled, modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            }
+            ListeningSettingsGroup(tr("Текст песни")) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(tr("Искать тексты в LRCLIB"))
+                        Text(tr("Если у Navidrome текста нет, он берётся из открытой базы lrclib.net. Туда уходят название, исполнитель и длительность трека."), color = Muted, style = MaterialTheme.typography.bodySmall)
+                    }
+                    Switch(checked = settings.lrclib, onCheckedChange = { settings.useLrclib(it) })
+                }
+            }
+            ListeningSettingsGroup(tr("Загрузки")) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(tr("Только по Wi-Fi"), Modifier.weight(1f))
+                    Switch(checked = settings.downloadOverWifiOnly, onCheckedChange = { settings.limitDownloadsToWifi(it) })
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(tr("Скачивать избранное"), Modifier.weight(1f))
+                    Switch(checked = settings.downloadFavorites, onCheckedChange = { settings.autoDownloadFavorites(it) })
+                }
 
-        SectionTitle(tr("Качество потока"))
-        QualityPicker("Wi-Fi", settings.wifiQuality) { settings.chooseWifiQuality(it) }
-        QualityPicker(tr("Мобильная сеть"), settings.cellularQuality) { settings.chooseCellularQuality(it) }
-        Text(tr("Новое качество применяется со следующего трека."), color = Muted, style = MaterialTheme.typography.bodySmall)
-
-        SectionTitle(tr("Громкость"))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
-            ReplayGainMode.entries.forEach { mode ->
-                FilterChip(
-                    selected = settings.replayGain == mode,
-                    onClick = { settings.chooseReplayGain(mode) },
-                    label = { Text(when (mode) { ReplayGainMode.off -> tr("Выключено"); ReplayGainMode.track -> tr("По треку"); ReplayGainMode.album -> tr("По альбому"); ReplayGainMode.auto -> tr("Авто") }) },
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(tr("Готовить очередь для офлайна"), Modifier.weight(1f))
+                    Switch(checked = settings.prepareQueue, onCheckedChange = { settings.prepareQueue(it) }, modifier = Modifier.testTag("offline-preparation"))
+                }
+                Text(tr("До трёх следующих треков на неограниченной сети, до 256 МБ. Ручные загрузки не удаляются."), style = MaterialTheme.typography.bodySmall)
+                Text(tr("Лимит места"), style = MaterialTheme.typography.titleSmall)
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(0, 1024, 2048, 5120, 10240).forEach { value ->
+                        FilterChip(selected = settings.downloadLimitMB == value, onClick = { settings.limitDownloadSpace(value) }, label = { Text(if (value == 0) tr("Без лимита") else "${value / 1024} GB") })
+                    }
+                }
+            }
+            ListeningSettingsGroup(tr("Приложение")) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Nocturne Player ${BuildConfig.VERSION_NAME}")
+                        Text(tr("Обновления ставятся поверх установленной версии — настройки, загрузки и вход на сервер остаются."), color = Muted, style = MaterialTheme.typography.bodySmall)
+                    }
+                    TextButton(onClick = { vm.checkForAppUpdate(manual = true) }) { Text(tr("Проверить")) }
+                }
             }
         }
-
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
-            listOf(0f, 2f, 4f, 6f, 8f).forEach { seconds ->
-                FilterChip(
-                    selected = settings.fadeSeconds == seconds,
-                    onClick = { settings.chooseFadeSeconds(seconds) },
-                    label = { Text(if (seconds == 0f) tr("Без затухания") else tr("{n} с", "n" to seconds.toInt())) },
-                )
-            }
-        }
-        Text(tr("Затухание между треками."), color = Muted, style = MaterialTheme.typography.bodySmall)
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text(tr("Бесконечное воспроизведение"))
-                Text(tr("Очередь закончилась — дальше играет похожая музыка, как радио по последнему треку."), color = Muted, style = MaterialTheme.typography.bodySmall)
-            }
-            Switch(checked = settings.endless, onCheckedChange = { settings.useEndless(it) })
-        }
-
-        SectionTitle(tr("Эквалайзер"))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(tr("Включить"), Modifier.weight(1f))
-            Switch(checked = settings.equalizerEnabled, onCheckedChange = { settings.enableEqualizer(it) })
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
-            Settings.EQ_PRESETS.forEach { (title, gains) ->
-                AssistChip(onClick = { settings.enableEqualizer(true); settings.saveEqualizerGains(gains) }, label = { Text(tr(title)) })
-            }
-        }
-        Settings.EQ_BANDS.forEachIndexed { index, band ->
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(if (band >= 1000) tr("{n}к", "n" to band / 1000) else "$band", Modifier.width(44.dp), color = Muted, style = MaterialTheme.typography.bodySmall)
-                Slider(
-                    value = settings.equalizerGains.getOrElse(index) { 0f },
-                    onValueChange = { value ->
-                        settings.saveEqualizerGains(settings.equalizerGains.toMutableList().also { it[index] = value })
-                    },
-                    valueRange = -12f..12f, steps = 47, enabled = settings.equalizerEnabled, modifier = Modifier.weight(1f),
-                )
-            }
-        }
-
-        SectionTitle(tr("Текст песни"))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text(tr("Искать тексты в LRCLIB"))
-                Text(tr("Если у Navidrome текста нет, он берётся из открытой базы lrclib.net. Туда уходят название, исполнитель и длительность трека."), color = Muted, style = MaterialTheme.typography.bodySmall)
-            }
-            Switch(checked = settings.lrclib, onCheckedChange = { settings.useLrclib(it) })
-        }
-
-        SectionTitle(tr("Загрузки"))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(tr("Только по Wi-Fi"), Modifier.weight(1f))
-            Switch(checked = settings.downloadOverWifiOnly, onCheckedChange = { settings.limitDownloadsToWifi(it) })
-        }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(tr("Скачивать избранное"), Modifier.weight(1f))
-            Switch(checked = settings.downloadFavorites, onCheckedChange = { settings.autoDownloadFavorites(it) })
-        }
-
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(tr("Готовить очередь для офлайна"), Modifier.weight(1f))
-            Switch(checked = settings.prepareQueue, onCheckedChange = { settings.prepareQueue(it) }, modifier = Modifier.testTag("offline-preparation"))
-        }
-        Text(tr("До трёх следующих треков на неограниченной сети, до 256 МБ. Ручные загрузки не удаляются."), style = MaterialTheme.typography.bodySmall)
-        Text(tr("Лимит места"), style = MaterialTheme.typography.titleSmall)
-        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf(0, 1024, 2048, 5120, 10240).forEach { value ->
-                FilterChip(selected = settings.downloadLimitMB == value, onClick = { settings.limitDownloadSpace(value) }, label = { Text(if (value == 0) tr("Без лимита") else "${value / 1024} GB") })
-            }
-        }
-
-        SectionTitle(tr("Приложение"))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("Nocturne Player ${BuildConfig.VERSION_NAME}")
-                Text(tr("Обновления ставятся поверх установленной версии — настройки, загрузки и вход на сервер остаются."), color = Muted, style = MaterialTheme.typography.bodySmall)
-            }
-            TextButton(onClick = { vm.checkForAppUpdate(manual = true) }) { Text(tr("Проверить")) }
-        }
-
-
     }
 }
 
