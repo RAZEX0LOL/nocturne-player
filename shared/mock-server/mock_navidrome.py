@@ -33,7 +33,7 @@ AUDIO[SIMILAR["id"]] = wav(880)
 SONG_BY_ID = {s["id"]: s for s in SONGS + [SIMILAR]}
 PLAYLISTS = {}
 RATINGS = {}
-OFFLINE_ROUTES = set()
+UNAVAILABLE_ROUTES = {}
 EXPANDED_ALBUM_ROUTES = set()
 NATIVE_TOKEN = "mock-native-token"
 PLAY_QUEUE = {}
@@ -87,9 +87,9 @@ class Handler(BaseHTTPRequestHandler):
         if len(parts) == 3 and parts[0] == "__test" and parts[1] == "append-album-track" and parts[2]:
             EXPANDED_ALBUM_ROUTES.add(parts[2])
             return self.reply(b"ok", "text/plain")
-        if len(parts) == 3 and parts[0] == "__test" and parts[2] and parts[1] in ("online", "offline"):
-            if parts[1] == "offline": OFFLINE_ROUTES.add(parts[2])
-            else: OFFLINE_ROUTES.discard(parts[2])
+        if len(parts) == 3 and parts[0] == "__test" and parts[2] and parts[1] in ("online", "offline", "album-offline"):
+            if parts[1] == "online": UNAVAILABLE_ROUTES.pop(parts[2], None)
+            else: UNAVAILABLE_ROUTES[parts[2]] = "getAlbum" if parts[1] == "album-offline" else "*"
             return self.reply(b"ok", "text/plain")
         return self.native("POST")
     def do_PUT(self): return self.native("PUT")
@@ -126,9 +126,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         url = urlparse(self.path); q = {k: v[0] for k, v in parse_qs(url.query).items()}
-        if url.path.strip("/").split("/", 1)[0] in OFFLINE_ROUTES:
-            return self.reply(b"offline", "text/plain", status=503)
         endpoint = url.path.rsplit("/", 1)[-1].replace(".view", "")
+        if UNAVAILABLE_ROUTES.get(url.path.strip("/").split("/", 1)[0]) in ("*", endpoint):
+            return self.reply(b"offline", "text/plain", status=503)
         # Интернет-радио — чужой поток без подписи Subsonic и без CORS, как у настоящих станций.
         if url.path.startswith("/api/"): return self.native("GET")
         if url.path == "/radio":

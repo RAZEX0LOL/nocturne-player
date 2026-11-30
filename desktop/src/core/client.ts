@@ -167,12 +167,14 @@ export class NavidromeClient {
 
   async albums(type = 'newest', offset = 0, size = 40): Promise<Album[]> {
     const response = await this.request('getAlbumList2', { type, size: String(size), offset: String(offset) })
-    return response.albumList2?.album ?? []
+    if (!response.albumList2) throw new MusicError(t('Сервер не прислал список альбомов.'))
+    return response.albumList2.album ?? []
   }
 
   async albumSongs(id: string): Promise<Song[]> {
     const response = await this.request('getAlbum', { id })
-    return response.album?.song ?? []
+    if (!response.album) throw new MusicError(t('Сервер вернул неожиданный ответ.'))
+    return response.album.song ?? []
   }
 
   async artists(): Promise<Artist[]> {

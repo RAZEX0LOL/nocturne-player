@@ -39,6 +39,12 @@ Copyright 2018 The Manrope Project Authors.
 [Исходники](https://github.com/googlefonts/manrope),
 [полный текст OFL](site/public/fonts/OFL.txt). Этот текст распространяется вместе с сайтом.
 
+## JetBrains Mono
+
+В плеере для iPhone используются начертания Regular и SemiBold версии 2.304.
+Copyright 2020 The JetBrains Mono Project Authors. SIL Open Font License 1.1.
+[Исходники](https://github.com/JetBrains/JetBrainsMono), [текст лицензии в ресурсах приложения](Nocturne/Resources/Assets.xcassets/JetBrainsMonoLicense.dataset/JetBrains-OFL.txt).
+
 ## Системные элементы и демонстрационные материалы
 
 SF Symbols и системные шрифты Apple / Microsoft загружаются из соответствующей ОС;

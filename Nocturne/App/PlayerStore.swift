@@ -33,6 +33,12 @@ final class PlayerStore {
     let network = NetworkMonitor.shared
 
     var current: Song? { queue.current?.song }
+
+    func sourcePlaylist(in library: LibraryStore) -> MusicPlaylist? {
+        guard let track = queue.current?.playlistTrack else { return nil }
+        if let songs = library.playlistSongs[track.playlistID], track.row(in: songs) == nil { return nil }
+        return library.playlists.first { $0.id == track.playlistID }
+    }
     /// Internet radio: a live stream without duration, seeking or scrobbling.
     var isLive: Bool { current.map { directStreams[$0.id] != nil } ?? false }
     var shuffle: Bool {
@@ -126,7 +132,7 @@ final class PlayerStore {
         return !offlineOnly || localFile?(song.id) != nil || directStreams[song.id] != nil
     }
 
-    func play(_ songs: [Song], at index: Int = 0, shuffle: Bool? = nil, client: NavidromeClient?) {
+    func play(_ songs: [Song], at index: Int = 0, shuffle: Bool? = nil, client: NavidromeClient?, playlistID: String? = nil) {
         guard songs.indices.contains(index) else { return }
         self.client = LibraryStore.shared.isDemo ? nil : (client ?? self.client)
         var list = songs, start = index
@@ -141,7 +147,7 @@ final class PlayerStore {
             list = playable.map(\.element); start = selected
         }
         let repeatMode = queue.repeatMode
-        queue = PlaybackQueue(songs: list, startAt: start, shuffle: shuffle ?? queue.shuffle)
+        queue = PlaybackQueue(songs: list, startAt: start, shuffle: shuffle ?? queue.shuffle, playlistID: playlistID)
         queue.repeatMode = repeatMode
         startCurrent(at: 0, autoplay: true)
     }
@@ -469,6 +475,15 @@ final class PlayerStore {
         return DownloadStore.shared.isDownloaded(song) ? String(localized: "Скачанная копия") : String(localized: "Сервер")
     }
 
+    var waveformFile: URL? {
+        guard let song = current, !isLive else { return nil }
+        if LibraryStore.shared.isDemo, let asset = DemoLibrary.audioAsset(for: song.id) {
+            return Self.demoFile(asset)
+        }
+        guard let url = localFile?(song.id), url.isFileURL else { return nil }
+        return url
+    }
+
     // MARK: - Items
 
     private func startCurrent(at time: Double, autoplay: Bool, isRetry: Bool = false, continueListening: Bool = false) {
@@ -524,14 +539,18 @@ final class PlayerStore {
 
     /// Фонограммы входят в Assets.car: AVPlayer нужен файловый URL, поэтому распаковываем атомарно.
     /// Система может очистить кэш — следующий запуск трека заново извлечёт его без сети.
+    private static func demoFile(_ asset: String) -> URL {
+        URL.cachesDirectory.appendingPathComponent("demo-audio-v1", isDirectory: true)
+            .appendingPathComponent(asset).appendingPathExtension("m4a")
+    }
+
     private func demoAudioURL(asset: String) throws -> URL {
-        let folder = URL.cachesDirectory.appendingPathComponent("demo-audio-v1", isDirectory: true)
-        let url = folder.appendingPathComponent(asset).appendingPathExtension("m4a")
+        let url = Self.demoFile(asset)
         if FileManager.default.fileExists(atPath: url.path) { return url }
         guard let data = NSDataAsset(name: asset)?.data else {
             throw CocoaError(.fileReadNoSuchFile)
         }
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try data.write(to: url, options: .atomic)
         return url
     }

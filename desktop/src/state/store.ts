@@ -149,6 +149,8 @@ export interface State {
   view: View
   history: View[]
   recent: Album[]
+  catalogCheckedAt?: number
+  catalogRefresh: 'idle' | 'checking' | 'failed'
   /** Карусели главной: недавно слушал, часто слушаю, случайные. Недавно добавленные — это `recent`. */
   shelves: Shelves
   /** Цвета обложки текущего трека: живой фон плеера и акцент «из обложки». */
@@ -275,7 +277,7 @@ interface QueueSnapshot {
  * потому что аудиодвижок обновляет позицию по нескольку раз в секунду.
  */
 interface DownloadJob { song: Song; quality: StreamQuality; automatic: boolean; playlistOnly?: boolean }
-type Catalog = Pick<State, 'recent' | 'shelves' | 'albums' | 'artists' | 'playlists' | 'starred' | 'starredAlbums' | 'songs' | 'artistAlbums' | 'genres'>
+type Catalog = Pick<State, 'recent' | 'catalogCheckedAt' | 'shelves' | 'albums' | 'artists' | 'playlists' | 'starred' | 'starredAlbums' | 'songs' | 'artistAlbums' | 'genres'>
 
 class Store {
   private epoch = new SessionEpoch()
@@ -293,6 +295,7 @@ class Store {
   private transport = { position: 0, duration: 0 }
   private viewState?: State
   private catalogTimer?: ReturnType<typeof setTimeout>
+  private catalogRequest?: Promise<void>
   private favoriteAlbumRevision = 0
   private pendingFavoriteAlbums = new Set<string>()
   private albumRevision = 0
@@ -308,6 +311,7 @@ class Store {
     this.persistCatalog()
     clearTimeout(this.catalogTimer)
     this.epoch.next()
+    this.catalogRequest = undefined
     this.pendingFavoriteAlbums.clear()
     this.albumRevision += 1
     this.albumPage = undefined
@@ -323,7 +327,7 @@ class Store {
     this.patch({ client, queue: undefined, remoteQueue: undefined, palette: undefined, lyrics: undefined,
       position: 0, duration: 0, songs: {}, artistAlbums: {}, artistExtras: {}, albumNotes: {}, genreAlbums: {},
       albums: [], albumsComplete: false, artists: [], playlists: [], genres: [], ratings: {}, smartIds: new Set(),
-      recent: [], shelves: { played: [], frequent: [], random: [], loaded: false }, starred: [], starredAlbums: undefined, starredIds: new Set(),
+      recent: [], catalogCheckedAt: undefined, catalogRefresh: 'idle', shelves: { played: [], frequent: [], random: [], loaded: false }, starred: [], starredAlbums: undefined, starredIds: new Set(),
       downloads: {}, downloadedSongs: [], coverFiles: {}, downloading: {}, search: undefined })
     this.patch({
       savedPlaylists: this.repository()?.read<Record<string, SavedPlaylist>>('savedPlaylists') ?? {},
@@ -337,7 +341,7 @@ class Store {
 
   private persistCatalog() {
     const { recent, shelves, albums, artists, playlists, starred, starredAlbums, songs, artistAlbums, genres } = this.state
-    this.repository()?.write('catalog', { recent, shelves, albums, artists, playlists, starred, starredAlbums,
+    this.repository()?.write('catalog', { recent, catalogCheckedAt: this.state.catalogCheckedAt, shelves, albums, artists, playlists, starred, starredAlbums,
       songs: Object.fromEntries(Object.entries(songs).slice(-200)), artistAlbums, genres })
   }
 
@@ -348,6 +352,7 @@ class Store {
     view: { kind: 'home' },
     history: [],
     recent: [],
+    catalogRefresh: 'idle',
     shelves: { played: [], frequent: [], random: [], loaded: false },
     albums: [],
     albumsComplete: false,
@@ -456,7 +461,7 @@ class Store {
       this.viewState = this.state
       this.viewListeners.forEach((listener) => listener())
     }
-    if (['recent', 'shelves', 'albums', 'artists', 'playlists', 'starred', 'starredAlbums', 'songs', 'artistAlbums', 'genres'].some((key) => key in change)) {
+    if (['recent', 'catalogCheckedAt', 'shelves', 'albums', 'artists', 'playlists', 'starred', 'starredAlbums', 'songs', 'artistAlbums', 'genres'].some((key) => key in change)) {
       clearTimeout(this.catalogTimer)
       this.catalogTimer = setTimeout(() => this.persistCatalog(), 200)
     }
@@ -727,6 +732,7 @@ class Store {
     if (view.kind === 'local' || view.kind === 'downloads') return void this.loadOnDisk()
     const client = this.state.client
     if (!client || !this.online) return
+    if (view.kind === 'home') return this.refresh()
     try {
       switch (view.kind) {
         case 'album':
@@ -780,7 +786,7 @@ class Store {
     }
   }
 
-  async checkAlbum(id: string) {
+  async checkAlbum(id: string, propagateFailure = false) {
     const client = this.state.client
     if (!client || !this.online) return
     const key = 'album:' + id
@@ -800,6 +806,7 @@ class Store {
       if (this.collectionRequests.get(key) !== request) return
       this.patch({ albumChecks: { ...this.state.albumChecks, [id]: { ...this.state.albumChecks[id], added: [], failed: true } },
         error: error instanceof Error ? error.message : t('Не удалось загрузить раздел.') })
+      if (propagateFailure) throw error
     } finally {
       if (this.collectionRequests.get(key) === request) this.collectionRequests.delete(key)
     }
@@ -863,9 +870,20 @@ class Store {
   // MARK: - Библиотека сервера
 
   async refresh() {
-    const current = this.epoch.capture()
     const client = this.state.client
     if (!client) return
+    if (this.catalogRequest) return this.catalogRequest
+    const current = this.epoch.capture()
+    this.patch({ catalogRefresh: 'checking' })
+    this.catalogRequest = this.refreshCatalog(client, current)
+    try {
+      await this.catalogRequest
+    } finally {
+      if (current()) this.catalogRequest = undefined
+    }
+  }
+
+  private async refreshCatalog(client: NavidromeClient, current: () => boolean) {
     const commit = (change: Partial<State>) => { if (current()) this.patch(change) }
     const optional = async (request: Promise<Album[]>, shelf: 'played' | 'frequent' | 'random') => {
       try { const albums = await request; if (current()) commit({ shelves: { ...this.state.shelves, [shelf]: albums, loaded: true } }) } catch { /* Старая полка остаётся доступной. */ }
@@ -884,13 +902,20 @@ class Store {
       const recent = await client.albums('newest', 0, 24)
       if (!current()) return
       commit({ recent, offline: false, error: undefined })
+      // На главной с одним альбомом обновляется и его треклист: один и тот же ID ничего не говорит о новых записях.
+      const view = this.state.view
+      const homeAlbum = view.kind === 'home' && recent.length === 1 && this.state.settings.homeShelves.includes('recent')
+        ? recent[0] : undefined
       await Promise.all([
         this.refreshAlbums(),
         this.syncSavedPlaylists(),
-        this.load(this.state.view),
-        this.state.view.kind === 'search' && this.state.search ? this.search(this.state.search.query) : undefined,
+        homeAlbum && this.checkAlbum(homeAlbum.id, true),
+        view.kind !== 'home' && this.load(view),
+        view.kind === 'search' && this.state.search ? this.search(this.state.search.query) : undefined,
       ])
+      commit({ catalogCheckedAt: Date.now(), catalogRefresh: 'idle' })
     } catch (error) {
+      commit({ catalogRefresh: 'failed' })
       if (error instanceof MusicError && error.kind === 'auth') commit({ error: error.message })
       else if (error instanceof MusicError && error.kind === 'network') commit({ offline: true })
       else commit({ error: error instanceof Error ? error.message : t('Не удалось загрузить раздел.') })

@@ -103,16 +103,19 @@ struct AlbumTile: View {
 struct SongRow: View {
     let song: Song
     var number: Int? = nil
+    var isCurrent: Bool? = nil
+    var titleLineLimit = 1
     var action: () -> Void
     @Environment(PlayerStore.self) private var player
     @Environment(DownloadStore.self) private var downloads
     var body: some View {
+        let selected = isCurrent ?? (player.current?.id == song.id)
         let unavailable = !player.isPlayable(song)
         Button { unavailable ? player.show(String(localized: "Трек не скачан — недоступен без сети")) : action() } label: {
             HStack(spacing: 12) {
                 if let number {
                     Group {
-                        if player.current?.id == song.id {
+                        if selected {
                             Image(systemName: "waveform").foregroundStyle(Theme.accent)
                         } else {
                             Text(number, format: .number).foregroundStyle(Theme.secondary)
@@ -122,17 +125,17 @@ struct SongRow: View {
                     Cover(id: song.coverArt, size: 44)
                 }
                 VStack(alignment: .leading, spacing: 5) {
-                    Text(song.title).font(.subheadline.weight(.medium)).foregroundStyle(player.current?.id == song.id ? Theme.accent : Theme.primary).lineLimit(1)
+                    Text(song.title).font(.subheadline.weight(.medium)).foregroundStyle(selected ? Theme.accent : Theme.primary).lineLimit(titleLineLimit)
                     Text(song.artist ?? String(localized: "Неизвестный исполнитель")).font(.caption).foregroundStyle(Theme.secondary).lineLimit(1)
                 }
                 Spacer()
-                if number == nil, player.current?.id == song.id { Image(systemName: "waveform").foregroundStyle(Theme.accent) }
+                if number == nil, selected { Image(systemName: "waveform").foregroundStyle(Theme.accent) }
                 DownloadBadge(state: downloads.state(of: song), downloaded: downloads.isDownloaded(song))
                 Text(timeLabel(DownloadStore.shared.displayDuration(song) ?? 0)).font(.caption.monospacedDigit()).foregroundStyle(Theme.secondary)
             }.frame(minHeight: 48).padding(.vertical, 2).contentShape(Rectangle())
                 .opacity(unavailable ? 0.4 : 1)
         }.buttonStyle(.plain)
-            .accessibilityAddTraits(player.current?.id == song.id ? .isSelected : [])
+            .accessibilityAddTraits(selected ? .isSelected : [])
             .songActions([song])
             .accessibilityHint(unavailable ? String(localized: "Недоступен без сети") : "")
     }
@@ -169,9 +172,14 @@ struct MacSongTable: View {
     let songs: [Song]
     var remove: ((Int) -> Void)? = nil
     var selection: Binding<Set<String>>? = nil
+    var playlistID: String? = nil
     var action: (Int) -> Void
+    @Environment(PlayerStore.self) private var player
 
     var body: some View {
+        let source = player.queue.current?.playlistTrack
+        let isSource = playlistID != nil && source?.playlistID == playlistID
+        let currentRow = isSource ? source?.row(in: songs) : nil
         LazyVStack(spacing: 0) {
             HStack(spacing: 14) {
                 Text("#").frame(width: 30)
@@ -183,7 +191,10 @@ struct MacSongTable: View {
             }.font(.system(size: 13)).foregroundStyle(Theme.secondary).padding(.horizontal, 14).frame(height: 36)
             Divider()
             ForEach(Array(songs.enumerated()), id: \.offset) { index, song in
-                MacSongTableRow(song: song, index: index, selection: selection, remove: remove.map { remove in { remove(index) } }, action: { action(index) }).id(song.id)
+                MacSongTableRow(song: song, index: index, selection: selection,
+                                isCurrent: isSource ? currentRow == index : nil,
+                                remove: remove.map { remove in { remove(index) } }, action: { action(index) })
+                    .id(playlistID == nil ? AnyHashable(song.id) : AnyHashable(index))
             }
         }.background(Theme.surface, in: RoundedRectangle(cornerRadius: Theme.radius(10)))
             .accessibilityIdentifier("mac.song-table")
@@ -194,12 +205,13 @@ private struct MacSongTableRow: View {
     let song: Song
     let index: Int
     var selection: Binding<Set<String>>? = nil
+    var isCurrent: Bool? = nil
     var remove: (() -> Void)? = nil
     let action: () -> Void
     @Environment(PlayerStore.self) private var player
 
     var body: some View {
-        let selected = player.current?.id == song.id
+        let selected = isCurrent ?? (player.current?.id == song.id)
         let unavailable = !player.isPlayable(song)
         HStack(spacing: 14) {
             if let selection {

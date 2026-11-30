@@ -84,6 +84,33 @@ final class PlaybackQueueTests: XCTestCase {
         XCTAssertEqual(decoded, snapshot)
     }
 
+    func testPlaylistReturnPreservesDuplicateOccurrenceThroughQueueEditsAndRestore() throws {
+        let playlist = [songs[0], songs[1], songs[0], songs[2]]
+        var queue = PlaybackQueue(songs: playlist, startAt: 2, shuffle: true, playlistID: "night")
+        let origin = try XCTUnwrap(queue.current?.playlistTrack)
+        XCTAssertEqual(origin.playlistID, "night")
+        XCTAssertEqual(origin.row(in: playlist), 2)
+        XCTAssertEqual(origin.row(in: [songs[3]] + playlist), 3)
+        XCTAssertNil(origin.row(in: [songs[0], songs[1]]))
+
+        queue.setShuffle(false)
+        queue.insertNext([songs[0]])
+        XCTAssertNil(queue.upcoming.first?.playlistTrack)
+        queue.append([songs[1]])
+        queue.moveUpcoming(fromOffsets: [2], toOffset: 0)
+        XCTAssertNil(queue.upcoming.first?.playlistTrack)
+        let restored = try JSONDecoder().decode(PlaybackQueue.self, from: JSONEncoder().encode(queue))
+        XCTAssertEqual(restored.current?.playlistTrack, origin)
+        XCTAssertEqual(restored.items, queue.items)
+    }
+
+    func testEntriesFromLegacySnapshotsHaveNoPlaylistSource() throws {
+        let legacy = #"{"id":"1F71697A-3A5C-4BB0-A670-5CC5C3F55FF0","song":{"id":"s0","title":"Song 0"}}"#
+        let decoded = try JSONDecoder().decode(PlaybackQueue.Entry.self, from: Data(legacy.utf8))
+        XCTAssertEqual(decoded.song.id, "s0")
+        XCTAssertNil(decoded.playlistTrack)
+    }
+
     func testReplayGainVolume() {
         var song = Song(id: "s", title: "Loud")
         song.replayGain = ReplayGain(trackGain: -6.02, albumGain: -3, trackPeak: 0.9, albumPeak: 1.6)

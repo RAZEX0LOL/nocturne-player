@@ -27,6 +27,8 @@ struct RootView: View {
     @Environment(DownloadStore.self) private var downloads
     @State private var settings = false
     @State private var fullPlayer = false
+    @State private var pendingPlaylist: PlaylistReturn?
+    @State private var libraryPath = NavigationPath()
     @State private var selectedTab = 0
     @State private var downloadsNavigation = 0
     @State private var sideQueue = false
@@ -44,7 +46,7 @@ struct RootView: View {
                     if library.isOffline { offlineHeader }
                     if let remote = player.remoteQueue { RemoteQueueBanner(remote: remote) }
                     #if targetEnvironment(macCatalyst)
-                    MacLibraryShell(section: $macSection, settings: $settings, openPlayer: { fullPlayer = true })
+                    MacLibraryShell(section: $macSection, settings: $settings, path: $libraryPath, openPlayer: { fullPlayer = true })
                     #else
                     mobileLibrary
                         .inspector(isPresented: $sideQueue) {
@@ -126,7 +128,17 @@ struct RootView: View {
         .sheet(item: $player.informationSong) { SongInformationView(song: $0).appStores(library, player, downloads) }
         .sheet(isPresented: $settings) { SettingsView().appStores(library, player, downloads) }
         .addMusicPresenter()
-        .sheet(isPresented: $fullPlayer) { PlayerView().presentationDragIndicator(.visible).appStores(library, player, downloads) }
+        .sheet(isPresented: $fullPlayer, onDismiss: finishPlaylistReturn) {
+            PlayerView(openSourcePlaylist: {
+                guard let track = player.queue.current?.playlistTrack, player.sourcePlaylist(in: library) != nil else { return }
+                pendingPlaylist = PlaylistReturn(track: track)
+                fullPlayer = false
+            }).presentationDragIndicator(.visible).appStores(library, player, downloads)
+        }
+        .onChange(of: library.client?.credentials.account) { _, _ in
+            pendingPlaylist = nil
+            libraryPath = NavigationPath()
+        }
         .alert(String(localized: "Воспроизведение"), isPresented: Binding(get: { player.error != nil && !fullPlayer && player.informationSong == nil }, set: { if !$0 { player.error = nil } })) {
             Button(String(localized: "Понятно")) { player.error = nil }
         } message: { Text(player.error ?? "") }
@@ -136,6 +148,15 @@ struct RootView: View {
         .onChange(of: WidgetAccentPair(color: Theme.accent), initial: true) { _, pair in pair.syncIfNeeded() }
         .overlay(alignment: .top) { if let notice = player.notice, !fullPlayer { Toast(text: notice).padding(.top, 8) } }
         .animation(.spring(duration: 0.3), value: player.notice)
+    }
+
+    private func finishPlaylistReturn() {
+        guard let destination = pendingPlaylist else { return }
+        pendingPlaylist = nil
+        #if !targetEnvironment(macCatalyst)
+        selectedTab = 1
+        #endif
+        libraryPath = NavigationPath([destination])
     }
 
     private var offlineHeader: some View {
@@ -149,6 +170,7 @@ struct RootView: View {
                     #if targetEnvironment(macCatalyst)
                     macSection = .library(.downloads)
                     #else
+                    libraryPath = NavigationPath()
                     downloadsNavigation += 1
                     selectedTab = 1
                     #endif
@@ -182,7 +204,9 @@ struct RootView: View {
             NavigationStack { HomeView(settings: $settings) }
                 .safeAreaInset(edge: .bottom, spacing: 0) { legacyMiniPlayer(enabled: !nativeAccessory) }
                 .tabItem { Label(String(localized: "Главная"), systemImage: "house.fill") }.tag(0)
-            NavigationStack { LibraryView() }.id(downloadsNavigation)
+            NavigationStack(path: $libraryPath) {
+                LibraryView().navigationDestination(for: PlaylistReturn.self) { $0.destination(in: library) }
+            }.id(downloadsNavigation)
                 .safeAreaInset(edge: .bottom, spacing: 0) { legacyMiniPlayer(enabled: !nativeAccessory) }
                 .tabItem { Label(String(localized: "Медиатека"), systemImage: "square.stack.fill") }.tag(1)
             NavigationStack { SearchView() }
@@ -199,6 +223,19 @@ struct RootView: View {
     #endif
 }
 
+private struct PlaylistReturn: Hashable {
+    let track: PlaybackQueue.PlaylistTrack
+    // Повторный переход к той же песне снова прокручивает список, даже если вкладка уже открыта.
+    let request = UUID()
+
+    @MainActor @ViewBuilder func destination(in library: LibraryStore) -> some View {
+        if let playlist = library.playlists.first(where: { $0.id == track.playlistID }) {
+            PlaylistDetailView(playlist: playlist, focusedTrack: track)
+        } else {
+            ContentUnavailableView(String(localized: "Плейлист недоступен"), systemImage: "music.note.list")
+        }
+    }
+}
 
 #if targetEnvironment(macCatalyst)
 // Отдельная оболочка Mac использует те же экраны и хранилища, что и iPhone.
@@ -210,10 +247,10 @@ enum MacSection: Hashable {
 struct MacLibraryShell: View {
     @Binding var section: MacSection
     @Binding var settings: Bool
+    @Binding var path: NavigationPath
     let openPlayer: () -> Void
     @Environment(LibraryStore.self) private var library
     @Environment(PlayerStore.self) private var player
-    @State private var path = NavigationPath()
     @State private var showingQueue = false
     @State private var showingSidebar = true
     @State private var creatingPlaylist = false
@@ -242,6 +279,7 @@ struct MacLibraryShell: View {
                                 }
                             }
                         }
+                        .navigationDestination(for: PlaylistReturn.self) { $0.destination(in: library) }
                         .toolbar {
                             ToolbarItem(placement: .topBarLeading) {
                                 Button {

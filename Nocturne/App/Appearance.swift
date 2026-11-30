@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import CoreText
 
 /// User-facing look & feel settings. Views read them through `Theme`, so Observation re-renders
 /// everything that depends on a colour when a setting (or the current cover) changes.
@@ -160,6 +161,33 @@ final class Appearance {
 enum Theme {
     private static var appearance: Appearance { Appearance.shared }
     private static var isOLED: Bool { appearance.theme == .oled }
+
+    private static let listeningFonts: Void = {
+        // Шрифты встроены в Assets.car, у начертаний нет отдельных файловых URL.
+        for name in ["JetBrainsMono-Regular", "JetBrainsMono-SemiBold"] {
+            guard let data = NSDataAsset(name: name)?.data,
+                  let provider = CGDataProvider(data: data as CFData),
+                  let font = CGFont(provider) else { continue }
+            CTFontManagerRegisterGraphicsFont(font, nil)
+        }
+    }()
+
+    static func listeningMono(_ style: Font.TextStyle, weight: Font.Weight = .regular) -> Font {
+        _ = listeningFonts
+        let face = weight == .bold || weight == .semibold ? "JetBrainsMono-SemiBold" : "JetBrainsMono-Regular"
+        let size: CGFloat = switch style {
+        case .largeTitle: 34
+        case .title: 28
+        case .title2: 22
+        case .title3: 20
+        case .subheadline: 15
+        case .footnote: 13
+        case .caption: 12
+        case .caption2: 11
+        default: 17
+        }
+        return .custom(face, size: size, relativeTo: style)
+    }
 
     /// A corner radius scaled by the "Corners" setting.
     static func radius(_ value: CGFloat) -> CGFloat { value * appearance.corners.scale }

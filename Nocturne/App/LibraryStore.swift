@@ -18,6 +18,9 @@ final class LibraryStore {
     var isDemo = false
     var isLoading = false
     var error: String?
+    private(set) var lastLibraryRefresh: Date?
+    private(set) var lastRefreshFailed = false
+    @ObservationIgnored private var refreshTask: Task<Void, Never>?
     private var generation = UUID()
     var isConnected: Bool { client != nil }
     /// Server can't be reached although credentials exist (no network, server down).
@@ -116,17 +119,28 @@ final class LibraryStore {
     private func activate(_ credentials: Credentials?) {
         generation = UUID()
         client = credentials.map { NavidromeClient(credentials: $0) }
-        isDemo = false; clearSections(); serverUnreachable = false
+        isDemo = false; clearSections()
         isLoading = false; error = nil
         loadCache()
     }
 
     func refresh() async {
         guard let client, !isDemo else { return }
+        if let refreshTask {
+            await refreshTask.value
+            return
+        }
         let requestGeneration = generation
         isLoading = true
         error = nil
-        defer { if generation == requestGeneration { isLoading = false } }
+        // Вход, жест обновления и восстановление сети могут одновременно запросить одну медиатеку.
+        let task = Task { await refresh(client: client, generation: requestGeneration) }
+        refreshTask = task
+        await task.value
+        if generation == requestGeneration { refreshTask = nil; isLoading = false }
+    }
+
+    private func refresh(client: NavidromeClient, generation requestGeneration: UUID) async {
         do {
             async let newest = client.albums()
             async let starred = try? client.starred()
@@ -139,23 +153,36 @@ final class LibraryStore {
             let result = try await (newest, starred, people, lists)
             let personal = await (played, often, random)
             guard generation == requestGeneration else { return }
+            let showsNewestSongs = result.0.count == 1 && Appearance.shared.visibleHome.contains(.recentlyAdded)
+            let oldSongs = result.0.first?.id == albums.first?.id ? newestSongs : []
+            var nextSongs: [Song] = []
+            var tracksUpdated = true
+            if showsNewestSongs, let album = result.0.first {
+                do {
+                    let songs = try await client.songs(albumID: album.id)
+                    nextSongs = Array(songs.filter { $0.created != nil }
+                        .sorted { ($0.created ?? "") > ($1.created ?? "") }.prefix(5))
+                } catch {
+                    // Список альбомов мог прийти, хотя новые треки сервер не отдал.
+                    nextSongs = oldSongs
+                    tracksUpdated = false
+                }
+            }
+            guard generation == requestGeneration, !Task.isCancelled else { return }
             albums = result.0
+            newestSongs = nextSongs
+            if tracksUpdated { lastLibraryRefresh = .now }
+            lastRefreshFailed = !tracksUpdated
             if let starred = result.1 { favorites = starred.album ?? []; starredSongs = starred.song ?? [] }
             if let people = result.2 { artists = people.artists?.index?.flatMap { $0.artist ?? [] } ?? [] }
             if let lists = result.3?.playlists { updatePlaylists(lists.playlist ?? []) }
             recentlyPlayed = personal.0 ?? recentlyPlayed; frequent = personal.1 ?? frequent; discover = personal.2 ?? discover
             serverResponded()
             saveCache()
-            if albums.count == 1, let album = albums.first, Appearance.shared.visibleHome.contains(.recentlyAdded) {
-                if let songs = try? await client.songs(albumID: album.id), generation == requestGeneration {
-                    newestSongs = Array(songs.filter { $0.created != nil }
-                        .sorted { ($0.created ?? "") > ($1.created ?? "") }.prefix(5))
-                }
-            } else { newestSongs = [] }
-            guard generation == requestGeneration else { return }
             await refreshPinnedPlaylists()
         } catch {
-            guard generation == requestGeneration else { return }
+            guard generation == requestGeneration, !Task.isCancelled else { return }
+            lastRefreshFailed = true
             Log.library.error("Refresh failed: \(Log.describe(error), privacy: .public)")
             // Network trouble: fall back to the cached library and downloads instead of an error screen.
             if error is URLError { serverUnreachable = true; return }
@@ -181,6 +208,8 @@ final class LibraryStore {
         var albumChecked: [String: Date]?
         var playlistSongs: [String: [Song]]?
         var pinnedPlaylists: Set<String>?
+        var lastLibraryRefresh: Date?
+        var newestSongs: [Song]?
     }
 
     private var cacheURL: URL? {
@@ -197,13 +226,17 @@ final class LibraryStore {
         albumChecked = cache.albumChecked ?? [:]
         playlistSongs = cache.playlistSongs ?? [:]
         pinnedPlaylists = cache.pinnedPlaylists ?? []
+        lastLibraryRefresh = cache.lastLibraryRefresh
+        newestSongs = cache.newestSongs ?? []
     }
 
     private func saveCache() {
         guard let cacheURL else { return }
         let cache = Cache(albums: albums, favorites: favorites, recentlyPlayed: recentlyPlayed, frequent: frequent, discover: discover,
                           artists: artists, playlists: playlists, starredSongs: starredSongs, albumSongs: albumSongs,
-                          albumChecked: albumChecked, playlistSongs: playlistSongs, pinnedPlaylists: pinnedPlaylists)
+                          albumChecked: albumChecked, playlistSongs: playlistSongs, pinnedPlaylists: pinnedPlaylists,
+                          lastLibraryRefresh: lastLibraryRefresh, newestSongs: newestSongs)
+        try? FileManager.default.createDirectory(at: cacheURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         try? JSONEncoder().encode(cache).write(to: cacheURL, options: .atomic)
     }
 
@@ -281,6 +314,8 @@ final class LibraryStore {
     }
 
     private func clearSections() {
+        refreshTask?.cancel(); refreshTask = nil
+        lastLibraryRefresh = nil; lastRefreshFailed = false; serverUnreachable = false
         albums = []; favorites = []; artists = []; playlists = []
         starredSongs = []; newestSongs = []; recentlyPlayed = []; frequent = []; discover = []; albumSongs = [:]
         albumChecked = [:]; playlistSongs = [:]; pinnedPlaylists = []; playlistRequests = [:]

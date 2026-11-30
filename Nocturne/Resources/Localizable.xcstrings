@@ -1,6 +1,39 @@
 {
   "sourceLanguage": "ru",
   "strings": {
+    "Пластинка": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Record" } } }
+    },
+    "Обложка": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Cover" } } }
+    },
+    "Из плейлиста «%@»": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "From playlist “%@”" } } }
+    },
+    "Трека больше нет в этом плейлисте": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "This track is no longer in the playlist" } } }
+    },
+    "Плейлист недоступен": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Playlist unavailable" } } }
+    },
+    "Обновление медиатеки…": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Updating library…" } } }
+    },
+    "Обновлено %@": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Updated %@" } } }
+    },
+    "Ещё не обновлялось": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "No updates yet" } } }
+    },
+    "Не удалось обновить медиатеку": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Couldn’t update the library" } } }
+    },
+    "Сохранённая медиатека": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Showing the saved library" } } }
+    },
+    "Нет сохранённой медиатеки": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "No saved library" } } }
+    },
     "Режим воспроизведения": {
       "localizations": {
         "en": {
@@ -2447,7 +2480,9 @@
         }
       }
     },
-    "Нет связи с сервером": {},
+    "Нет связи с сервером": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Server unavailable" } } }
+    },
     "Нет сети": {
       "localizations": {
         "en": {

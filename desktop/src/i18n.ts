@@ -17,6 +17,12 @@ const english: Record<string, string> = {
   "Готово {ready} из {total}": "Ready {ready} of {total}",
   "Сначала отключите хранение плейлиста с этим треком": "Turn off offline storage for playlists containing this track first",
   "Сохранённая версия от {time}": "Saved version from {time}",
+  "Обновление медиатеки…": "Updating library…",
+  "Обновлено {time}": "Updated {time}",
+  "Ещё не обновлялось": "No updates yet",
+  "Сохранённая медиатека": "Showing the saved library",
+  "Не удалось обновить медиатеку": "Couldn’t update the library",
+  "Сервер не прислал список альбомов.": "The server did not return an album list.",
   "Проверено в {time}": "Last checked {time}",
   "Проверить обновления альбома": "Check for album updates",
   "Новые треки: {n}": "New tracks: {n}",
@@ -546,4 +552,8 @@ export function t(text: string, values?: Record<string, string | number>): strin
   const translated = useEnglish() ? english[text] ?? text : text
   if (!values) return translated
   return Object.entries(values).reduce((result, [key, value]) => result.split(`{${key}}`).join(String(value)), translated)
+}
+
+export function formatLibraryDate(time: number): string {
+  return new Date(time).toLocaleString(language === 'auto' ? undefined : language, { dateStyle: 'short', timeStyle: 'short' })
 }

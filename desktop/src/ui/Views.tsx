@@ -12,7 +12,7 @@ import { playlistMenu, newPlaylistMenu } from './SidebarPlaylists'
 import { registerDrop, useDrag } from './drag'
 import { popupMenu, type MenuEntry } from '../shell'
 import { isMac, isWindows } from '../native'
-import { t } from '../i18n'
+import { formatLibraryDate, t } from '../i18n'
 
 function Title({ children, action }: { children: React.ReactNode; action?: React.ReactNode }) {
   return (
@@ -63,14 +63,16 @@ export function AlbumGrid({ albums, loading = false }: { albums: Album[]; loadin
   )
 }
 
-export function OfflineBanner() {
-  const { offline } = useStore()
+export function OfflineBanner({ showCatalog = false }: { showCatalog?: boolean } = {}) {
+  const { offline, catalogCheckedAt, recent } = useStore()
   if (!offline) return null
   return (
     <InfoBar
       severity="warning"
       title={t('Нет связи с сервером')}
       message={t('Играет то, что есть на компьютере и в загрузках.')}
+      details={showCatalog && catalogCheckedAt ? t('Сохранённая версия от {time}', { time: formatLibraryDate(catalogCheckedAt) }) :
+        showCatalog && recent.length ? t('Сохранённая медиатека') : undefined}
       action={
         <button onClick={() => void store.reconnect()} className="btn">
           {t('Повторить')}
@@ -80,9 +82,29 @@ export function OfflineBanner() {
   )
 }
 
+function LibraryRefreshStatus() {
+  const { catalogRefresh, catalogCheckedAt, recent } = useStore()
+  const checking = catalogRefresh === 'checking'
+  let text = recent.length ? t('Сохранённая медиатека') : t('Ещё не обновлялось')
+  if (catalogCheckedAt) {
+    text = t(catalogRefresh === 'failed' ? 'Сохранённая версия от {time}' : 'Обновлено {time}', { time: formatLibraryDate(catalogCheckedAt) })
+  }
+  if (catalogRefresh === 'failed') text = [t('Не удалось обновить медиатеку'), text].join(' · ')
+  if (checking) text = t('Обновление медиатеки…')
+  return <div className="flex flex-wrap items-center gap-2 text-xs text-secondary">
+    <span role="status">{text}</span>
+    <button className="btn btn-subtle" disabled={checking} onClick={() => void store.refresh()}>
+      <Icon name="refresh" size={14} />{t('Обновить')}
+    </button>
+  </div>
+}
+
 function FeaturedAlbum({ album, title, showRecent }: { album: Album; title: string; showRecent: boolean }) {
   const { songs } = useStore()
-  useEffect(() => { if (showRecent) void store.checkAlbum(album.id) }, [album.id, showRecent])
+  useEffect(() => {
+    const state = store.snapshot()
+    if (showRecent && !state.songs[album.id] && state.catalogRefresh !== 'checking') void store.checkAlbum(album.id)
+  }, [album.id, showRecent])
   const latest = showRecent ? (songs[album.id] ?? []).filter((song) => song.created && Number.isFinite(Date.parse(song.created)))
     .sort((a, b) => Date.parse(b.created!) - Date.parse(a.created!)).slice(0, 5) : []
   return <section className="space-y-3">
@@ -90,7 +112,11 @@ function FeaturedAlbum({ album, title, showRecent }: { album: Album; title: stri
       <h2 className="section-title">{title}</h2>
       <AlbumCard album={album} />
     </div>
-    {!!latest.length && <><h2 className="section-title">{t('Недавно добавленные треки')}</h2><SongList songs={latest} /></>}
+    {showRecent && <>
+      <h2 className="section-title">{t('Недавно добавленные треки')}</h2>
+      <LibraryRefreshStatus />
+      {!!latest.length && <SongList songs={latest} />}
+    </>}
   </section>
 }
 
@@ -100,7 +126,8 @@ export function HomeView() {
     const onDisk = [...local, ...downloadedSongs]
     return (
       <div className="space-y-6">
-        <OfflineBanner />
+        <OfflineBanner showCatalog />
+        {offline && settings.homeShelves.includes('recent') && <Shelf title={t('Недавно добавленные')} albums={recent} />}
         <Title action={<PlayButtons songs={onDisk} />}>{offline ? t('Доступно без сети') : t('Моя музыка')}</Title>
         {onDisk.length ? <SongList songs={onDisk} showAlbum /> : <LocalEmpty />}
       </div>
@@ -122,7 +149,7 @@ export function HomeView() {
     }
     if (shelves.loaded && id !== 'starred' && collections[id].length) {
       const order = JSON.stringify(collections[id].map((album) => album.id))
-      if (shownAlbums.has(order)) return null
+      if (shownAlbums.has(order)) return id === 'recent' ? <LibraryRefreshStatus key={id} /> : null
       shownAlbums.add(order)
     }
     switch (id) {
@@ -130,17 +157,19 @@ export function HomeView() {
         return <Shelf key={id} title={t('Недавно слушал')} albums={shelves.played} loading={!shelves.loaded} />
       case 'recent':
         return (
-          <Shelf
-            key={id}
-            title={t('Недавно добавленные')}
-            albums={recent}
-            loading={!shelves.loaded}
-            action={
-              <button onClick={() => store.section({ kind: 'albums' })} className="btn btn-subtle">
-                {t('Все альбомы')}
-              </button>
-            }
-          />
+          <div key={id} className="space-y-2">
+            <Shelf
+              title={t('Недавно добавленные')}
+              albums={recent}
+              loading={!shelves.loaded}
+              action={
+                <button onClick={() => store.section({ kind: 'albums' })} className="btn btn-subtle">
+                  {t('Все альбомы')}
+                </button>
+              }
+            />
+            <LibraryRefreshStatus />
+          </div>
         )
       case 'starred':
         return starred.length > 0 ? (
@@ -282,7 +311,7 @@ export function AlbumView({ album }: { album: Album }) {
           </p>
           <div className="flex flex-wrap items-center gap-2 text-xs text-secondary">
             {check?.checkedAt && <span>{t(check.failed || offline ? 'Сохранённая версия от {time}' : 'Проверено в {time}', {
-              time: new Date(check.checkedAt).toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' }),
+              time: formatLibraryDate(check.checkedAt),
             })}</span>}
             {check?.added.length ? <button className="btn btn-subtle" onClick={() => {
               document.querySelector<HTMLElement>(`main [data-song-id="${CSS.escape(check.added[0]!)}"]`)?.scrollIntoView({ block: 'center' })

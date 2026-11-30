@@ -41,7 +41,9 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
             item.handler = { [weak self] _, completion in
                 Task { @MainActor in
                     let songs = (try? await client.request("getPlaylist", parameters: ["id": playlist.id]).playlist?.entry) ?? []
-                    self?.play(songs, at: 0)
+                    if self?.library.client?.credentials.account == client.credentials.account {
+                        self?.play(songs, at: 0, playlistID: playlist.id)
+                    }
                     completion()
                 }
             }
@@ -85,9 +87,9 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         return item
     }
 
-    private func play(_ songs: [Song], at index: Int) {
+    private func play(_ songs: [Song], at index: Int, playlistID: String? = nil) {
         guard !songs.isEmpty else { return }
-        player.play(songs, at: index, client: library.client)
+        player.play(songs, at: index, shuffle: playlistID == nil ? nil : false, client: library.client, playlistID: playlistID)
         showNowPlaying()
     }
 

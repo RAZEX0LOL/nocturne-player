@@ -7,7 +7,11 @@ import AVFoundation
 /// shows up as the same named failure on whichever platform drifted.
 /// Подставной транспорт: роняет связь или отвечает отказом столько раз, сколько просит кейс.
 private final class StubTransport: URLProtocol, @unchecked Sendable {
-    struct Plan { var kind: String; var failures: Int }
+    struct Plan {
+        var kind: String
+        var failures: Int
+        var response = #"{"subsonic-response":{"status":"ok"}}"#
+    }
     nonisolated(unsafe) static var plan = Plan(kind: "network", failures: 0)
     nonisolated(unsafe) static var attempts = 0
 
@@ -18,7 +22,7 @@ private final class StubTransport: URLProtocol, @unchecked Sendable {
     override func startLoading() {
         Self.attempts += 1
         let failing = Self.attempts <= Self.plan.failures
-        guard failing else { return answer(status: 200, body: #"{"subsonic-response":{"status":"ok"}}"#) }
+        guard failing else { return answer(status: 200, body: Self.plan.response) }
         switch Self.plan.kind {
         case "network": client?.urlProtocol(self, didFailWithError: URLError(.networkConnectionLost))
         case "auth": answer(status: 200, body: #"{"subsonic-response":{"status":"failed","error":{"code":40}}}"#)
@@ -260,6 +264,38 @@ final class ContractTests: XCTestCase {
     }
 
     // MARK: - retries.json
+
+    func testLatestAlbumsRequiresAlbumListAndAcceptsEmptyCollections() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [StubTransport.self]
+        let client = NavidromeClient(credentials: try Credentials(server: "https://host", username: "test", password: "test-only"),
+                                     session: URLSession(configuration: configuration))
+        StubTransport.plan = .init(kind: "network", failures: 0)
+        do {
+            _ = try await client.albums()
+            XCTFail("An unrelated successful response must not replace cached albums")
+        } catch MusicError.invalidResponse { }
+        for list in ["{}", #"{"album":[]}"#] {
+            StubTransport.plan.response = #"{"subsonic-response":{"status":"ok","albumList2":\#(list)}}"#
+            let albums = try await client.albums()
+            XCTAssertTrue(albums.isEmpty)
+        }
+    }
+
+    func testAlbumTracksRequiresAlbumAndAcceptsEmptyTrackList() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [StubTransport.self]
+        let client = NavidromeClient(credentials: try Credentials(server: "https://host", username: "test", password: "test-only"),
+                                     session: URLSession(configuration: configuration))
+        StubTransport.plan = .init(kind: "network", failures: 0)
+        do {
+            _ = try await client.songs(albumID: "a")
+            XCTFail("A missing album is not a successful track list")
+        } catch MusicError.invalidResponse { }
+        StubTransport.plan.response = #"{"subsonic-response":{"status":"ok","album":{"id":"a","name":"Empty"}}}"#
+        let songs = try await client.songs(albumID: "a")
+        XCTAssertTrue(songs.isEmpty)
+    }
 
     func testRetryCases() async throws {
         for item in try cases("retries.json") {

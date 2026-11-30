@@ -106,11 +106,15 @@ struct NavidromeClient: Sendable {
         return envelope.response
     }
 
-    func albums(type: String = "newest", offset: Int = 0, size: Int = 40) async throws -> [Album] {
-        try await request("getAlbumList2", parameters: ["type": type, "size": String(size), "offset": String(offset)]).albumList2?.album ?? []
+    func albums(type: String = "newest", offset: Int = 0, size: Int = 40, genre: String? = nil) async throws -> [Album] {
+        var parameters = ["type": type, "size": String(size), "offset": String(offset)]
+        parameters["genre"] = genre
+        guard let list = try await request("getAlbumList2", parameters: parameters).albumList2 else { throw MusicError.invalidResponse }
+        return list.album ?? []
     }
     func songs(albumID: String) async throws -> [Song] {
-        try await request("getAlbum", parameters: ["id": albumID]).album?.song ?? []
+        guard let album = try await request("getAlbum", parameters: ["id": albumID]).album else { throw MusicError.invalidResponse }
+        return album.song ?? []
     }
     func starred() async throws -> Starred {
         try await request("getStarred2").starred2 ?? Starred()

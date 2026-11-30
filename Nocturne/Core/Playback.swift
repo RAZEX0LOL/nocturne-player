@@ -4,9 +4,25 @@ import Foundation
 struct PlaybackQueue: Codable, Equatable, Sendable {
     enum Repeat: String, Codable, CaseIterable, Sendable { case off, all, one }
 
+    struct PlaylistTrack: Codable, Hashable, Sendable {
+        let playlistID: String
+        let songID: String
+        let occurrence: Int
+
+        func row(in songs: [Song]) -> Int? {
+            var match = 0
+            for (index, song) in songs.enumerated() where song.id == songID {
+                if match == occurrence { return index }
+                match += 1
+            }
+            return nil
+        }
+    }
+
     struct Entry: Codable, Hashable, Identifiable, Sendable {
         let id: UUID
         var song: Song
+        var playlistTrack: PlaylistTrack?
         init(_ song: Song) { id = UUID(); self.song = song }
     }
 
@@ -24,8 +40,18 @@ struct PlaybackQueue: Codable, Equatable, Sendable {
 
     init() {}
 
-    init(songs: [Song], startAt index: Int, shuffle: Bool) {
-        natural = songs.map(Entry.init)
+    init(songs: [Song], startAt index: Int, shuffle: Bool, playlistID: String? = nil) {
+        var occurrences: [String: Int] = [:]
+        natural = songs.map { song in
+            var entry = Entry(song)
+            if let playlistID {
+                // Subsonic отдаёт ID песни, но не ID её вхождения в плейлист.
+                let occurrence = occurrences[song.id, default: 0]
+                entry.playlistTrack = PlaylistTrack(playlistID: playlistID, songID: song.id, occurrence: occurrence)
+                occurrences[song.id] = occurrence + 1
+            }
+            return entry
+        }
         items = natural
         position = natural.indices.contains(index) ? index : 0
         if shuffle { setShuffle(true) }

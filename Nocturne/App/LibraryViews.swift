@@ -101,15 +101,19 @@ extension HomeView {
             #if targetEnvironment(macCatalyst)
             AlbumCarousel(title: section.title, albums: Array(library.albums.prefix(12)), width: carouselWidth, browseType: "newest")
             #else
-            if !library.albums.isEmpty {
+            if library.isConnected || !library.albums.isEmpty {
                 VStack(alignment: .leading, spacing: 14) {
                     HStack {
                         Text(section.title).font(.title2.bold())
                         Spacer()
-                        NavigationLink { AlbumListPage(title: String(localized: "Все альбомы"), type: "newest") } label: {
-                            Image(systemName: "chevron.right").foregroundStyle(Theme.secondary)
-                        }.accessibilityLabel(String(localized: "Все альбомы"))
+                        if !library.albums.isEmpty {
+                            NavigationLink { AlbumListPage(title: String(localized: "Все альбомы"), type: "newest") } label: {
+                                Image(systemName: "chevron.right").foregroundStyle(Theme.secondary)
+                                    .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                            }.accessibilityLabel(String(localized: "Все альбомы"))
+                        }
                     }
+                    if library.isConnected { LibraryRefreshStatus() }
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: columns), spacing: 24) {
                         ForEach(library.albums.prefix(columns == 2 ? 6 : columns * 2)) { album in
                             NavigationLink(value: album) { AlbumTile(album: album, width: width) }.buttonStyle(.plain)
@@ -197,7 +201,7 @@ struct LibraryView: View {
     /// Tabs that make sense right now: without a server only the phone's own music.
     private var categories: [Category] {
         if library.client == nil && !library.isDemo { return [.device] }
-        if library.isOffline { return [.device, .downloads, .songs, .playlists] }
+        if library.isOffline { return [.device, .downloads, .albums, .songs, .playlists] }
         return Category.allCases
     }
     private var current: Category {
@@ -263,7 +267,9 @@ struct LibraryView: View {
                 }
                 switch current {
                 case .device: DeviceLibraryView()
-                case .albums: AlbumBrowser(type: sort.rawValue).id(sort)
+                case .albums:
+                    let availableSort = library.isOffline ? AlbumSort.newest : sort
+                    AlbumBrowser(type: availableSort.rawValue).id(availableSort)
                 case .artists: artists
                 case .playlists: playlists
                 case .songs: favoriteSongs
@@ -278,7 +284,7 @@ struct LibraryView: View {
             .navigationDestination(for: Album.self) { AlbumDetailView(album: $0) }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { AddMusicMenu() }
-                if current == .albums {
+                if current == .albums && !library.isOffline {
                     ToolbarItem(placement: .topBarTrailing) {
                         Menu {
                             Picker(String(localized: "Сортировка"), selection: $sort) { ForEach(AlbumSort.allCases, id: \.self) { Text($0.title).tag($0) } }
@@ -438,6 +444,7 @@ struct DownloadsList: View {
 /// "Слушать" + "Перемешать" for any list of songs.
 struct PlayButtons: View {
     let songs: [Song]
+    var playlistID: String? = nil
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(LibraryStore.self) private var library
     @Environment(PlayerStore.self) private var player
@@ -446,12 +453,12 @@ struct PlayButtons: View {
         // со «Слушать» срабатывает «Перемешать». У каждой кнопки должно быть своё действие.
         let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
         layout {
-            Button { player.play(songs, shuffle: false, client: library.client) } label: {
+            Button { player.play(songs, shuffle: false, client: library.client, playlistID: playlistID) } label: {
                 Label(String(localized: "Слушать"), systemImage: "play.fill")
                     .frame(maxWidth: .infinity, minHeight: 46)
                     .background(Theme.accent, in: RoundedRectangle(cornerRadius: Theme.radius(13))).foregroundStyle(Theme.onAccent)
             }
-            Button { player.play(songs, at: songs.indices.randomElement() ?? 0, shuffle: true, client: library.client) } label: {
+            Button { player.play(songs, at: songs.indices.randomElement() ?? 0, shuffle: true, client: library.client, playlistID: playlistID) } label: {
                 Label(String(localized: "Перемешать"), systemImage: "shuffle")
                     .frame(maxWidth: .infinity, minHeight: 46)
                     .background(Theme.raised, in: RoundedRectangle(cornerRadius: Theme.radius(13))).foregroundStyle(Theme.primary)
@@ -460,16 +467,78 @@ struct PlayButtons: View {
     }
 }
 
-/// Server-side sorted album list that loads the next page when the last row appears.
+private struct LibraryRefreshStatus: View {
+    @Environment(LibraryStore.self) private var library
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    private var status: String {
+        if library.isLoading { return String(localized: "Обновление медиатеки…") }
+        let checked = library.lastLibraryRefresh?.formatted(date: .abbreviated, time: .shortened)
+        if library.isOffline || library.lastRefreshFailed {
+            let reason = library.isOffline ? String(localized: "Нет связи с сервером") : String(localized: "Не удалось обновить медиатеку")
+            if let checked { return reason + "\n" + String(localized: "Сохранённая версия от \(checked)") }
+            let saved = library.albums.isEmpty ? String(localized: "Нет сохранённой медиатеки") : String(localized: "Сохранённая медиатека")
+            return reason + "\n" + saved
+        }
+        if let checked { return String(localized: "Обновлено \(checked)") }
+        return library.albums.isEmpty ? String(localized: "Ещё не обновлялось") : String(localized: "Сохранённая медиатека")
+    }
+
+    var body: some View {
+        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout(spacing: 8))
+        layout {
+            Text(status).font(.caption).foregroundStyle(Theme.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityIdentifier("library.refresh.status")
+            Button { Task { await library.refresh() } } label: {
+                Label(String(localized: "Обновить"), systemImage: "arrow.clockwise")
+                    .font(.subheadline.weight(.medium)).fixedSize(horizontal: true, vertical: false).frame(minHeight: 44)
+            }
+            .buttonStyle(.borderless).disabled(library.isLoading)
+            .accessibilityIdentifier("library.refresh.action")
+        }
+    }
+}
+
 struct AlbumBrowser: View {
     let type: String
     var genre: String?
     @Environment(LibraryStore.self) private var library
-    @State private var albums: [Album] = []
-    @State private var hasMore = true
+
+    var body: some View {
+        if type == "newest", library.isConnected {
+            VStack(alignment: .leading, spacing: 12) {
+                LibraryRefreshStatus()
+                // При обновлении состав первой страницы и смещения остальных должны меняться вместе.
+                AlbumPages(type: type, firstPage: library.albums)
+                    .id(library.lastLibraryRefresh)
+            }
+            .task { if !library.isOffline { await library.refresh() } }
+        } else {
+            AlbumPages(type: type, genre: genre)
+        }
+    }
+}
+
+/// Server-side sorted album list that loads the next page when the last row appears.
+private struct AlbumPages: View {
+    let type: String
+    let genre: String?
+    private let usesLibrarySnapshot: Bool
+    @Environment(LibraryStore.self) private var library
+    @State private var albums: [Album]
+    @State private var hasMore: Bool
     @State private var loading = false
     @State private var error: String?
-    private let pageSize = 40
+    private static let pageSize = 40
+
+    init(type: String, genre: String? = nil, firstPage: [Album]? = nil) {
+        self.type = type
+        self.genre = genre
+        usesLibrarySnapshot = firstPage != nil
+        _albums = State(initialValue: firstPage ?? [])
+        _hasMore = State(initialValue: firstPage.map { $0.count == Self.pageSize } ?? true)
+    }
 
     var body: some View {
         Group {
@@ -494,27 +563,27 @@ struct AlbumBrowser: View {
                 Text(error).foregroundStyle(Theme.secondary)
                 Button(String(localized: "Повторить")) { Task { await loadMore() } }
             }
-            if !loading && error == nil && !hasMore && albums.isEmpty {
+            if !loading && error == nil && !hasMore && albums.isEmpty &&
+                !(usesLibrarySnapshot && (library.isLoading || library.lastLibraryRefresh == nil || library.lastRefreshFailed || library.isOffline)) {
                 ContentUnavailableView(String(localized: "Альбомов нет"), systemImage: "square.stack")
             }
         }
-        .task { if albums.isEmpty { await loadMore() } }
+        .task { if !usesLibrarySnapshot && albums.isEmpty { await loadMore() } }
     }
 
     private func loadMore() async {
         guard hasMore, !loading else { return }
+        if usesLibrarySnapshot && library.isOffline { return }
         if library.isDemo { albums = DemoLibrary.albums; hasMore = false; return }
         guard let client = library.client else { hasMore = false; return }
         loading = true; error = nil
         defer { loading = false }
-        var parameters = ["type": type, "size": String(pageSize), "offset": String(albums.count)]
-        if let genre { parameters["genre"] = genre }
         do {
-            let page = try await client.request("getAlbumList2", parameters: parameters).albumList2?.album ?? []
+            let page = try await client.albums(type: type, offset: albums.count, size: Self.pageSize, genre: genre)
             let known = Set(albums.map(\.id))
             albums += page.filter { !known.contains($0.id) }
             // "random" returns a new sample on every call, so paging it would never end.
-            hasMore = page.count == pageSize && type != "random"
+            hasMore = page.count == Self.pageSize && type != "random"
         } catch { self.error = LibraryStore.message(error) }
     }
 }
@@ -900,6 +969,7 @@ struct ArtistDetailView: View {
 
 struct PlaylistDetailView: View {
     let playlist: MusicPlaylist
+    var focusedTrack: PlaybackQueue.PlaylistTrack? = nil
     @Environment(LibraryStore.self) private var library
     @Environment(PlayerStore.self) private var player
     @Environment(\.dismiss) private var dismiss
@@ -913,50 +983,16 @@ struct PlaylistDetailView: View {
     @State private var loading = true
     @State private var confirmDelete = false
     var body: some View {
-        Group {
-        #if targetEnvironment(macCatalyst)
-        ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
-                HStack(alignment: .bottom, spacing: 28) {
-                    Cover(id: playlist.coverArt, size: 200)
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text(playlist.name).font(.system(size: 34, weight: .bold)).lineLimit(3)
-                        Text(String(localized: "Треков: \(songs.count)")).font(.subheadline).foregroundStyle(Theme.secondary)
-                        PlayButtons(songs: playable)
-                        pinControls.frame(maxWidth: 380)
-                    }.frame(maxWidth: .infinity, alignment: .leading)
-                }
-                if loading { ProgressView().frame(maxWidth: .infinity) }
-                if let error { Text(error).foregroundStyle(Theme.secondary) }
-                MacSongTable(songs: songs, remove: offline ? nil : { index in remove(IndexSet(integer: index)) }) { index in
-                    play(at: index)
-                }
-            }.padding(24)
-        }
-        #else
-        List {
-            Section {
-                VStack(spacing: 14) {
-                    Cover(id: playlist.coverArt, size: 180)
-                    Text(playlist.name).font(.title2.bold()).multilineTextAlignment(.center)
-                    Text(String(localized: "Треков: \(songs.count)")).font(.caption).foregroundStyle(Theme.secondary)
-                    PlayButtons(songs: playable)
-                        pinControls
-                }.frame(maxWidth: .infinity).listRowBackground(Color.clear).listRowSeparator(.hidden)
+        let focusRow = focusedTrack?.row(in: songs)
+        ScrollViewReader { proxy in
+            trackList.task(id: focusRow) {
+                guard let focusRow else { return }
+                await Task.yield()
+                guard !Task.isCancelled else { return }
+                proxy.scrollTo(focusRow, anchor: .center)
             }
-            if loading { ProgressView().frame(maxWidth: .infinity).listRowBackground(Color.clear) }
-            if let error { Text(error).foregroundStyle(Theme.secondary).listRowBackground(Color.clear) }
-            ForEach(Array(songs.enumerated()), id: \.offset) { index, song in
-                SongRow(song: song) { play(at: index) }
-                    .disabled(offline && !downloads.isDownloaded(song))
-                    .deleteDisabled(offline)
-                    .listRowBackground(Color.clear).listRowSeparator(.hidden)
-            }
-            .onDelete { offsets in remove(offsets) }
         }
-        .listStyle(.plain).scrollContentBackground(.hidden)
-        #endif
-        }.background(Theme.background)
+        .background(Theme.background)
         .navigationTitle(playlist.name).navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -975,8 +1011,67 @@ struct PlaylistDetailView: View {
                 }
             }
         } message: { Text(String(localized: "Треки останутся в медиатеке.")) }
-        .task(id: playlist.id) { await load() }
+        .task(id: playlist.id) {
+            await load()
+            if let focusedTrack, !Task.isCancelled, error == nil, !cachedOnly, focusedTrack.row(in: songs) == nil {
+                player.show(String(localized: "Трека больше нет в этом плейлисте"))
+            }
+        }
         .refreshable { await load() }
+    }
+
+    @ViewBuilder private var trackList: some View {
+        #if targetEnvironment(macCatalyst)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 24) {
+                HStack(alignment: .bottom, spacing: 28) {
+                    Cover(id: playlist.coverArt, size: 200)
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text(playlist.name).font(.system(size: 34, weight: .bold)).lineLimit(3)
+                        Text(String(localized: "Треков: \(songs.count)")).font(.subheadline).foregroundStyle(Theme.secondary)
+                        PlayButtons(songs: playable, playlistID: playlist.id)
+                        pinControls.frame(maxWidth: 380)
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                }
+                if loading { ProgressView().frame(maxWidth: .infinity) }
+                if let error { Text(error).foregroundStyle(Theme.secondary) }
+                MacSongTable(songs: songs, remove: offline ? nil : { index in remove(IndexSet(integer: index)) }, playlistID: playlist.id) { index in
+                    play(at: index)
+                }
+            }.padding(24)
+        }
+        #else
+        let sourceTrack = player.queue.current?.playlistTrack
+        let isSource = sourceTrack?.playlistID == playlist.id
+        let currentRow = isSource ? sourceTrack?.row(in: songs) : nil
+        List {
+            Section {
+                VStack(alignment: .leading, spacing: 14) {
+                    Cover(id: playlist.coverArt, size: 180).frame(maxWidth: .infinity)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(playlist.name).font(Theme.listeningMono(.title2, weight: .semibold)).fontDesign(nil)
+                            .fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
+                        Text(String(localized: "Треков: \(songs.count)"))
+                            .font(Theme.listeningMono(.caption)).fontDesign(nil).foregroundStyle(Theme.secondary)
+                    }
+                    PlayButtons(songs: playable, playlistID: playlist.id)
+                    pinControls.frame(maxWidth: .infinity)
+                }.frame(maxWidth: .infinity).listRowBackground(Color.clear).listRowSeparator(.hidden)
+            }
+            if loading { ProgressView().frame(maxWidth: .infinity).listRowBackground(Color.clear) }
+            if let error { Text(error).foregroundStyle(Theme.secondary).listRowBackground(Color.clear) }
+            ForEach(Array(songs.enumerated()), id: \.offset) { index, song in
+                SongRow(song: song, isCurrent: isSource ? currentRow == index : nil, titleLineLimit: 2) { play(at: index) }
+                    .disabled(offline && !downloads.isDownloaded(song))
+                    .deleteDisabled(offline)
+                    .listRowBackground(Color.clear).listRowSeparator(.hidden)
+                    .accessibilityIdentifier("playlist.track.\(index)")
+                    .id(index)
+            }
+            .onDelete { offsets in remove(offsets) }
+        }
+        .listStyle(.plain).scrollContentBackground(.hidden)
+        #endif
     }
 
     @ViewBuilder private var pinControls: some View {
@@ -1024,8 +1119,8 @@ struct PlaylistDetailView: View {
         if offline {
             guard downloads.isDownloaded(songs[index]) else { return }
             let position = songs.prefix(index).filter { downloads.isDownloaded($0) }.count
-            player.play(playable, at: position, client: library.client)
-        } else { player.play(songs, at: index, client: library.client) }
+            player.play(playable, at: position, client: library.client, playlistID: playlist.id)
+        } else { player.play(songs, at: index, client: library.client, playlistID: playlist.id) }
     }
 
     private func load() async {
