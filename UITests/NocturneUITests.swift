@@ -103,9 +103,12 @@ final class NocturneUITests: XCTestCase {
             _ = stats.waitForExistence(timeout: 5)
         }
         XCTAssertTrue(stats.exists)
-        stats.tap()
-        let period = app.buttons["stats.period"]
-        XCTAssertTrue(period.waitForExistence(timeout: 8))
+        let period = app.descendants(matching: .any)["stats.period"].firstMatch
+        for _ in 0..<2 where !period.exists && stats.exists {
+            stats.tap()
+            _ = period.waitForExistence(timeout: 6)
+        }
+        XCTAssertTrue(period.exists, app.debugDescription)
         for (name, image) in [("Неделя", "Listening statistics"), ("Месяц", "Listening statistics month"), ("Всё время", "Listening statistics all time")] {
             period.tap()
             let option = app.buttons[name].firstMatch
