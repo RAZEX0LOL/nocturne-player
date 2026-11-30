@@ -2,6 +2,36 @@
   "$comment": "Что нового в каждой версии. Пишется при выпуске: без записи скрипты выпуска версию не опубликуют. Версия = 1.1.<число коммитов>, как номер сборки. kind: new | better | fix. platforms: mac, windows, linux, android, ios; у пункта — если он не для всех платформ версии.",
   "releases": [
     {
+      "version": "1.1.120",
+      "date": "2026-12-01",
+      "platforms": [
+        "ios",
+        "mac"
+      ],
+      "summary": "Исправление пропадающего звука при воспроизведении на Apple",
+      "summary_en": "Fixes for audio dropping out during playback on Apple devices",
+      "changes": [
+        {
+          "kind": "fix",
+          "text": "На iPhone, iPad и в версии для Mac из App Store плеер теперь рассчитывает затухание по звуковой дорожке. Ошибка в длительности трека на сервере больше не обрывает звук посреди записи. Если конец потока известен лишь приблизительно, применяется только плавное начало.",
+          "text_en": "On iPhone, iPad and the Mac App Store version, fades follow the audio track itself. An incorrect duration in the server library no longer cuts the audio off mid-song. Streams with an approximate ending use a fade-in only."
+        },
+        {
+          "kind": "better",
+          "text": "Когда эквалайзер и затухание выключены, плеер передаёт звук напрямую. При включении или выключении эквалайзера сохраняются трек и позиция.",
+          "text_en": "When the equalizer and fades are off, audio plays directly. Turning the equalizer on or off keeps the current track and playback position."
+        },
+        {
+          "kind": "new",
+          "platforms": [
+            "ios"
+          ],
+          "text": "Если звук пропал, открой информацию о текущем треке. Там видны активный выход, системная громкость и громкость плеера. Кнопка «Восстановить звук» заново подключает аудиовыход и сохраняет очередь и позицию.",
+          "text_en": "If audio drops out, open the current track’s information to check the output device, system volume and player volume. Restore Audio reconnects playback and keeps your queue and position."
+        }
+      ]
+    },
+    {
       "version": "1.1.117",
       "date": "2026-11-30",
       "platforms": [
