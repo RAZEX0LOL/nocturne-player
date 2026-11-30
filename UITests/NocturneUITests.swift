@@ -1391,6 +1391,117 @@ final class NocturneUITests: XCTestCase {
     }
 
     /// Без mock-сервера: настоящие аудиоресурсы из Release-сборки должны играть на чистой установке.
+    /// NOCTURNE_TEST_AUDIO_SERVER — мок с треками по 180 секунд, чтобы они не закончились в открытых настройках.
+    @MainActor func testTrackOutputRecoveryKeepsTrackAndPosition() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone)
+        guard let server = ProcessInfo.processInfo.environment["NOCTURNE_TEST_AUDIO_SERVER"] else { throw XCTSkip("Для проверки выхода нужен mock_navidrome.py 180") }
+        let app = XCUIApplication()
+        app.launchArguments = ["--connect", server + "/output-" + UUID().uuidString, "test", "demo", "-AppleLanguages", "(ru)", "-AppleLocale", "ru_RU", "-playback.speed", "1", "-playback.fade", "0", "-appearance.playerRecord", "NO",
+                               "-downloads.prepareQueue", "NO", "-downloads.autoFavorites", "NO"]
+        app.launch()
+        func mark(_ phase: String) {
+            print("NOCTURNE_AUDIO_QA \(Date().timeIntervalSince1970) \(phase)")
+        }
+        let album = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Mock Album")).firstMatch
+        let listen = app.buttons["Слушать"].firstMatch
+        XCTAssertTrue(album.waitForExistence(timeout: 20))
+        for _ in 0..<2 where !listen.exists { album.tap(); _ = listen.waitForExistence(timeout: 5) }
+        XCTAssertTrue(listen.exists)
+        listen.tap()
+        let mini = app.buttons["player.open"]
+        XCTAssertTrue(mini.waitForExistence(timeout: 10))
+        let title = app.staticTexts["player.title"], elapsed = app.staticTexts["player.elapsed"]
+        func openPlayer() {
+            for _ in 0..<3 where !title.exists {
+                if app.buttons["Закрыть"].firstMatch.exists { app.buttons["Закрыть"].firstMatch.tap() }
+                mini.coordinate(withNormalizedOffset: .init(dx: 0.3, dy: 0.5)).tap()
+                _ = title.waitForExistence(timeout: 4)
+            }
+            XCTAssertTrue(title.exists, app.debugDescription)
+        }
+        openPlayer()
+        let toggle = app.buttons["player.toggle"]
+        func position() -> Int {
+            elapsed.label.split(separator: ":").compactMap { Int($0) }.reduce(0) { $0 * 60 + $1 }
+        }
+        func waitForPlayback() {
+            let start = position()
+            let moved = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in position() > start + 1 }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [moved], timeout: 10), .completed)
+        }
+        func restore() {
+            app.buttons["player.more"].tap()
+            app.buttons["Информация о треке"].firstMatch.tap()
+            let repair = app.buttons["track.restore-output"]
+            let done = app.buttons["Готово"].firstMatch
+            XCTAssertTrue(done.waitForExistence(timeout: 8))
+            for _ in 0..<4 where !repair.exists || !repair.isHittable { app.swipeUp() }
+            XCTAssertTrue(repair.isHittable)
+            repair.tap()
+            done.tap()
+            XCTAssertTrue(toggle.waitForExistence(timeout: 6))
+        }
+        XCTAssertTrue(title.waitForExistence(timeout: 8))
+        for index in 1...3 {
+            let changed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "Тестовый трек \(index)"), object: title)
+            XCTAssertEqual(XCTWaiter.wait(for: [changed], timeout: 10), .completed)
+            waitForPlayback()
+            mark("track-\(index)")
+            if index < 3 { app.buttons["player.next"].tap() }
+        }
+        let original = title.label
+        let before = position()
+        restore()
+        mark("restored-playing")
+        XCTAssertEqual(title.label, original)
+        XCTAssertGreaterThanOrEqual(position(), max(0, before - 1))
+        waitForPlayback()
+        toggle.tap()
+        let paused = position()
+        restore()
+        mark("restored-paused")
+        XCTAssertEqual(toggle.label, "Воспроизвести")
+        XCTAssertEqual(title.label, original)
+        XCTAssertEqual(position(), paused, accuracy: 1)
+        toggle.tap()
+        waitForPlayback()
+        mark("resumed")
+        app.buttons["Свернуть плеер"].tap()
+        let gear = app.buttons["Настройки"].firstMatch
+        XCTAssertTrue(gear.waitForExistence(timeout: 8))
+        gear.tap()
+        let chapters = app.buttons["settings.sections"]
+        XCTAssertTrue(chapters.waitForExistence(timeout: 8))
+        chapters.tap()
+        app.buttons["Звук"].firstMatch.tap()
+        app.buttons["settings.equalizer"].tap()
+        let enabled = app.switches["eq.enabled"]
+        XCTAssertTrue(enabled.waitForExistence(timeout: 8))
+        func changeEQ(to expected: String) {
+            if (enabled.value as? String) != expected {
+                let edge = enabled.coordinate(withNormalizedOffset: .init(dx: 1, dy: 0.5))
+                edge.withOffset(.init(dx: -22, dy: 0)).tap()
+            }
+            let changed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", expected), object: enabled)
+            XCTAssertEqual(XCTWaiter.wait(for: [changed], timeout: 6), .completed)
+        }
+        changeEQ(to: "0")
+        mark("eq-off-before")
+        changeEQ(to: "1")
+        mark("eq-on")
+        let onShot = XCTAttachment(screenshot: app.screenshot())
+        onShot.name = "Equalizer during playback"; onShot.lifetime = .keepAlways; add(onShot)
+        changeEQ(to: "0")
+        mark("eq-off")
+        for _ in 0..<2 { app.navigationBars.buttons.element(boundBy: 0).tap() }
+        app.buttons["Готово"].firstMatch.tap()
+        openPlayer()
+        XCTAssertEqual(title.label, original)
+        waitForPlayback()
+        mark("eq-off-playing")
+        toggle.tap()
+    }
+
     @MainActor func testDemoAudioPlayback() throws {
         let app = XCUIApplication()
         app.launchArguments = ["-AppleLanguages", "(ru)", "-AppleLocale", "ru_RU"]

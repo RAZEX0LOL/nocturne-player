@@ -489,6 +489,39 @@
         }
       }
     },
+    "Встроенный динамик": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Built-in speaker" } } }
+    },
+    "Разговорный динамик": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Earpiece" } } }
+    },
+    "Проводные наушники": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Wired headphones" } } }
+    },
+    "Автомобиль": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Car audio" } } }
+    },
+    "Линейный выход": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Line out" } } }
+    },
+    "Другой выход": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Other output" } } }
+    },
+    "Нет активного выхода": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "No active output" } } }
+    },
+    "Системная громкость": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "System volume" } } }
+    },
+    "Громкость плеера": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Player volume" } } }
+    },
+    "Восстановить звук": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Restore sound" } } }
+    },
+    "Вывод звука": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Audio output" } } }
+    },
     "Источник": {
       "localizations": {
         "en": {

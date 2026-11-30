@@ -2,6 +2,7 @@ import Charts
 import SwiftUI
 
 struct EqualizerView: View {
+    @Environment(PlayerStore.self) private var player
     @State private var settings = AudioEffects.shared.settings
     @AppStorage(AudioEffects.presetKey) private var preset = AudioEffects.Preset.flat
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -91,7 +92,9 @@ struct EqualizerView: View {
     }
 
     private func apply(_ change: (inout AudioEffects.Settings) -> Void) {
+        let wasEnabled = AudioEffects.shared.settings.enabled
         AudioEffects.shared.update(change)
         settings = AudioEffects.shared.settings
+        if wasEnabled != settings.enabled { player.refreshAudioEffects() }
     }
 }

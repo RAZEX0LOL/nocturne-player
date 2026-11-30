@@ -68,28 +68,32 @@ final class AudioEffects: Sendable {
 
     /// Микс готовится по реальной аудиодорожке до помещения item в AVQueuePlayer.
     /// Замена audioMix уже играющего item пересобирает аудиотракт и может оставить тихий поток.
-    @MainActor func attach(to item: AVPlayerItem, duration: Double?) async {
-        guard let track = try? await item.asset.loadTracks(withMediaType: .audio).first,
-              !Task.isCancelled else { return }
-        item.audioMix = mix(trackID: track.trackID, duration: duration)
-    }
-
-    private func mix(trackID: CMPersistentTrackID, duration: Double?) -> AVAudioMix {
-        let parameters = AVMutableAudioMixInputParameters()
-        parameters.trackID = trackID
-        parameters.audioTapProcessor = Self.makeTap()
+    @MainActor func attach(to item: AVPlayerItem) async {
+        let equalizer = settings.enabled
         let fade = fadeSeconds
-        if fade > 0, let duration, duration > fade * 3 {
-            let scale: CMTimeScale = 600
-            parameters.setVolumeRamp(fromStartVolume: 0, toEndVolume: 1,
-                                     timeRange: CMTimeRange(start: .zero, duration: CMTime(seconds: fade, preferredTimescale: scale)))
-            parameters.setVolumeRamp(fromStartVolume: 1, toEndVolume: 0,
-                                     timeRange: CMTimeRange(start: CMTime(seconds: duration - fade, preferredTimescale: scale),
-                                                            duration: CMTime(seconds: fade, preferredTimescale: scale)))
+        let wantsFade = fade.isFinite && fade > 0
+        guard equalizer || wantsFade,
+              let track = try? await item.asset.loadTracks(withMediaType: .audio).first,
+              !Task.isCancelled else { return }
+        let parameters = AVMutableAudioMixInputParameters(track: track)
+        if equalizer { parameters.audioTapProcessor = Self.makeTap() }
+        if wantsFade, let range = try? await track.load(.timeRange), range.start.isNumeric,
+           range.duration.isNumeric, range.duration.seconds > fade * 3 {
+            let length = CMTime(seconds: fade, preferredTimescale: 600)
+            parameters.setVolumeRamp(fromStartVolume: 0, toEndVolume: 1, timeRange: CMTimeRange(start: range.start, duration: length))
+            // После конца рампы AVFoundation удерживает ноль. Оценка длительности VBR-потока
+            // может оказаться короче записи, поэтому затухаем только при точном времени носителя.
+            if (try? await item.asset.load(.providesPreciseDurationAndTiming)) == true {
+                parameters.setVolumeRamp(fromStartVolume: 1, toEndVolume: 0,
+                                         timeRange: CMTimeRange(start: range.end - length, duration: length))
+            }
+        } else if parameters.audioTapProcessor == nil {
+            return
         }
+        guard !Task.isCancelled else { return }
         let mix = AVMutableAudioMix()
         mix.inputParameters = [parameters]
-        return mix
+        item.audioMix = mix
     }
 
     private static func makeTap() -> MTAudioProcessingTap? {
@@ -105,7 +109,11 @@ final class AudioEffects: Sendable {
             },
             unprepare: nil,
             process: { tap, frames, _, buffers, framesOut, flagsOut in
-                guard MTAudioProcessingTapGetSourceAudio(tap, frames, buffers, flagsOut, nil, framesOut) == noErr else { return }
+                guard MTAudioProcessingTapGetSourceAudio(tap, frames, buffers, flagsOut, nil, framesOut) == noErr else {
+                    framesOut.pointee = 0
+                    flagsOut.pointee = 0
+                    return
+                }
                 let context = Unmanaged<TapContext>.fromOpaque(MTAudioProcessingTapGetStorage(tap)).takeUnretainedValue()
                 context.process(UnsafeMutableAudioBufferListPointer(buffers), frames: Int(framesOut.pointee))
             })

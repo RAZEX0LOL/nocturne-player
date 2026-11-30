@@ -33,6 +33,7 @@ final class PlayerStore {
     let network = NetworkMonitor.shared
 
     var current: Song? { queue.current?.song }
+    var playbackVolume: Float { player.volume }
 
     func sourcePlaylist(in library: LibraryStore) -> MusicPlaylist? {
         guard let track = queue.current?.playlistTrack else { return nil }
@@ -50,7 +51,7 @@ final class PlayerStore {
         set { queue.repeatMode = newValue; queueDidChange() }
     }
 
-    @ObservationIgnored private let player = AVQueuePlayer()
+    @ObservationIgnored private var player = AVQueuePlayer()
     @ObservationIgnored private var client: NavidromeClient?
     @ObservationIgnored private var currentItem: AVPlayerItem?
     @ObservationIgnored private var preparingItem: AVPlayerItem?
@@ -96,12 +97,7 @@ final class PlayerStore {
     private static let snapshotURL = URL.applicationSupportDirectory.appendingPathComponent("queue.json")
 
     init() {
-        // play() идёт со скоростью defaultRate — сохранённая скорость действует с первого трека.
-        player.defaultRate = PlaybackSettings.speed
-        timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.5, preferredTimescale: 600), queue: .main) { [weak self] time in
-            MainActor.assumeIsolated { self?.tick(time.seconds) }
-        }
-        observations = Self.observePlayer(player, store: self)
+        configurePlayer()
         let center = NotificationCenter.default
         #if !targetEnvironment(macCatalyst)
         // macOS has no AVAudioSession: routing, interruptions and activation are handled by the system.
@@ -113,6 +109,9 @@ final class PlayerStore {
         notifications.append(center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] note in
             let reason = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
             MainActor.assumeIsolated { if reason == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue { self?.pause() } }
+        })
+        notifications.append(center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.mediaServicesReset() }
         })
         #endif
         notifications.append(center.addObserver(forName: AVPlayerItem.failedToPlayToEndTimeNotification, object: nil, queue: .main) { [weak self] note in
@@ -251,8 +250,8 @@ final class PlayerStore {
     func resume() {
         guard current != nil else { return }
         let finished = duration > 0 && elapsed >= duration - 0.5
-        guard let currentItem, currentItem.status != .failed, player.currentItem === currentItem else {
-            startCurrent(at: finished ? 0 : elapsed, autoplay: true, continueListening: !finished)
+        guard player.status != .failed, let currentItem, currentItem.status != .failed, player.currentItem === currentItem else {
+            startCurrent(at: finished ? 0 : elapsed, autoplay: true, reason: finished ? .selection : .resume)
             return
         }
         if finished { listening = nil; listeningEntry = nil; ensureListening(); seek(0) }
@@ -273,7 +272,7 @@ final class PlayerStore {
 
     func advance() {
         guard let position = queue.nextPosition(automatic: false) else { pause(); seek(duration); return }
-        if let next = nextItem, next.position == position, player.items().contains(next.item) {
+        if player.status != .failed, let next = nextItem, next.position == position, player.items().contains(next.item) {
             isPlaying = true
             player.advanceToNextItem()
             activateAndPlay()
@@ -489,10 +488,41 @@ final class PlayerStore {
 
     // MARK: - Items
 
-    private func startCurrent(at time: Double, autoplay: Bool, isRetry: Bool = false, continueListening: Bool = false) {
+    private enum StartReason { case selection, resume, retry, reconfigure }
+
+    private var playbackPosition: Double {
+        guard !isLive else { return 0 }
+        guard let time = currentItem?.currentTime().seconds, time.isFinite, time >= 0 else { return elapsed }
+        return time
+    }
+
+    func restoreAudioOutput() {
+        syncCurrentItem()
+        guard current != nil else { return }
+        let position = playbackPosition
+        let autoplay = isPlaying
+        replacePlayer()
+        #if !targetEnvironment(macCatalyst)
+        if autoplay {
+            // Старая сессия освобождается до повторной активации, не меняя выбранный выход.
+            Self.sessionQueue.async { try? AVAudioSession.sharedInstance().setActive(false) }
+        }
+        #endif
+        startCurrent(at: position, autoplay: autoplay, reason: .reconfigure)
+    }
+
+    func refreshAudioEffects() {
+        syncCurrentItem()
+        guard preparingItem != nil || currentItem != nil else { return }
+        if isLive { prepareNext(); return }
+        startCurrent(at: playbackPosition, autoplay: isPlaying, reason: .reconfigure)
+    }
+
+    private func startCurrent(at time: Double, autoplay: Bool, reason: StartReason = .selection) {
         guard let song = current, let item = makeItem(for: song) else { return }
-        Log.player.notice("Start \(song.id, privacy: .public) at \(time, privacy: .public)s, retry \(isRetry, privacy: .public)")
-        if !isRetry { retryCount = 0 }
+        if player.status == .failed { replacePlayer() }
+        Log.player.notice("Start \(song.id, privacy: .public) at \(time, privacy: .public)s, retry \(reason == .retry, privacy: .public)")
+        if reason != .retry { retryCount = 0 }
         waitingForNetwork = false
         playbackGeneration = UUID()
         preparationTask?.cancel(); nextPreparationTask?.cancel()
@@ -503,13 +533,13 @@ final class PlayerStore {
         duration = song.duration ?? 0
         isPlaying = autoplay
         isBuffering = autoplay
-        if !isRetry && !continueListening {
+        if reason == .selection {
             listening = nil; listeningEntry = nil
         }
-        if !isRetry { artwork = nil; loadArtwork(for: song); reportNowPlaying() }
+        if reason == .selection || reason == .resume { artwork = nil; loadArtwork(for: song); reportNowPlaying() }
         let needsEffects = directStreams[song.id] == nil
         preparationTask = Task { [weak self] in
-            if needsEffects { await AudioEffects.shared.attach(to: item, duration: song.duration) }
+            if needsEffects { await AudioEffects.shared.attach(to: item) }
             guard !Task.isCancelled, let self, self.preparingItem === item else { return }
             self.preparingItem = nil
             self.currentItem = item
@@ -580,7 +610,7 @@ final class PlayerStore {
         guard let item = makeItem(for: entry.song) else { return }
         let needsEffects = directStreams[entry.song.id] == nil
         nextPreparationTask = Task { [weak self] in
-            if needsEffects { await AudioEffects.shared.attach(to: item, duration: entry.song.duration) }
+            if needsEffects { await AudioEffects.shared.attach(to: item) }
             guard !Task.isCancelled, let self, self.currentItem === currentItem,
                   self.queue.nextPosition(automatic: true) == position,
                   self.queue.items.indices.contains(position), self.queue.items[position].id == entry.id,
@@ -655,10 +685,15 @@ final class PlayerStore {
             DownloadStore.shared.prepare(Array(queue.upcoming).map(\.song), currentID: current?.id)
             updateNowPlaying()
             save(force: true)
-        } else if actual == nil, currentItem != nil {
+        } else if actual == nil, let previousItem = currentItem {
+            let lastTime = previousItem.currentTime().seconds
+            if lastTime.isFinite { elapsed = max(elapsed, lastTime) }
+            let itemDuration = previousItem.duration.seconds
+            if itemDuration.isFinite && itemDuration > 0 { duration = itemDuration }
+            let reachedEnd = duration > 0 && elapsed >= duration - min(2, duration / 4)
             currentItem = nil
             // The preloaded item failed or was never created: move on without it.
-            if isPlaying, let position = queue.nextPosition(automatic: true), nextItem == nil, elapsed >= duration - 2 {
+            if isPlaying, let position = queue.nextPosition(automatic: true), nextItem == nil, reachedEnd || duration <= 0 {
                 queue.jump(to: position)
                 startCurrent(at: 0, autoplay: true)
             } else {
@@ -667,7 +702,8 @@ final class PlayerStore {
                 player.pause()
                 isPlaying = false
                 isBuffering = false
-                elapsed = duration
+                // Системный сброс тоже убирает item из очереди посреди трека.
+                if reachedEnd { elapsed = duration }
                 updateNowPlaying()
                 save(force: true)
             }
@@ -709,7 +745,7 @@ final class PlayerStore {
         Task {
             try? await Task.sleep(for: .seconds(delay))
             guard self.currentItem === failedItem else { return }
-            startCurrent(at: position, autoplay: isPlaying, isRetry: true)
+            startCurrent(at: position, autoplay: isPlaying, reason: .retry)
         }
     }
 
@@ -794,7 +830,7 @@ final class PlayerStore {
     }
 
     /// Per-track volume from ReplayGain tags; radio and untagged tracks play at full volume.
-    private func applyReplayGain() {
+    func applyReplayGain() {
         let saved = UserDefaults.standard.string(forKey: PlaybackSettings.replayGainKey).flatMap(ReplayGainMode.init) ?? .off
         let mode = saved.resolved(songs: queue.items.map(\.song), index: queue.position, shuffled: queue.shuffle)
         let gain = current.map { mode.volume(for: $0) } ?? 1
@@ -824,7 +860,7 @@ final class PlayerStore {
         flushPendingScrobbles()
         guard waitingForNetwork, current != nil else { return }
         Log.player.notice("Network restored, resuming at \(self.elapsed, privacy: .public)s")
-        startCurrent(at: elapsed, autoplay: true, isRetry: true)
+        startCurrent(at: elapsed, autoplay: true, reason: .retry)
     }
 
     private func tick(_ seconds: Double) {
@@ -869,16 +905,20 @@ final class PlayerStore {
         if isPlaying { player.play() }
         #else
         let generation = playbackGeneration
+        let item = player.currentItem.map(ObjectIdentifier.init)
         Self.sessionQueue.async { [weak self] in
             var failure: String?
             do {
                 let session = AVAudioSession.sharedInstance()
-                try session.setCategory(.playback, mode: .default, policy: .longFormAudio)
+                if session.category != .playback || session.mode != .default || session.routeSharingPolicy != .longFormAudio {
+                    try session.setCategory(.playback, mode: .default, policy: .longFormAudio)
+                }
                 try session.setActive(true)
             } catch { failure = Log.describe(error) }
             let result = failure
             Task { @MainActor in
-                guard let self, self.playbackGeneration == generation else { return }
+                guard let self, self.playbackGeneration == generation,
+                      self.player.currentItem.map(ObjectIdentifier.init) == item else { return }
                 self.sessionActivated(failure: result)
             }
         }
@@ -886,19 +926,52 @@ final class PlayerStore {
     }
 
     private func sessionActivated(failure: String?) {
+        guard isPlaying else { return }
         guard let failure else {
-            // The user may have paused while the session was activating.
-            if isPlaying { player.play() }
+            player.play()
             return
         }
         Log.player.error("Audio session: \(failure, privacy: .public)")
-        isPlaying = false; isBuffering = false
+        pause()
         error = String(localized: "Не удалось запустить аудио. Попробуй ещё раз.")
-        updateNowPlaying()
-        publishWidget()
     }
 
     // MARK: - Observation (callbacks arrive on arbitrary queues, so closures are built outside the actor)
+
+    private func configurePlayer() {
+        player.defaultRate = PlaybackSettings.speed
+        let owner = ObjectIdentifier(player)
+        timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.5, preferredTimescale: 600), queue: .main) { [weak self] time in
+            MainActor.assumeIsolated {
+                guard let self, ObjectIdentifier(self.player) == owner else { return }
+                self.tick(time.seconds)
+            }
+        }
+        observations = Self.observePlayer(player, store: self)
+    }
+
+    private func replacePlayer() {
+        playbackGeneration = UUID()
+        preparationTask?.cancel()
+        nextPreparationTask?.cancel()
+        observations.removeAll()
+        itemObservations.removeAll()
+        if let timeObserver { player.removeTimeObserver(timeObserver) }
+        player.pause()
+        player.removeAllItems()
+        currentItem = nil; preparingItem = nil; nextItem = nil
+        player = AVQueuePlayer()
+        configurePlayer()
+        applyReplayGain()
+    }
+
+    private func mediaServicesReset() {
+        Log.player.notice("Media services reset; rebuilding player")
+        waitingForNetwork = false
+        replacePlayer()
+        // После сброса системного звука возвращаем позицию, а возобновление оставляем пользователю.
+        pause()
+    }
 
     private func observe(_ item: AVPlayerItem) {
         itemObservations[ObjectIdentifier(item)] = Self.observeStatus(of: item, store: self)
@@ -913,10 +986,14 @@ final class PlayerStore {
     }
 
     private nonisolated static func observePlayer(_ player: AVQueuePlayer, store: PlayerStore) -> [NSKeyValueObservation] {
-        [
+        let owner = ObjectIdentifier(player)
+        return [
             player.observe(\.timeControlStatus, options: [.new]) { [weak store] player, _ in
                 let status = player.timeControlStatus
-                Task { @MainActor in store?.statusChanged(status) }
+                Task { @MainActor in
+                    guard let store, ObjectIdentifier(store.player) == owner else { return }
+                    store.statusChanged(status)
+                }
             },
             player.observe(\.currentItem, options: [.new]) { [weak store] _, _ in
                 Task { @MainActor in store?.syncCurrentItem() }

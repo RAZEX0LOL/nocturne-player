@@ -217,6 +217,8 @@ struct SettingsView: View {
             }
             .task { cacheSize = await ArtworkCache.shared.diskUsage() }
             .onChange(of: limitGB) { Task { await downloads.resumePending() } }
+            .onChange(of: fade) { player.refreshAudioEffects() }
+            .onChange(of: replayGain) { player.applyReplayGain() }
             .onChange(of: library.isConnected) { _, connected in if !connected && !library.isDemo { dismiss() } }
             .sheet(isPresented: $connection) { ConnectionView(isInitial: false, adding: true) }
             .confirmationDialog(String(localized: "Отключить сервер?"), isPresented: $confirmDisconnect, titleVisibility: .visible) {

@@ -1,4 +1,7 @@
 import SwiftUI
+#if !targetEnvironment(macCatalyst)
+import AVFAudio
+#endif
 
 /// Menu items shared by song rows, album headers and the player: queueing, favourites, playlists.
 struct SongActions: View {
@@ -194,6 +197,38 @@ struct Toast: View {
     }
 }
 
+#if !targetEnvironment(macCatalyst)
+@MainActor private struct PlaybackOutputInfo {
+    let outputs = AVAudioSession.sharedInstance().currentRoute.outputs.map(\.portType)
+    let systemVolume = AVAudioSession.sharedInstance().outputVolume
+    let playerVolume: Float
+
+    // В диагностику попадают только типы портов. Имя устройства может содержать имя владельца.
+    private func describe(_ port: AVAudioSession.Port) -> (kind: String, title: String) {
+        switch port {
+        case .builtInSpeaker: ("speaker", String(localized: "Встроенный динамик"))
+        case .builtInReceiver: ("receiver", String(localized: "Разговорный динамик"))
+        case .headphones: ("headphones", String(localized: "Проводные наушники"))
+        case .bluetoothA2DP, .bluetoothHFP, .bluetoothLE: ("bluetooth", "Bluetooth")
+        case .airPlay: ("airplay", "AirPlay")
+        case .usbAudio: ("usb", "USB")
+        case .HDMI: ("hdmi", "HDMI")
+        case .carAudio: ("car", String(localized: "Автомобиль"))
+        case .lineOut: ("line", String(localized: "Линейный выход"))
+        default: ("other", String(localized: "Другой выход"))
+        }
+    }
+
+    var kinds: String { outputs.isEmpty ? "none" : outputs.map { describe($0).kind }.joined(separator: ",") }
+    var title: String { outputs.isEmpty ? String(localized: "Нет активного выхода") : outputs.map { describe($0).title }.joined(separator: ", ") }
+
+    func percentage(_ volume: Float) -> String {
+        if volume > 0 && volume < 0.01 { return "<" + Float(0.01).formatted(.percent) }
+        return volume.formatted(.percent.precision(.fractionLength(0)))
+    }
+}
+#endif
+
 struct SongInformationView: View {
     let song: Song
     var onClose: (() -> Void)? = nil
@@ -231,6 +266,16 @@ struct SongInformationView: View {
             result["playerDurationSeconds"] = String(player.duration)
             result["positionSeconds"] = String(player.elapsed)
             result["playing"] = String(player.isPlaying)
+            result["eqEnabled"] = String(AudioEffects.shared.settings.enabled)
+            result["fadeSeconds"] = String(AudioEffects.shared.fadeSeconds)
+            let gainMode = UserDefaults.standard.string(forKey: PlaybackSettings.replayGainKey).flatMap(ReplayGainMode.init) ?? .off
+            result["replayGainMode"] = gainMode.rawValue
+            #if !targetEnvironment(macCatalyst)
+            let output = PlaybackOutputInfo(playerVolume: player.playbackVolume)
+            result["outputPortTypes"] = output.kinds
+            result["systemVolume"] = String(output.systemVolume)
+            result["playerVolume"] = String(output.playerVolume)
+            #endif
         }
         result["originalFormat"] = song.suffix
         return (try? JSONSerialization.data(withJSONObject: result, options: [.prettyPrinted, .sortedKeys])).flatMap { String(data: $0, encoding: .utf8) } ?? ""
@@ -239,6 +284,23 @@ struct SongInformationView: View {
     var body: some View {
         NavigationStack {
             List {
+                #if !targetEnvironment(macCatalyst)
+                if player.current?.id == song.id {
+                    Section {
+                        TimelineView(.periodic(from: .now, by: 1)) { _ in
+                            let output = PlaybackOutputInfo(playerVolume: player.playbackVolume)
+                            VStack(spacing: 10) {
+                                LabeledContent(String(localized: "Вывод"), value: output.title)
+                                LabeledContent(String(localized: "Системная громкость"), value: output.percentage(output.systemVolume))
+                                LabeledContent(String(localized: "Громкость плеера"), value: output.percentage(output.playerVolume))
+                            }.padding(.vertical, 4)
+                        }
+                        Button { player.restoreAudioOutput() } label: {
+                            Label(String(localized: "Восстановить звук"), systemImage: "speaker.wave.2")
+                        }.accessibilityIdentifier("track.restore-output")
+                    } header: { Text(String(localized: "Вывод звука")) }
+                }
+                #endif
                 ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
                     LabeledContent(row.0, value: row.1).textSelection(.enabled)
                 }
