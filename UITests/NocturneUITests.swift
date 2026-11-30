@@ -1,6 +1,70 @@
 import XCTest
+import CryptoKit
 
 final class NocturneUITests: XCTestCase {
+    @MainActor func testPlaylistListenKeepsOrderAndShuffleIsExplicit() async throws {
+        let name = "Ordered playlist " + UUID().uuidString.prefix(8)
+        let salt = UUID().uuidString
+        let token = Insecure.MD5.hash(data: Data(("demo" + salt).utf8)).map { String(format: "%02x", $0) }.joined()
+        var url = URLComponents(string: "http://127.0.0.1:4533/rest/createPlaylist.view")!
+        url.queryItems = ["u": "test", "t": token, "s": salt, "v": "1.16.1", "c": "PlaylistOrderTest", "f": "json", "name": name]
+            .map { URLQueryItem(name: $0.key, value: $0.value) }
+            + ["t0", "t1", "t2"].map { URLQueryItem(name: "songId", value: $0) }
+        let (_, response) = try await URLSession.shared.data(from: url.url!)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+
+        let app = XCUIApplication()
+        app.launchArguments = ["--connect", "http://127.0.0.1:4533/playlist-order-" + UUID().uuidString, "test", "demo", "-AppleLanguages", "(ru)"]
+        app.launch()
+        XCTAssertTrue(app.staticTexts["Недавно добавлено"].waitForExistence(timeout: 25))
+        // Другие проверки сохраняют очередь в общем моке; тест начинает свой плейлист.
+        if app.buttons["Продолжить"].waitForExistence(timeout: 2) { app.buttons["Закрыть"].firstMatch.tap() }
+        selectTab("Медиатека", in: app)
+        let category = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Плейлисты")).firstMatch
+        XCTAssertTrue(category.waitForExistence(timeout: 10))
+        for _ in 0..<4 where !category.isHittable { app.scrollViews.element(boundBy: 1).swipeLeft() }
+        category.tap()
+        let playlist = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", name)).firstMatch
+        XCTAssertTrue(playlist.waitForExistence(timeout: 10))
+        playlist.tap()
+        let listen = app.buttons["Слушать"]
+        XCTAssertTrue(listen.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Тестовый трек 1")).firstMatch.waitForExistence(timeout: 10))
+        XCTAssertTrue(listen.isEnabled)
+
+        func openPlayer() {
+            XCTAssertTrue(app.buttons["player.open"].waitForExistence(timeout: 10))
+            app.buttons["player.open"].tap()
+            XCTAssertTrue(app.staticTexts["player.title"].waitForExistence(timeout: 10))
+            if app.buttons["player.toggle"].label == "Пауза" { app.buttons["player.toggle"].tap() }
+        }
+        func checkOrdered() {
+            XCTAssertTrue(app.buttons["Перемешивать"].exists, "«Слушать» не должно вызывать соседнюю кнопку перемешивания")
+            XCTAssertFalse(app.buttons["Выключить перемешивание"].exists)
+            for index in 1...3 {
+                let title = app.staticTexts["player.title"]
+                let expected = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "Тестовый трек \(index)"), object: title)
+                XCTAssertEqual(XCTWaiter.wait(for: [expected], timeout: 5), .completed)
+                if index < 3 { app.buttons["player.next"].tap() }
+            }
+        }
+        listen.press(forDuration: 0.15)
+        openPlayer()
+        checkOrdered()
+        app.buttons["Свернуть плеер"].tap()
+        app.buttons["Перемешать"].tap()
+        openPlayer()
+        XCTAssertTrue(app.buttons["Выключить перемешивание"].exists)
+        app.buttons["Свернуть плеер"].tap()
+        listen.press(forDuration: 0.15)
+        openPlayer()
+        checkOrdered()
+        let screenshot = XCTAttachment(screenshot: app.screenshot())
+        screenshot.name = "Playlist ordered playback"
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+    }
+
     override func setUp() {
         super.setUp()
         continueAfterFailure = false

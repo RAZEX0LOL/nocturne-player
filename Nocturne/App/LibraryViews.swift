@@ -314,6 +314,7 @@ struct LibraryView: View {
         }
         ForEach(library.playlists) { playlist in
             NavigationLink { PlaylistDetailView(playlist: playlist) } label: {
+                // На iPad середина широкой строки попадает в Spacer, но тоже должна открывать плейлист.
                 HStack(spacing: 14) {
                     Cover(id: playlist.coverArt, size: 64)
                     VStack(alignment: .leading, spacing: 5) {
@@ -321,7 +322,7 @@ struct LibraryView: View {
                         Text(String(localized: "Треков: \(playlist.songCount ?? 0)")).font(.caption).foregroundStyle(Theme.secondary)
                     }
                     Spacer(); Image(systemName: "chevron.right").font(.caption).foregroundStyle(Theme.secondary)
-                }
+                }.contentShape(Rectangle())
             }.buttonStyle(.plain)
         }
     }
@@ -412,6 +413,8 @@ struct PlayButtons: View {
     @Environment(LibraryStore.self) private var library
     @Environment(PlayerStore.self) private var player
     var body: some View {
+        // В List автоматический стиль объединяет нажатия кнопок одной строки: вместе
+        // со «Слушать» срабатывает «Перемешать». У каждой кнопки должно быть своё действие.
         HStack(spacing: 14) {
             Button { player.play(songs, shuffle: false, client: library.client) } label: {
                 Label(String(localized: "Слушать"), systemImage: "play.fill").fontWeight(.semibold).frame(maxWidth: .infinity).padding(16)
@@ -420,7 +423,7 @@ struct PlayButtons: View {
             Button { player.play(songs, at: songs.indices.randomElement() ?? 0, shuffle: true, client: library.client) } label: {
                 Image(systemName: "shuffle").frame(width: 52, height: 52).background(Theme.surface, in: RoundedRectangle(cornerRadius: Theme.radius(15)))
             }.accessibilityLabel(String(localized: "Перемешать"))
-        }.disabled(songs.isEmpty)
+        }.buttonStyle(.plain).disabled(songs.isEmpty)
     }
 }
 

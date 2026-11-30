@@ -5,6 +5,11 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.platform.app.InstrumentationRegistry
 import android.graphics.Bitmap
 import java.io.File
+import androidx.lifecycle.ViewModelProvider
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 
@@ -20,6 +25,54 @@ class NavigationTest {
         }
     }
     @get:Rule(order = 1) val compose = createAndroidComposeRule<MainActivity>()
+
+    @Test fun playlistListenKeepsOrderAndShuffleIsExplicit() {
+        fun waitText(value: String) {
+            compose.waitUntil(15_000) { compose.onAllNodesWithText(value).fetchSemanticsNodes(atLeastOneRootRequired = false).isNotEmpty() }
+        }
+        waitText(tr("Подключиться"))
+        compose.onNodeWithText(tr("Адрес сервера")).performTextInput("http://10.0.2.2:4533/android-playlist-order")
+        compose.onNodeWithText(tr("Логин")).performTextInput("test")
+        compose.onNodeWithText(tr("Пароль Navidrome")).performTextInput("demo")
+        compose.onNodeWithText(tr("Подключиться")).performClick()
+        waitText(tr("Недавно добавлено"))
+        val model = compose.runOnIdle { ViewModelProvider(compose.activity)[MusicViewModel::class.java] }
+        val name = "Android ordered playlist " + java.util.UUID.randomUUID().toString().take(8)
+        val ids = listOf("t2", "t0", "t1")
+        runBlocking { model.client!!.createPlaylist(name, ids) }
+        compose.waitUntil(15_000) { !model.loading }
+        compose.runOnIdle { model.refresh() }
+        compose.waitUntil(15_000) { model.playlists.any { it.name == name } }
+        compose.onNodeWithTag("tab_1").performClick()
+        compose.onNodeWithText(tr("Плейлисты")).performScrollTo().performClick()
+        waitText(name)
+        compose.onNodeWithText(name).performClick()
+        waitText(tr("Слушать"))
+        repeat(2) { attempt ->
+            compose.onNodeWithText(tr("Слушать")).performScrollTo().performClick()
+            compose.waitUntil(15_000) { model.playback.current?.id == ids.first() && !model.playback.shuffle }
+            compose.runOnIdle {
+                assertFalse(model.playback.shuffle)
+                assertEquals(ids, model.playback.queue.map { it.id })
+                if (model.playback.playing) model.toggle()
+            }
+            for (id in ids.drop(1)) {
+                compose.onNodeWithContentDescription(tr("Следующий трек")).performClick()
+                compose.waitUntil(10_000) { model.playback.current?.id == id }
+            }
+            if (attempt == 0) {
+                compose.onNodeWithText(tr("Перемешать")).performScrollTo().performClick()
+                compose.waitUntil(10_000) { model.playback.shuffle }
+                compose.runOnIdle {
+                    assertTrue(model.playback.shuffle)
+                    assertEquals(ids.sorted(), model.playback.queue.map { it.id }.sorted())
+                }
+            }
+        }
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val screenshot = File(instrumentation.targetContext.getExternalFilesDir(null), "playlist-order.png")
+        screenshot.outputStream().use { instrumentation.uiAutomation.takeScreenshot().compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
 
     @Test fun trackToolsWithMockServer() {
         fun waitText(value: String, timeout: Long = 15_000) {
