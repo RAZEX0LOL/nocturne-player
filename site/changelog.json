@@ -2,6 +2,66 @@
   "$comment": "Что нового в каждой версии. Пишется при выпуске: без записи скрипты выпуска версию не опубликуют. Версия = 1.1.<число коммитов>, как номер сборки. kind: new | better | fix. platforms: mac, windows, linux, android, ios; у пункта — если он не для всех платформ версии.",
   "releases": [
     {
+      "version": "1.1.117",
+      "date": "2026-11-30",
+      "platforms": [
+        "ios",
+        "mac",
+        "windows",
+        "linux",
+        "android"
+      ],
+      "summary": "Три новые палитры, четыре акцента и свой сохранённый стиль",
+      "summary_en": "Three new palettes, four accent colors and a personal style you can save",
+      "changes": [
+        {
+          "kind": "new",
+          "text": "Выбери фон «Полночь», «Хвоя» или «Слива» и подбери к нему акцент. Появились «Лагуна», «Ледник», «Орхидея» и «Малина». Цвета сразу видны в предпросмотре. Для OLED можно оставить фон полностью чёрным.",
+          "text_en": "Choose Midnight, Grove or Plum for the interface, then pair it with an accent. Lagoon, Glacier, Orchid and Raspberry are new. See the combination in a live preview, or keep the background fully black with OLED mode."
+        },
+        {
+          "kind": "new",
+          "text": "Включи повышенный контраст, чтобы лучше различать подписи и границы. Сохрани любимое сочетание цветов, контраста и формы углов в «Мой стиль». К нему можно вернуться после экспериментов с оформлением.",
+          "text_en": "Turn on higher contrast for clearer labels and borders. Save your favorite combination of colors, contrast and corners to My Style and come back to it after trying other looks."
+        },
+        {
+          "kind": "better",
+          "platforms": [
+            "android"
+          ],
+          "text": "В Android-версии настройки собраны в семь разделов. На планшете список разделов и выбранные параметры видны рядом.",
+          "text_en": "Android settings are organized into seven categories. On a tablet, the category list and its controls sit side by side."
+        },
+        {
+          "kind": "better",
+          "platforms": [
+            "mac",
+            "windows",
+            "linux"
+          ],
+          "text": "В настольном приложении настройки разделены на пять вкладок. Между ними можно переключаться стрелками клавиатуры.",
+          "text_en": "Desktop settings are grouped into five tabs. Use the arrow keys to move between them."
+        },
+        {
+          "kind": "new",
+          "platforms": [
+            "ios",
+            "mac"
+          ],
+          "text": "На iPhone, iPad и в версии для Mac из App Store появился поиск по настройкам. В статистике можно выбрать неделю, текущий месяц или всё время. Эквалайзер запоминает ручную кривую, даже если ты временно включишь готовый пресет.",
+          "text_en": "On iPhone, iPad and the Mac App Store version, search for settings by name. View listening stats for the past week, the current month or all time. The equalizer remembers your custom curve when you try another preset."
+        },
+        {
+          "kind": "fix",
+          "platforms": [
+            "android"
+          ],
+          "text": "На Android эквалайзер применяет выбранный пресет к текущему воспроизведению сразу после переключения.",
+          "text_en": "On Android, switching equalizer presets now applies the selected curve to the current audio session."
+        }
+      ]
+    },
+    {
       "version": "1.1.114",
       "date": "2026-11-30",
       "platforms": [
