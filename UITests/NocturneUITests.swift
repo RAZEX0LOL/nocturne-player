@@ -1485,20 +1485,22 @@ final class NocturneUITests: XCTestCase {
             let changed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", expected), object: enabled)
             XCTAssertEqual(XCTWaiter.wait(for: [changed], timeout: 6), .completed)
         }
-        changeEQ(to: "0")
-        mark("eq-off-before")
-        changeEQ(to: "1")
-        mark("eq-on")
-        let onShot = XCTAttachment(screenshot: app.screenshot())
-        onShot.name = "Equalizer during playback"; onShot.lifetime = .keepAlways; add(onShot)
-        changeEQ(to: "0")
-        mark("eq-off")
+        let wasOn = enabled.value as? String == "1"
+        // Два переключения возвращают выделенному симулятору исходный режим.
+        for value in [!wasOn, wasOn] {
+            changeEQ(to: value ? "1" : "0")
+            mark(value ? "eq-on" : "eq-off")
+            let shot = XCTAttachment(screenshot: app.screenshot())
+            shot.name = value ? "Equalizer on" : "Equalizer off"
+            shot.lifetime = .keepAlways
+            add(shot)
+        }
         for _ in 0..<2 { app.navigationBars.buttons.element(boundBy: 0).tap() }
         app.buttons["Готово"].firstMatch.tap()
         openPlayer()
         XCTAssertEqual(title.label, original)
         waitForPlayback()
-        mark("eq-off-playing")
+        mark("after-eq-playing")
         toggle.tap()
     }
 
