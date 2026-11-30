@@ -2,6 +2,36 @@
   "$comment": "Что нового в каждой версии. Пишется при выпуске: без записи скрипты выпуска версию не опубликуют. Версия = 1.1.<число коммитов>, как номер сборки. kind: new | better | fix. platforms: mac, windows, linux, android, ios; у пункта — если он не для всех платформ версии.",
   "releases": [
     {
+      "version": "1.1.109",
+      "date": "2026-11-30",
+      "platforms": [
+        "ios",
+        "mac",
+        "windows",
+        "linux",
+        "android"
+      ],
+      "summary": "Плеер помещается на экране, тексты песен стали крупнее",
+      "summary_en": "A player that fits the screen and more readable lyrics",
+      "changes": [
+        {
+          "kind": "fix",
+          "text": "Размер обложки подстраивается под высоту экрана. На телефоне с обычным размером шрифта кнопки воспроизведения и нижняя панель остаются в пределах экрана. При крупном системном шрифте сохраняется доступ к действиям.",
+          "text_en": "Artwork adapts to the available height. On a phone at the default text size, playback controls and the bottom bar fit on screen. Actions remain accessible at larger text sizes."
+        },
+        {
+          "kind": "better",
+          "text": "В нижней панели плеера доступны текст песни, скорость и выбор аудиовыхода. Варианты вывода зависят от устройства и операционной системы.",
+          "text_en": "Lyrics, playback speed and audio output are available from the bottom of the player. Output options depend on your device and operating system."
+        },
+        {
+          "kind": "better",
+          "text": "Тексты с таймкодами и без них используют одинаковый базовый размер. Сохранены переносы строк и куплеты, в синхронизированном тексте выделяется текущая строка.",
+          "text_en": "Timed and plain lyrics use the same base text size. Line and verse breaks are preserved, and timed lyrics highlight the current line."
+        }
+      ]
+    },
+    {
       "version": "1.1.107",
       "date": "2026-11-30",
       "platforms": [
