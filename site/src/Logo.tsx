@@ -9,7 +9,7 @@ export function Logo({ size = 28 }: { size?: number }) {
         [22, 8, 16],
         [28, 13, 6],
       ].map(([x, y, h]) => (
-        <rect key={x} x={x! - 1.6} y={y} width="3.2" height={h} rx="1.6" fill="#a78bfa" />
+        <rect key={x} x={x! - 1.6} y={y} width="3.2" height={h} rx="1.6" fill="currentColor" />
       ))}
     </svg>
   )
