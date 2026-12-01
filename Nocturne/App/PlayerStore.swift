@@ -19,6 +19,7 @@ final class PlayerStore {
     var outputVolume: Double = 1 {
         didSet { applyReplayGain() }
     }
+    var usesExternalPlayback: Bool { player.isExternalPlaybackActive }
     #endif
     var error: String?
     /// Short confirmation shown as a toast ("Добавлено в очередь").

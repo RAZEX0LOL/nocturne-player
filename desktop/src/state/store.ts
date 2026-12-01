@@ -1584,10 +1584,16 @@ class Store {
       app: 'Nocturne Player', platform: 'Desktop', title: song.title,
       source: current && this.currentSource?.entryId === this.state.queue?.current?.id ? this.currentSource?.source : this.sourceOf(song.id), originalFormat: song.suffix,
       catalogDurationSeconds: song.duration,
-      playerDurationSeconds: current ? this.state.duration : undefined,
-      positionSeconds: current ? this.state.position : undefined,
+      playerDurationSeconds: current && Number.isFinite(this.engine.duration) && this.engine.duration > 0 ? this.engine.duration : undefined,
+      positionSeconds: current ? this.engine.position : undefined,
       playing: current ? this.state.playing : undefined,
+      output: current ? this.engine.outputInfo(song.id) : undefined,
+      replayGainMode: current ? this.state.settings.replayGain : undefined,
     }
+  }
+
+  restoreAudioOutput(song: Song) {
+    if (this.state.queue?.current?.song.id === song.id && this.engine.restoreOutput(song.id)) void this.prepareNext()
   }
 
   async removeDownload(song: Song) {
@@ -1728,7 +1734,7 @@ class Store {
     await this.engine.load(url, song, this.replayGainFor(queue!.position), autoplay)
     if (!current() || this.state.queue !== queue || attempt !== this.loadAttempt) return
     if (from > 0) this.engine.seek(from)
-    this.patch({ position: from, duration: song.duration ?? 0 })
+    this.patch({ position: from, duration: Number.isFinite(this.engine.duration) && this.engine.duration > 0 ? this.engine.duration : song.duration ?? 0 })
     void this.updateNowPlaying(song)
     void this.loadPalette(song)
     void this.prepareNext()

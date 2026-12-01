@@ -12,6 +12,14 @@ data class CollectionTrack(val kind: String, val collectionId: String, val title
         songs.indices.asSequence().filter { songs[it].id == songId }.drop(occurrence).firstOrNull()
 }
 
+/** Оценка длительности контейнера иногда заканчивается раньше самого звука, например у VBR. */
+fun playbackFade(positionMillis: Long, mediaDurationMillis: Long, fadeSeconds: Float): Float {
+    val window = (fadeSeconds * 1000).toLong()
+    if (window <= 0 || mediaDurationMillis / 3 < window || positionMillis >= mediaDurationMillis) return 1f
+    val distance = minOf(positionMillis.coerceAtLeast(0), mediaDurationMillis - positionMillis)
+    return (distance.toFloat() / window).coerceAtMost(1f)
+}
+
 class PlaybackQueue(songs: List<Song>, startAt: Int, shuffle: Boolean, sources: List<CollectionTrack?> = emptyList()) {
     enum class Repeat { off, all, one }
 

@@ -14,24 +14,22 @@ import android.util.Log
 class AudioEffects(context: Context) {
     private val preferences = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
     private var equalizer: Equalizer? = null
+    private var sessionId = 0
 
     fun attach(audioSessionId: Int) {
-        release()
-        if (audioSessionId <= 0) return
-        equalizer = runCatching { Equalizer(0, audioSessionId) }.getOrElse {
-            Log.w("Nocturne", tr("Эквалайзер недоступен на этом устройстве"), it)
-            null
-        }
+        if (sessionId != audioSessionId) release()
+        sessionId = audioSessionId
         apply()
     }
 
     fun apply() {
-        val equalizer = equalizer ?: return
+        // Даже выключенный системный эффект может остаться в тракте устройства.
+        if (!preferences.getBoolean("eq.enabled", false) || sessionId <= 0) {
+            release()
+            return
+        }
         runCatching {
-            // Сервис и окно имеют разное время жизни. Читаем актуальные значения при каждом уведомлении.
-            val enabled = preferences.getBoolean("eq.enabled", false)
-            equalizer.enabled = enabled
-            if (!enabled) return
+            val equalizer = equalizer ?: Equalizer(0, sessionId).also { this.equalizer = it }
             val gains = Settings.readGains(preferences)
             val range = equalizer.bandLevelRange
             for (band in 0 until equalizer.numberOfBands) {
@@ -40,11 +38,18 @@ class AudioEffects(context: Context) {
                 val millibels = (gains[nearest] * 100).toInt()
                 equalizer.setBandLevel(band.toShort(), millibels.coerceIn(range[0].toInt(), range[1].toInt()).toShort())
             }
-        }.onFailure { Log.w("Nocturne", tr("Не удалось применить эквалайзер"), it) }
+            equalizer.enabled = true
+        }.onFailure {
+            release()
+            Log.w("Nocturne", tr("Не удалось применить эквалайзер"), it)
+        }
     }
 
     fun release() {
-        runCatching { equalizer?.release() }
+        val effect = equalizer ?: return
         equalizer = null
+        // У системного эффекта бывают другие наблюдатели: последнее состояние живёт и после release.
+        runCatching { if (effect.hasControl()) effect.enabled = false }
+        runCatching { effect.release() }
     }
 }

@@ -256,21 +256,7 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
         // Итоговая громкость — произведение: затухание × выравнивание ReplayGain × таймер сна.
         // Раньше здесь была только громкость затухания, и ReplayGain на Android не действовал вовсе.
         val level = replayGainVolume() * sleepFactor
-        val fade = settings.fadeSeconds
-        val duration = player.duration.takeIf { it != C.TIME_UNSET && it > 0 } ?: 0L
-        if (fade <= 0f || duration <= 0 || duration < fade * 3000) {
-            if (player.volume != level) player.volume = level
-            return
-        }
-        val position = player.currentPosition.coerceAtLeast(0)
-        val remaining = duration - position
-        val window = (fade * 1000).toLong()
-        val factor = when {
-            position < window -> position.toFloat() / window
-            remaining < window -> remaining.coerceAtLeast(0).toFloat() / window
-            else -> 1f
-        }
-        val volume = factor * level
+        val volume = level * playbackFade(player.currentPosition, player.duration, settings.fadeSeconds)
         if (player.volume != volume) player.volume = volume
     }
 
@@ -898,13 +884,37 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
     }
 
     fun trackDiagnostics(song: Song): String {
-        val current = playback.current?.id == song.id
         return org.json.JSONObject().apply {
             put("app", "Nocturne Player"); put("platform", "Android"); put("version", BuildConfig.VERSION_NAME)
             put("title", song.title); put("source", trackSource(song).name)
             song.duration?.let { put("catalogDurationSeconds", it) }; song.suffix?.let { put("originalFormat", it) }
-            if (current) { put("playerDurationSeconds", playback.duration / 1000.0); put("positionSeconds", playback.position / 1000.0); put("playing", playback.playing) }
+            currentPlayer(song)?.let { player ->
+                val output = audioOutputInfo(getApplication(), player.volume)
+                player.duration.takeIf { it > 0 }?.let { put("playerDurationSeconds", it / 1000.0) }
+                put("positionSeconds", player.currentPosition / 1000.0)
+                put("playing", player.isPlaying)
+                put("outputPortTypes", output.routes.joinToString(",") { it.name })
+                output.systemVolume?.let { put("systemVolume", it.toDouble()) }
+                put("playerVolume", output.playerVolume.toDouble())
+                put("eqEnabled", settings.equalizerEnabled)
+                put("fadeSeconds", settings.fadeSeconds.toDouble())
+                put("replayGainMode", settings.replayGain.name)
+            }
         }.toString(2)
+    }
+
+    private fun currentPlayer(song: Song) = controller?.takeIf { it.currentMediaItem?.mediaId == song.id }
+
+    fun audioOutput(song: Song) = currentPlayer(song)?.let { audioOutputInfo(getApplication(), it.volume) }
+    fun mediaDuration(song: Song) = currentPlayer(song)?.duration?.takeIf { it > 0 }
+
+    fun restoreAudioOutput(song: Song) {
+        val player = currentPlayer(song) ?: return
+        val resume = player.playWhenReady && player.playbackState != Player.STATE_ENDED
+        // В Media3 stop освобождает аудиорендерер и сохраняет текущий элемент, позицию и очередь.
+        player.stop()
+        player.playWhenReady = resume
+        player.prepare()
     }
 
     fun isAutomatic(song: Song) = downloads.isAutomatic(song.id)

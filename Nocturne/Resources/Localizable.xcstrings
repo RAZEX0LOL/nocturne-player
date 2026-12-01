@@ -492,6 +492,9 @@
     "Встроенный динамик": {
       "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Built-in speaker" } } }
     },
+    "Встроенный выход": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Built-in output" } } }
+    },
     "Разговорный динамик": {
       "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Earpiece" } } }
     },
@@ -512,6 +515,9 @@
     },
     "Системная громкость": {
       "localizations": { "en": { "stringUnit": { "state": "translated", "value": "System volume" } } }
+    },
+    "Громкость приложения": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "App volume" } } }
     },
     "Громкость плеера": {
       "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Player volume" } } }

@@ -25,6 +25,8 @@ class Deck {
   readonly element = new Audio()
   /** Чей трек уже загружен в элемент; адрес потока каждый раз новый, поэтому помним id. */
   songID?: string
+  sourceURL?: string
+  resumeAt = 0
   /** Своя громкость в Web Audio: выравнивание ReplayGain и кроссфейд, до общего эквалайзера. */
   level?: GainNode
   /** Громкость этого трека после выравнивания. */
@@ -48,9 +50,11 @@ class Deck {
 
   get fetching() { return !!this.request }
 
-  hold(songID: string, url: string) {
+  hold(songID: string, url: string, resumeAt = 0) {
     this.clearLocalSource()
     this.songID = songID
+    this.sourceURL = url
+    this.resumeAt = resumeAt
     if (platformName === 'linux' && url.startsWith('asset://localhost/')) {
       // WebKitGTK загружает asset: через Tauri, но GStreamer не открывает этот протокол как src аудио.
       if (this.element.hasAttribute('src')) {
@@ -108,6 +112,8 @@ class Deck {
 
   release() {
     this.songID = undefined
+    this.sourceURL = undefined
+    this.resumeAt = 0
     this.element.pause()
     this.element.removeAttribute('src')
     this.element.load()
@@ -148,7 +154,7 @@ export function transitionPlan(fadeSeconds: number, duration: number, remaining:
  * второй элемент запускается заранее — с кроссфейдом или встык, без паузы между треками.
  */
 export class AudioEngine {
-  private readonly decks = [new Deck(), new Deck(), new Deck(false)]
+  private decks = [new Deck(), new Deck(), new Deck(false)]
   private active = 0
   private context?: AudioContext
   private filters: BiquadFilterNode[] = []
@@ -156,8 +162,7 @@ export class AudioEngine {
   private fadeSeconds = 0
   /** Идёт переход: уходящий элемент ещё звучит (затихает), новый уже играет. */
   private transition?: { from: number; timer: ReturnType<typeof setTimeout> }
-  /** Затухание в конце очереди уже запущено — следующего трека нет. */
-  private fadingOut = false
+  private startingTransition?: { deck: Deck }
   private clock?: ReturnType<typeof setInterval>
 
   /** За сколько секунд до конца ставить точный таймер стыка. */
@@ -192,9 +197,16 @@ export class AudioEngine {
 
   /** События интересны только от играющего элемента: второй в это время молча качает следующий трек. */
   private listen(deck: Deck, index: number) {
-    const mine = () => this.active === index
+    const mine = () => this.deck === deck
     const element = deck.element
+    element.addEventListener('loadedmetadata', () => {
+      if (deck.resumeAt > 0) {
+        element.currentTime = Number.isFinite(element.duration) ? Math.min(deck.resumeAt, element.duration) : deck.resumeAt
+        deck.resumeAt = 0
+      }
+    })
     element.addEventListener('ended', () => {
+      if (this.decks[index] !== deck || !element.ended) return
       // Уходящий элемент доиграл под новым — отпускаем его, переход закончен.
       if (this.transition?.from === index) return this.finishTransition()
       if (mine()) this.onEnded?.()
@@ -212,7 +224,7 @@ export class AudioEngine {
       if (!mine()) return
       // Движок окна может сам остановить звук — например, когда окно свернули. Музыка при этом
       // должна продолжаться, поэтому чужую паузу снимаем сразу же.
-      if (!element.hasAttribute('src')) return
+      if (!element.hasAttribute('src') || !element.paused) return
       if (!this.pausedOnPurpose && !element.ended) {
         debugLog('unexpected pause, resuming')
         void element.play().catch(() => this.onStateChange?.(false, false))
@@ -281,7 +293,12 @@ export class AudioEngine {
       context.createMediaElementSource(deck.element).connect(deck.level)
       deck.level.connect(this.filters[0]!)
     }
-    context.onstatechange = () => debugLog(`context ${context.state}`)
+    context.onstatechange = () => {
+      debugLog(`context ${context.state}`)
+      if (!this.pausedOnPurpose && this.active !== AudioEngine.RADIO && context.state !== 'running' && context.state !== 'closed') {
+        void context.resume().catch(() => {})
+      }
+    }
     this.context = context
     this.applyEq()
   }
@@ -293,7 +310,6 @@ export class AudioEngine {
       return
     }
     this.finishTransition()
-    this.fadingOut = false
     this.pausedOnPurpose = true
     const radio = song.id.startsWith('radio:')
     if (radio || this.active === AudioEngine.RADIO) {
@@ -330,43 +346,56 @@ export class AudioEngine {
 
   private tick() {
     const element = this.element
-    if (!this.context || this.active === AudioEngine.RADIO || element.paused || this.transition) return
+    if (this.context?.state !== 'running' || this.active === AudioEngine.RADIO || element.paused || this.transition || this.startingTransition) return
     const duration = element.duration
     if (!Number.isFinite(duration) || duration <= 0) return
-    const remaining = duration - element.currentTime
+    const remaining = (duration - element.currentTime) / this.rate
     const spare = this.spare
     const ready = !!spare.songID && spare.element.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA
-    if (ready && this.canAdvance?.(spare.songID!) !== false) {
-      if (this.seamTimer) return
-      const plan = transitionPlan(this.fadeSeconds, duration, remaining)
-      if (!plan) return
-      if (plan.delay === 0) this.startTransition(plan.overlap)
-      else {
-        this.seamTimer = setTimeout(() => {
-          this.seamTimer = undefined
-          if (!this.element.paused && !this.transition) this.startTransition(plan.overlap)
-        }, plan.delay * 1000)
-      }
+    if (!ready || this.canAdvance?.(spare.songID!) === false || this.seamTimer) return
+    const plan = transitionPlan(this.fadeSeconds, duration / this.rate, remaining)
+    if (!plan) return
+    if (plan.delay === 0) {
+      void this.startTransition(plan.overlap)
       return
     }
-    // Дальше играть нечего — с плавными переходами конец очереди затихает, а не обрывается.
-    if (!spare.songID && this.fadeSeconds > 0 && !this.fadingOut && remaining <= Math.min(this.fadeSeconds, duration / 3)) {
-      this.fadingOut = true
-      this.rampLevel(this.deck, crossfadeCurve(64, false, this.deck.level?.gain.value ?? 1), remaining)
-    }
+    this.seamTimer = setTimeout(() => {
+      this.seamTimer = undefined
+      const secondsLeft = (element.duration - element.currentTime) / this.rate
+      if (this.context?.state === 'running' && !element.paused && secondsLeft <= AudioEngine.GAPLESS_WINDOW &&
+          spare.songID && this.canAdvance?.(spare.songID) !== false) void this.startTransition(plan.overlap)
+    }, plan.delay * 1000)
   }
 
   /** Запускает подготовленный трек с кроссфейдом длиной `overlap` секунд (на стыке — микрокроссфейд). */
-  private startTransition(overlap: number) {
+  private async startTransition(overlap: number) {
     const from = this.active
     const outgoing = this.deck
     const incoming = this.spare
-    debugLog(`transition ${overlap ? `crossfade ${overlap.toFixed(1)}s` : 'gapless'} → deck ${1 - from}`)
     incoming.element.currentTime = 0
     this.setLevel(incoming, 0)
+    const attempt = { deck: incoming }
+    this.startingTransition = attempt
+    try {
+      await incoming.element.play()
+    } catch {
+      if (this.startingTransition === attempt) {
+        this.startingTransition = undefined
+        incoming.release()
+      }
+      return
+    }
+    if (this.startingTransition !== attempt) return
+    this.startingTransition = undefined
+    if (!incoming.songID || this.canAdvance?.(incoming.songID) === false) {
+      incoming.element.pause()
+      return
+    }
+    // Уходящий трек сохраняет громкость до подтверждения запуска следующего.
+    overlap = Math.min(overlap, Math.max((outgoing.element.duration - outgoing.element.currentTime) / this.rate, AudioEngine.SEAM))
+    debugLog(`transition ${overlap.toFixed(2)}s → deck ${1 - from}`)
     this.rampLevel(incoming, crossfadeCurve(64, true, incoming.trackVolume), overlap)
     this.rampLevel(outgoing, crossfadeCurve(64, false, outgoing.level?.gain.value ?? outgoing.trackVolume), overlap)
-    void incoming.element.play().catch(() => this.onError?.(t('Не удалось начать воспроизведение.')))
     this.active = 1 - from
     if (import.meta.env.DEV) (window as any).__transitions = [...((window as any).__transitions ?? []), { at: performance.now(), overlap, outgoingLeft: outgoing.element.duration - outgoing.element.currentTime }]
     // Уходящий отпускается, когда доиграет; таймер — на случай, если «ended» не придёт.
@@ -375,9 +404,15 @@ export class AudioEngine {
     this.onAdvance?.()
   }
 
-  private finishTransition() {
+  private cancelTransitionStart() {
     clearTimeout(this.seamTimer)
     this.seamTimer = undefined
+    this.startingTransition?.deck.element.pause()
+    this.startingTransition = undefined
+  }
+
+  private finishTransition() {
+    this.cancelTransitionStart()
     const transition = this.transition
     if (!transition) return
     this.transition = undefined
@@ -391,16 +426,16 @@ export class AudioEngine {
   private setLevel(deck: Deck, value: number) {
     const level = deck.level
     if (!level || !this.context) return
-    level.gain.cancelScheduledValues(this.context.currentTime)
-    level.gain.value = value
+    level.gain.cancelScheduledValues(0)
+    level.gain.setValueAtTime(value, this.context.currentTime)
   }
 
   private rampLevel(deck: Deck, curve: Float32Array<ArrayBuffer>, seconds: number) {
     const level = deck.level
     if (!level || !this.context) return
     const now = this.context.currentTime
-    level.gain.cancelScheduledValues(now)
-    level.gain.value = curve[0]!
+    level.gain.cancelScheduledValues(0)
+    level.gain.setValueAtTime(curve[0]!, now)
     level.gain.setValueCurveAtTime(curve, now + 0.005, Math.max(seconds, 0.05))
   }
 
@@ -411,6 +446,7 @@ export class AudioEngine {
   forget(songID: string) {
     for (const deck of this.decks) {
       if (deck.songID !== songID) continue
+      if (deck === this.startingTransition?.deck) this.cancelTransitionStart()
       if (deck === this.deck) this.pausedOnPurpose = true
       deck.release()
     }
@@ -429,11 +465,13 @@ export class AudioEngine {
     // Громкость по ReplayGain известна заранее — кроссфейд нарастает сразу к нужному уровню.
     this.spare.trackVolume = replayGainVolume(mode, song)
     if (this.spare.songID === song.id || this.deck.songID === song.id) return
+    this.cancelTransitionStart()
     debugLog(`prepare next in deck ${1 - this.active}`)
     this.spare.hold(song.id, url)
   }
 
   clearPrepared() {
+    this.cancelTransitionStart()
     this.pendingPrepare = undefined
     if (!this.transition && this.spare.songID) this.spare.release()
   }
@@ -447,15 +485,65 @@ export class AudioEngine {
     this.active = 0
   }
 
+  outputInfo(songID: string) {
+    if (this.deck.songID !== songID) return undefined
+    const direct = this.active === AudioEngine.RADIO
+    return {
+      route: 'system-default', path: direct ? 'direct' : 'web-audio',
+      contextState: direct ? undefined : this.context?.state,
+      playerVolume: this.element.muted ? 0 : this.element.volume,
+      eqEnabled: !direct && this.eq.enabled, fadeSeconds: direct ? 0 : this.fadeSeconds,
+    }
+  }
+
+  restoreOutput(songID: string) {
+    const { sourceURL, trackVolume } = this.deck
+    if (this.deck.songID !== songID || !sourceURL) return false
+    const autoplay = !this.pausedOnPurpose && !this.element.ended
+    const radio = this.active === AudioEngine.RADIO
+    const position = radio ? 0 : this.position
+    // Узел MediaElementSource связан с одним элементом навсегда. Для нового графа нужны новые элементы.
+    const previousDecks = this.decks
+    this.stopClock()
+    this.pendingPrepare = undefined
+    this.finishTransition()
+    this.decks = [new Deck(), new Deck(), new Deck(false)]
+    this.active = radio ? AudioEngine.RADIO : 0
+    previousDecks.forEach(deck => deck.release())
+    if (this.context) {
+      this.context.onstatechange = null
+      void this.context.close().catch(() => {})
+    }
+    this.context = undefined
+    this.filters = []
+    this.analyser = undefined
+    this.decks.forEach((deck, index) => this.listen(deck, index))
+    this.setVolume(this.volume)
+    this.setRate(this.rate)
+    this.deck.trackVolume = trackVolume
+    this.deck.hold(songID, sourceURL, position)
+    this.pausedOnPurpose = !autoplay
+    if (autoplay) void this.play()
+    return true
+  }
+
   async play() {
     const deck = this.deck
     const songID = deck.songID
     const ready = deck.readyForPlay()
     this.pausedOnPurpose = false
-    this.ensureGraph()
-    this.startClock()
+    if (this.active === AudioEngine.RADIO) this.stopClock()
+    else {
+      this.ensureGraph()
+      this.startClock()
+    }
     if (ready && deck.fetching) this.onStateChange?.(true, true)
-    if (this.context?.state === 'suspended') await this.context.resume()
+    if (this.active !== AudioEngine.RADIO && this.context && this.context.state !== 'running') {
+      try { await this.context.resume() } catch {
+        if (deck === this.deck && !this.pausedOnPurpose) this.onError?.(t('Не удалось начать воспроизведение.'))
+        return
+      }
+    }
     const loaded = ready ? await ready : true
     if (this.pausedOnPurpose || deck !== this.deck || deck.songID !== songID || deck.ready !== ready) return
     if (!loaded) {
@@ -477,6 +565,7 @@ export class AudioEngine {
     this.pausedOnPurpose = true
     // Пауза посреди кроссфейда — уходящий трек больше не нужен, иначе он доиграл бы в тишине паузы.
     this.finishTransition()
+    this.setLevel(this.deck, this.deck.trackVolume)
     this.stopClock()
     this.element.pause()
     if (this.deck.fetching) this.onStateChange?.(false, false)
@@ -484,16 +573,14 @@ export class AudioEngine {
 
   seek(position: number) {
     if (!Number.isFinite(position)) return
-    // Перемотали назад из затухания в конце очереди — громкость возвращается.
-    if (this.fadingOut) {
-      this.fadingOut = false
-      this.setLevel(this.deck, this.deck.trackVolume)
-    }
-    this.element.currentTime = position
+    this.finishTransition()
+    this.setLevel(this.deck, this.deck.trackVolume)
+    if (this.element.readyState === HTMLMediaElement.HAVE_NOTHING) this.deck.resumeAt = position
+    else this.element.currentTime = position
   }
 
   get position() {
-    return this.element.currentTime
+    return this.deck.resumeAt || this.element.currentTime
   }
 
   get duration() {

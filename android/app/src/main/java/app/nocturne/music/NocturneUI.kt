@@ -1442,6 +1442,15 @@ private fun coverSource(id: String?, client: NavidromeClient?, saved: Map<String
 @Composable private fun SongInformationDialog(song: Song, vm: MusicViewModel, close: () -> Unit) {
     val context = LocalContext.current
     var copied by remember { mutableStateOf(false) }
+    val current = vm.playback.current?.id == song.id
+    val output by produceState<AudioOutputInfo?>(null, current, song.id) {
+        if (!current) value = null
+        else while (true) {
+            value = vm.audioOutput(song)
+            kotlinx.coroutines.delay(750)
+        }
+    }
+    fun percent(value: Float?) = value?.let { java.text.NumberFormat.getPercentInstance(appLocale()).format(it) } ?: "—"
     val source = when (vm.trackSource(song)) { SourceKind.local -> tr("Локальный файл"); SourceKind.download -> tr("Скачанная копия"); else -> tr("Сервер") }
     val rows = listOf(
         tr("Название") to song.title, tr("Исполнитель") to tr(song.artist), tr("Источник") to source,
@@ -1450,9 +1459,20 @@ private fun coverSource(id: String?, client: NavidromeClient?, saved: Map<String
         tr("Битрейт оригинала") to (song.bitRate?.let { "$it kbps" } ?: "—"),
         tr("Частота оригинала") to (song.samplingRate?.let { "$it Hz" } ?: "—"),
         tr("Размер оригинала") to (song.size?.let { android.text.format.Formatter.formatFileSize(context, it) } ?: "—"),
-    ) + if (vm.playback.current?.id == song.id) listOf(tr("Длительность в плеере") to timeLabel(vm.playback.duration)) else emptyList()
+    ) + if (current) listOf(tr("Длительность в плеере") to (vm.mediaDuration(song)?.let(::timeLabel) ?: "—")) else emptyList()
     AlertDialog(onDismissRequest = close, title = { Text(tr("Информация о треке")) }, text = {
         Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (current) output?.let { info ->
+                Text(tr("Аудиовыход"), style = MaterialTheme.typography.titleMedium)
+                Text(info.routes.joinToString(", ") { tr(it.label) })
+                listOf(tr("Системная громкость") to percent(info.systemVolume), tr("Громкость плеера") to percent(info.playerVolume)).forEach { (label, value) ->
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(label, Modifier.weight(1f)); Text(value)
+                    }
+                }
+                OutlinedButton(onClick = { vm.restoreAudioOutput(song) }, modifier = Modifier.testTag("restore_audio")) { Text(tr("Восстановить звук")) }
+                HorizontalDivider()
+            }
             rows.forEach { (label, value) -> Column { Text(label, color = Muted, style = MaterialTheme.typography.labelMedium); Text(value) } }
             if (!isLocalId(song.id) && !song.id.startsWith("radio:") && vm.client != null && !vm.offline) {
                 TextButton(onClick = { vm.repairTrack(song); close() }, enabled = vm.repairingSongID == null) { Text(tr("Перескачать и перезапустить")) }

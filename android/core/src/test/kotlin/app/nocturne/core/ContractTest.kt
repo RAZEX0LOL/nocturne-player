@@ -11,6 +11,16 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
  * Те же файлы исполняют iOS и десктоп, поэтому расхождение видно как одинаково названный провал.
  */
 class ContractTest {
+    @Test fun fadeEndsWithTheMediaWindowWithoutMutingPlaybackBeyondIt() {
+        assertEquals(1f, playbackFade(8_200, -1, 2f))
+        assertEquals(1f, playbackFade(8_200, 24_000, 2f))
+        assertEquals(.5f, playbackFade(23_000, 24_000, 2f))
+        assertEquals(1f, playbackFade(24_000, 24_000, 2f))
+        assertEquals(1f, playbackFade(25_000, 24_000, 2f))
+        assertEquals(.5f, playbackFade(1_000, 24_000, 2f))
+        assertEquals(1f, playbackFade(1_000, 4_000, 2f))
+    }
+
     private val casesFolder = generateSequence(File(".").absoluteFile) { it.parentFile }
         .map { File(it, "shared/cases") }.first { it.isDirectory }
 

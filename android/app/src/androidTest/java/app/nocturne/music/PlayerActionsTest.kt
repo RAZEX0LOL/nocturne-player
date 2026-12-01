@@ -59,10 +59,10 @@ class PlayerActionsTest {
         }
     }
 
-    private fun source(collection: Boolean = false): MockWebServer {
+    private fun source(collection: Boolean = false, catalogSeconds: Int = 24): MockWebServer {
         val album = """{"id":"album","name":"Параллели","artist":"Свет внутри","coverArt":"art","songCount":2,"year":2025}"""
         val songs = listOf("Первый свет", "Между нами").mapIndexed { index, title ->
-            """{"id":"t$index","title":"$title","artist":"Свет внутри","album":"Параллели","albumId":"album","coverArt":"art","duration":24,"track":${index+1},"suffix":"m4a"}"""
+            """{"id":"t$index","title":"$title","artist":"Свет внутри","album":"Параллели","albumId":"album","coverArt":"art","duration":$catalogSeconds,"track":${index+1},"suffix":"m4a"}"""
         }.joinToString(",")
         val artists = listOf("Glass House", "North Relay", "Тихие часы")
         val moreAlbums = listOf("Стекло и дождь", "Ночная линия", "До рассвета").mapIndexed { index, title ->
@@ -213,6 +213,82 @@ class PlayerActionsTest {
                 files.forEach { it.delete() }
                 directory.delete()
                 compose.runOnIdle { model.rescan() }
+            }
+        }
+    }
+
+    @Test fun recoverOutputPreservesPlaybackAndPauseWithShortCatalogDuration() {
+        source(catalogSeconds = 8).use { server ->
+            val endpoint = server.url("/").toString()
+            val model = compose.runOnIdle { ViewModelProvider(compose.activity)[MusicViewModel::class.java] }
+            val oldSpeed = model.settings.speed
+            val oldFade = model.settings.fadeSeconds
+            val oldLanguage = model.settings.language
+            val oldEq = model.settings.equalizerEnabled
+            try {
+                compose.runOnIdle {
+                    model.settings.chooseLanguage(AppLanguage.ru)
+                    model.settings.chooseFadeSeconds(2f)
+                    model.settings.enableEqualizer(false)
+                    model.setSpeed(1f)
+                    model.showConnect()
+                    model.connect(endpoint, "test", "demo") {}
+                }
+                compose.waitUntil(90_000) { model.albums.firstOrNull()?.id == "album" && !model.loading }
+                compose.onNodeWithTag("featured_play").performClick()
+                compose.waitUntil(20_000) { model.playback.playing && model.playback.duration > 23_000 }
+                val song = requireNotNull(model.playback.current)
+                val queue = model.playback.queue
+                assertEquals(8.0, song.duration!!, .001)
+                compose.onNodeWithTag("mini_player").performClick()
+                compose.onNode(hasContentDescription("Действия с треком") and hasAnyAncestor(hasTestTag("player_header"))).performClick()
+                compose.onNodeWithText("Информация о треке").performClick()
+                compose.onNodeWithTag("restore_audio").assertIsDisplayed()
+                compose.runOnIdle { model.seek(9_000) }
+                compose.waitUntil(12_000) { model.playback.position in 9_250..17_000 }
+                val diagnostics = compose.runOnIdle { org.json.JSONObject(model.trackDiagnostics(song)) }
+                assertEquals(8.0, diagnostics.getDouble("catalogDurationSeconds"), .001)
+                assertTrue(diagnostics.getDouble("playerDurationSeconds") in 23.0..25.0)
+                assertTrue(diagnostics.getDouble("playerVolume") > .9)
+                assertTrue(diagnostics.getDouble("systemVolume") in 0.0..1.0)
+                assertTrue(diagnostics.getString("outputPortTypes").isNotBlank())
+                screenshot("recover-output")
+                android.util.Log.i("OutputRecoveryTest", "playing past catalog duration")
+                val before = model.playback.position
+                compose.onNodeWithTag("restore_audio").performClick()
+                compose.waitUntil(12_000) { model.playback.playing && model.playback.position > before + 2_500 }
+                assertEquals(song, model.playback.current)
+                assertEquals(queue, model.playback.queue)
+                compose.runOnIdle { model.next() }
+                android.util.Log.i("OutputRecoveryTest", "next track")
+                compose.waitUntil(12_000) { model.playback.current?.id == "t1" && model.playback.playing && model.playback.position in 2_000..10_000 }
+                val second = requireNotNull(model.playback.current)
+                compose.runOnIdle {
+                    model.toggle()
+                    model.seek(11_000)
+                    model.settings.enableEqualizer(true)
+                }
+                compose.waitUntil(8_000) { !model.playback.playing && model.playback.position in 10_900..11_100 }
+                val paused = model.playback.position
+                android.util.Log.i("OutputRecoveryTest", "paused recovery")
+                compose.onNodeWithTag("restore_audio").performClick()
+                compose.waitUntil(10_000) { compose.runOnUiThread { (model.mediaDuration(second) ?: 0) > 23_000 } }
+                SystemClock.sleep(1_500)
+                assertFalse(model.playback.playing)
+                assertEquals(paused.toDouble(), model.playback.position.toDouble(), 100.0)
+                assertEquals(queue, model.playback.queue)
+                assertEquals(1, model.playback.index)
+                compose.runOnIdle { model.toggle() }
+                android.util.Log.i("OutputRecoveryTest", "resumed")
+                compose.waitUntil(10_000) { model.playback.playing && model.playback.position > paused + 2_500 }
+            } finally {
+                compose.runOnIdle {
+                    model.setSpeed(oldSpeed)
+                    model.settings.chooseFadeSeconds(oldFade)
+                    model.settings.enableEqualizer(oldEq)
+                    model.settings.chooseLanguage(oldLanguage)
+                    model.disconnect()
+                }
             }
         }
     }

@@ -1,6 +1,7 @@
 import SwiftUI
-#if !targetEnvironment(macCatalyst)
 import AVFAudio
+#if targetEnvironment(macCatalyst)
+import CoreAudio
 #endif
 
 /// Menu items shared by song rows, album headers and the player: queueing, favourites, playlists.
@@ -197,14 +198,72 @@ struct Toast: View {
     }
 }
 
-#if !targetEnvironment(macCatalyst)
 @MainActor private struct PlaybackOutputInfo {
-    let outputs = AVAudioSession.sharedInstance().currentRoute.outputs.map(\.portType)
-    let systemVolume = AVAudioSession.sharedInstance().outputVolume
+    let kinds: String
+    let title: String
+    let systemVolume: Float?
     let playerVolume: Float
 
+    init(_ player: PlayerStore) {
+        playerVolume = player.playbackVolume
+        let session = AVAudioSession.sharedInstance()
+        var ports = session.currentRoute.outputs.map { Self.describe($0.portType) }
+        #if targetEnvironment(macCatalyst)
+        if player.usesExternalPlayback || ports.contains(where: { $0.kind == "airplay" }) {
+            ports = [("airplay", "AirPlay")]
+            systemVolume = nil
+        } else if let device = Self.macOutputDevice {
+            if let transport = Self.read(device, kAudioDevicePropertyTransportType, kAudioObjectPropertyScopeGlobal) {
+                switch transport {
+                case kAudioDeviceTransportTypeBuiltIn:
+                    if !ports.contains(where: { ["speaker", "headphones", "line"].contains($0.kind) }) {
+                        ports = [("builtin", String(localized: "Встроенный выход"))]
+                    }
+                case kAudioDeviceTransportTypeHDMI: ports = [("hdmi", "HDMI")]
+                case kAudioDeviceTransportTypeDisplayPort: ports = [("displayport", "DisplayPort")]
+                case kAudioDeviceTransportTypeBluetooth, kAudioDeviceTransportTypeBluetoothLE: ports = [("bluetooth", "Bluetooth")]
+                case kAudioDeviceTransportTypeAirPlay: ports = [("airplay", "AirPlay")]
+                case kAudioDeviceTransportTypeUSB: ports = [("usb", "USB")]
+                default: break
+                }
+            }
+            systemVolume = Self.macSystemVolume(device)
+        } else {
+            systemVolume = nil
+        }
+        #else
+        systemVolume = session.outputVolume
+        #endif
+        kinds = ports.isEmpty ? "none" : ports.map(\.kind).joined(separator: ",")
+        title = ports.isEmpty ? String(localized: "Нет активного выхода") : ports.map(\.title).joined(separator: ", ")
+    }
+
+    #if targetEnvironment(macCatalyst)
+    private static func read(_ object: AudioObjectID, _ selector: AudioObjectPropertySelector, _ scope: AudioObjectPropertyScope) -> UInt32? {
+        var address = AudioObjectPropertyAddress(mSelector: selector, mScope: scope, mElement: kAudioObjectPropertyElementMain)
+        var bits: UInt32 = 0
+        var size = UInt32(MemoryLayout.size(ofValue: bits))
+        guard AudioObjectGetPropertyData(object, &address, 0, nil, &size, &bits) == noErr,
+              size == MemoryLayout.size(ofValue: bits) else { return nil }
+        return bits
+    }
+
+    private static var macOutputDevice: AudioDeviceID? {
+        let device = read(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDefaultOutputDevice, kAudioObjectPropertyScopeGlobal)
+        return device == kAudioObjectUnknown ? nil : device
+    }
+
+    private static func macSystemVolume(_ device: AudioDeviceID) -> Float? {
+        // На Mac AVAudioSession может показывать 100 % даже при выключенном системном звуке.
+        if read(device, kAudioDevicePropertyMute, kAudioDevicePropertyScopeOutput) == 1 { return 0 }
+        guard let bits = read(device, kAudioDevicePropertyVolumeScalar, kAudioDevicePropertyScopeOutput) else { return nil }
+        let volume = Float(bitPattern: bits)
+        return (0...1).contains(volume) ? volume : nil
+    }
+    #endif
+
     // В диагностику попадают только типы портов. Имя устройства может содержать имя владельца.
-    private func describe(_ port: AVAudioSession.Port) -> (kind: String, title: String) {
+    private static func describe(_ port: AVAudioSession.Port) -> (kind: String, title: String) {
         switch port {
         case .builtInSpeaker: ("speaker", String(localized: "Встроенный динамик"))
         case .builtInReceiver: ("receiver", String(localized: "Разговорный динамик"))
@@ -219,15 +278,11 @@ struct Toast: View {
         }
     }
 
-    var kinds: String { outputs.isEmpty ? "none" : outputs.map { describe($0).kind }.joined(separator: ",") }
-    var title: String { outputs.isEmpty ? String(localized: "Нет активного выхода") : outputs.map { describe($0).title }.joined(separator: ", ") }
-
     func percentage(_ volume: Float) -> String {
         if volume > 0 && volume < 0.01 { return "<" + Float(0.01).formatted(.percent) }
         return volume.formatted(.percent.precision(.fractionLength(0)))
     }
 }
-#endif
 
 struct SongInformationView: View {
     let song: Song
@@ -270,11 +325,12 @@ struct SongInformationView: View {
             result["fadeSeconds"] = String(AudioEffects.shared.fadeSeconds)
             let gainMode = UserDefaults.standard.string(forKey: PlaybackSettings.replayGainKey).flatMap(ReplayGainMode.init) ?? .off
             result["replayGainMode"] = gainMode.rawValue
-            #if !targetEnvironment(macCatalyst)
-            let output = PlaybackOutputInfo(playerVolume: player.playbackVolume)
+            let output = PlaybackOutputInfo(player)
             result["outputPortTypes"] = output.kinds
-            result["systemVolume"] = String(output.systemVolume)
+            if let volume = output.systemVolume { result["systemVolume"] = String(volume) }
             result["playerVolume"] = String(output.playerVolume)
+            #if targetEnvironment(macCatalyst)
+            result["appVolume"] = String(player.outputVolume)
             #endif
         }
         result["originalFormat"] = song.suffix
@@ -284,14 +340,18 @@ struct SongInformationView: View {
     var body: some View {
         NavigationStack {
             List {
-                #if !targetEnvironment(macCatalyst)
                 if player.current?.id == song.id {
                     Section {
                         TimelineView(.periodic(from: .now, by: 1)) { _ in
-                            let output = PlaybackOutputInfo(playerVolume: player.playbackVolume)
+                            let output = PlaybackOutputInfo(player)
                             VStack(spacing: 10) {
                                 LabeledContent(String(localized: "Вывод"), value: output.title)
-                                LabeledContent(String(localized: "Системная громкость"), value: output.percentage(output.systemVolume))
+                                if let volume = output.systemVolume {
+                                    LabeledContent(String(localized: "Системная громкость"), value: output.percentage(volume))
+                                }
+                                #if targetEnvironment(macCatalyst)
+                                LabeledContent(String(localized: "Громкость приложения"), value: output.percentage(Float(player.outputVolume)))
+                                #endif
                                 LabeledContent(String(localized: "Громкость плеера"), value: output.percentage(output.playerVolume))
                             }.padding(.vertical, 4)
                         }
@@ -300,7 +360,6 @@ struct SongInformationView: View {
                         }.accessibilityIdentifier("track.restore-output")
                     } header: { Text(String(localized: "Вывод звука")) }
                 }
-                #endif
                 ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
                     LabeledContent(row.0, value: row.1).textSelection(.enabled)
                 }

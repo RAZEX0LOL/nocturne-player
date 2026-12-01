@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { playlistTrackIndex, playlistTracks, type PlaylistTrack } from '../core/queue'
 import type { Song } from '../core/models'
 import { isLocalId } from '../core/source'
-import { store, useStore } from '../state/store'
+import { store, useStore, useTransport } from '../state/store'
 import { popupMenu, type MenuEntry } from '../shell'
 import { askText, showInformation } from './Dialogs'
 import { beginDrag, registerDrop, useDrag, type DragPayload } from './drag'
@@ -43,6 +43,36 @@ function Rating({ song }: { song: Song }) {
   )
 }
 
+function TrackInformation({ song, version }: { song: Song; version?: string }) {
+  useStore()
+  useTransport()
+  const [copied, setCopied] = useState(false)
+  const data = store.trackDiagnostics(song)
+  const source = data.source === 'local' ? t('Локальный файл') : data.source === 'download' ? t('Скачанная копия') : t('Сервер')
+  const rows = [
+    [t('Название'), song.title], [t('Исполнитель'), song.artist ?? '—'],
+    [t('Источник'), source], [t('Длительность в каталоге'), formatTime(song.duration) || '—'],
+    ...(data.playerDurationSeconds === undefined ? [] : [[t('Длительность в плеере'), formatTime(data.playerDurationSeconds)]]),
+    [t('Формат оригинала'), song.suffix?.toUpperCase() ?? '—'],
+    [t('Битрейт оригинала'), song.bitRate ? `${song.bitRate} kbps` : '—'],
+    [t('Частота оригинала'), song.samplingRate ? `${song.samplingRate} Hz` : '—'],
+    [t('Размер оригинала'), song.size ? `${(song.size / 1048576).toFixed(1)} MB` : '—'],
+  ]
+  if (data.output) rows.push([t('Вывод звука'), t('Системное устройство')], [t('Громкость плеера'), `${Math.round(data.output.playerVolume * 100)}%`])
+  return <>
+    <dl className="space-y-2">{rows.map(([label, value]) => <div key={label} className="flex items-baseline justify-between gap-4">
+      <dt className="text-secondary">{label}</dt><dd className="text-right break-words min-w-0">{value}</dd>
+    </div>)}</dl>
+    <div className="flex flex-wrap gap-2 pt-4">
+      {data.output && <button className="btn" type="button" onClick={() => store.restoreAudioOutput(song)}>{t('Восстановить звук')}</button>}
+      <button className="btn" type="button" onClick={() => {
+        const diagnostics = { ...store.trackDiagnostics(song), version }
+        void navigator.clipboard.writeText(JSON.stringify(diagnostics, null, 2)).then(() => setCopied(true)).catch(() => setCopied(false))
+      }}>{copied ? t('Скопировано') : t('Скопировать диагностику')}</button>
+    </div>
+  </>
+}
+
 /** Меню для выделенных треков: всё, что можно с ними сделать, в одном месте — как в Feishin. */
 export function songMenu(songs: Song[], options: { onRemove?: () => void; removeLabel?: string; playAll?: () => void; origins?: (PlaylistTrack | undefined)[] } = {}): MenuEntry[] {
   const state = store.snapshot()
@@ -55,18 +85,8 @@ export function songMenu(songs: Song[], options: { onRemove?: () => void; remove
   const rating = single ? store.ratingOf(single) : 0
   return [
     single && { text: t('Информация о треке'), action: async () => {
-      const data = { ...store.trackDiagnostics(single), version: await appVersion().catch(() => undefined) }
-      const source = data.source === 'local' ? t('Локальный файл') : data.source === 'download' ? t('Скачанная копия') : t('Сервер')
-      const rows = [
-        `${t('Название')}: ${single.title}`, `${t('Исполнитель')}: ${single.artist ?? '—'}`,
-        `${t('Источник')}: ${source}`, `${t('Длительность в каталоге')}: ${formatTime(single.duration) || '—'}`,
-        ...(data.playerDurationSeconds === undefined ? [] : [`${t('Длительность в плеере')}: ${formatTime(data.playerDurationSeconds)}`]),
-        `${t('Формат оригинала')}: ${single.suffix?.toUpperCase() ?? '—'}`,
-        `${t('Битрейт оригинала')}: ${single.bitRate ? `${single.bitRate} kbps` : '—'}`,
-        `${t('Частота оригинала')}: ${single.samplingRate ? `${single.samplingRate} Hz` : '—'}`,
-        `${t('Размер оригинала')}: ${single.size ? `${(single.size / 1048576).toFixed(1)} MB` : '—'}`,
-      ]
-      showInformation(t('Информация о треке'), rows.join('\n'), JSON.stringify(data, null, 2))
+      const version = await appVersion().catch(() => undefined)
+      showInformation(t('Информация о треке'), <TrackInformation song={single} version={version} />)
     } },
     online && single && !single.streamUrl && !isLocalId(single.id) && !state.downloading[single.id] && { text: t('Перескачать и перезапустить'), action: () => void store.repairTrack(single) },
     playable.length > 0 && {

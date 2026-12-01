@@ -3,7 +3,11 @@ package app.nocturne.music
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
+import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import android.media.MediaRouter
+import android.os.Build
 import android.provider.Settings
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.ui.semantics.Role
@@ -17,6 +21,50 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.mediarouter.app.SystemOutputSwitcherDialogController
+
+internal enum class AudioRoute(val label: String) {
+    speaker("Динамик"), earpiece("Разговорный динамик"), headphones("Проводные наушники"),
+    bluetooth("Bluetooth"), usb("USB"), hdmi("HDMI"), television("Телевизор"), system("Системный выход")
+}
+
+internal data class AudioOutputInfo(val routes: List<AudioRoute>, val systemVolume: Float?, val playerVolume: Float)
+
+@Suppress("DEPRECATION")
+internal fun audioOutputInfo(context: Context, playerVolume: Float): AudioOutputInfo {
+    val manager = context.getSystemService(AudioManager::class.java)
+    val volume = runCatching {
+        val max = manager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+        if (max > 0) manager.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / max else null
+    }.getOrNull()
+    // Список подключённых устройств включает невыбранные выходы. Запрашиваем именно маршрут музыки.
+    val routes = if (Build.VERSION.SDK_INT >= 33) runCatching {
+        val music = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
+            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build()
+        manager.getAudioDevicesForAttributes(music).map { device ->
+            when (device.type) {
+                AudioDeviceInfo.TYPE_BUILTIN_SPEAKER, AudioDeviceInfo.TYPE_BUILTIN_SPEAKER_SAFE -> AudioRoute.speaker
+                AudioDeviceInfo.TYPE_BUILTIN_EARPIECE -> AudioRoute.earpiece
+                AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_WIRED_HEADPHONES -> AudioRoute.headphones
+                AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, AudioDeviceInfo.TYPE_BLUETOOTH_SCO, AudioDeviceInfo.TYPE_BLE_HEADSET,
+                AudioDeviceInfo.TYPE_BLE_SPEAKER, AudioDeviceInfo.TYPE_BLE_BROADCAST, AudioDeviceInfo.TYPE_HEARING_AID -> AudioRoute.bluetooth
+                AudioDeviceInfo.TYPE_USB_DEVICE, AudioDeviceInfo.TYPE_USB_HEADSET, AudioDeviceInfo.TYPE_USB_ACCESSORY -> AudioRoute.usb
+                AudioDeviceInfo.TYPE_HDMI, AudioDeviceInfo.TYPE_HDMI_ARC, AudioDeviceInfo.TYPE_HDMI_EARC -> AudioRoute.hdmi
+                else -> AudioRoute.system
+            }
+        }.distinct()
+    }.getOrNull().orEmpty() else emptyList()
+    if (routes.isNotEmpty()) return AudioOutputInfo(routes, volume, playerVolume)
+    val selected = runCatching {
+        context.getSystemService(MediaRouter::class.java).getSelectedRoute(MediaRouter.ROUTE_TYPE_LIVE_AUDIO).deviceType
+    }.getOrNull()
+    val route = when (selected) {
+        MediaRouter.RouteInfo.DEVICE_TYPE_BLUETOOTH -> AudioRoute.bluetooth
+        MediaRouter.RouteInfo.DEVICE_TYPE_SPEAKER -> AudioRoute.speaker
+        MediaRouter.RouteInfo.DEVICE_TYPE_TV -> AudioRoute.television
+        else -> AudioRoute.system
+    }
+    return AudioOutputInfo(listOf(route), volume, playerVolume)
+}
 
 internal fun showSystemAudioOutput(context: Context): Boolean = try {
     SystemOutputSwitcherDialogController.showDialog(context)

@@ -104,6 +104,7 @@ class NavigationTest {
     }
 
     @Test fun playlistListenKeepsOrderAndShuffleIsExplicit() {
+        val model = compose.runOnIdle { ViewModelProvider(compose.activity)[MusicViewModel::class.java].also { it.showConnect() } }
         fun waitText(value: String) {
             compose.waitUntil(15_000) { compose.onAllNodesWithText(value).fetchSemanticsNodes(atLeastOneRootRequired = false).isNotEmpty() }
         }
@@ -113,7 +114,6 @@ class NavigationTest {
         compose.onNodeWithText(tr("Пароль Navidrome")).performTextInput("demo")
         compose.onNodeWithText(tr("Подключиться")).performClick()
         waitText(tr("Недавно добавлено"))
-        val model = compose.runOnIdle { ViewModelProvider(compose.activity)[MusicViewModel::class.java] }
         val name = "Android ordered playlist " + java.util.UUID.randomUUID().toString().take(8)
         val ids = listOf("t2", "t0", "t1")
         runBlocking { model.client!!.createPlaylist(name, ids) }
@@ -293,6 +293,7 @@ class NavigationTest {
     }
 
     @Test fun trackToolsWithMockServer() {
+        compose.runOnIdle { ViewModelProvider(compose.activity)[MusicViewModel::class.java].showConnect() }
         fun waitText(value: String, timeout: Long = 15_000) {
             compose.waitUntil(timeout) { compose.onAllNodesWithText(value).fetchSemanticsNodes(atLeastOneRootRequired = false).isNotEmpty() }
         }
