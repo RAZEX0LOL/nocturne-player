@@ -334,25 +334,30 @@ class NavigationTest {
                 java.io.FileInputStream(descriptor.fileDescriptor).use { it.readBytes() }
             }
         }
+        fun openSongActions() {
+            val row = hasTestTag("song_entry_2")
+            compose.onNodeWithTag("detail_list").performScrollToNode(row)
+            compose.onNode(hasContentDescription(tr("Действия с треком")) and hasAnyAncestor(row)).performClick()
+        }
         screenshot("track-tools-android.png")
         compose.onNodeWithText(tr("Готово")).performScrollTo().performClick()
         compose.onNodeWithText("Тестовый трек 3").performScrollTo().performClick()
-        compose.onAllNodesWithContentDescription(tr("Действия с треком")).onFirst().performClick()
+        openSongActions()
         compose.onNodeWithText(tr("Информация о треке")).performClick()
         compose.onNodeWithText("WAV").assertExists()
         compose.onNodeWithText(tr("Скопировать диагностику")).performClick()
         compose.onNodeWithText(tr("Скопировано")).assertExists()
         screenshot("track-information-android.png")
         compose.onAllNodesWithText(tr("Готово")).onLast().performClick()
-        compose.onAllNodesWithContentDescription(tr("Действия с треком")).onFirst().performClick()
+        openSongActions()
         compose.onNodeWithText(tr("Перескачать и перезапустить")).performClick()
         waitText(tr("Загрузка обновлена"), 25_000)
         java.net.URL("http://10.0.2.2:4533/fail-next-stream?id=t2").readText()
-        compose.onAllNodesWithContentDescription(tr("Действия с треком")).onFirst().performClick()
+        openSongActions()
         compose.onNodeWithText(tr("Перескачать и перезапустить")).performClick()
         waitText(tr("Не удалось обновить загрузку. Старая копия сохранена."))
         compose.onNodeWithText(tr("Понятно")).performClick()
-        compose.onAllNodesWithContentDescription(tr("Действия с треком")).onFirst().performClick()
+        openSongActions()
         compose.onNodeWithText(tr("Информация о треке")).performClick()
         compose.onNodeWithText(tr("Скачанная копия")).assertExists()
     }

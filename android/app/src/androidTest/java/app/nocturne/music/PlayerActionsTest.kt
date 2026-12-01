@@ -10,6 +10,7 @@ import android.graphics.Bitmap
 import android.os.Build
 import android.os.SystemClock
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.unit.dp
 import app.nocturne.core.Song
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -163,7 +164,8 @@ class PlayerActionsTest {
                 compose.onNodeWithTag("player_artwork").performTouchInput { click() }
                 compose.waitUntil(15_000) { compose.onAllNodesWithTag("player_header").fetchSemanticsNodes().isEmpty() }
                 showPlayer()
-                compose.onNodeWithTag("player_header").performTouchInput { swipe(center, Offset(center.x, center.y + 135f)) }
+                val drag = with(compose.density) { 80.dp.toPx() }
+                compose.onNodeWithTag("player_header").performTouchInput { swipe(center, Offset(center.x, center.y + drag)) }
                 compose.waitUntil(15_000) { compose.onAllNodesWithTag("player_header").fetchSemanticsNodes().isEmpty() }
                 assertEquals("t1", model.playback.current?.id)
                 showPlayer()
