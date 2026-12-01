@@ -163,9 +163,7 @@ private fun pageSummary(page: SettingsPage, vm: MusicViewModel): String {
     val palette = LocalPalette.current
     Row(Modifier.fillMaxWidth().testTag("style_preview").clip(rounded(14)).background(palette.raised).padding(13.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Box(Modifier.size(45.dp).clip(rounded(10)).background(MaterialTheme.colorScheme.primary), contentAlignment = Alignment.Center) {
-            Icon(Icons.Rounded.GraphicEq, null, tint = MaterialTheme.colorScheme.onPrimary)
-        }
+        NocturneBrandIcon(Modifier.size(45.dp))
         Column(Modifier.weight(1f)) {
             Text("Nocturne Player", style = MaterialTheme.typography.titleSmall, fontFamily = ListeningMono)
             Text("${tr(settings.surfacePalette.title)} · ${tr(settings.accent.title)}", color = Muted, style = MaterialTheme.typography.bodyMedium)

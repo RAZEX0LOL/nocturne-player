@@ -16,7 +16,7 @@
     </queries>
     <!-- Обычный HTTP разрешён платформой, но само приложение пускает его только в домашнюю сеть:
          проверка адреса живёт в ядре и покрыта общим контрактом (shared/cases/credentials.json). -->
-    <application android:allowBackup="false" android:fullBackupContent="false" android:dataExtractionRules="@xml/data_extraction_rules" android:label="Nocturne Player" android:theme="@style/Theme.Nocturne" android:usesCleartextTraffic="true" android:icon="@drawable/ic_nocturne" android:localeConfig="@xml/locales_config">
+    <application android:allowBackup="false" android:fullBackupContent="false" android:dataExtractionRules="@xml/data_extraction_rules" android:label="Nocturne Player" android:theme="@style/Theme.Nocturne" android:usesCleartextTraffic="true" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher" android:localeConfig="@xml/locales_config">
         <activity android:name=".MainActivity" android:exported="true">
             <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
         </activity>

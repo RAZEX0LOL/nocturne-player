@@ -78,20 +78,22 @@ const translated = (pair: readonly [string, string]) => copy(pair[0], pair[1])
 const displays = [
   {
     id: 'desktop',
+    file: 'desktop-library',
     tab: ['Компьютер', 'Desktop'],
-    title: ['Медиатека на большом экране', 'Your library on a larger screen'],
+    title: ['Плейлист на большом экране', 'A playlist on the big screen'],
     detail: [
-      'Открой альбом, найди трек или собери очередь с помощью мыши и клавиатуры.',
-      'Open an album, find a track or build a queue with a mouse and keyboard.',
+      'Названия треков, исполнители, альбомы и оценки собраны в таблице. Выбирай музыку с помощью мыши и клавиатуры.',
+      'Browse tracks, artists, albums and ratings in a single table with your mouse and keyboard.',
     ],
     alt: [
-      'Главная Nocturne Player с альбомами демомедиатеки',
-      'The Nocturne Player home screen with albums from the demo library',
+      'Светлая тема на компьютере: плейлист с таблицей треков, оценками и длительностью',
+      'A desktop playlist in the light theme, showing tracks, ratings and running times',
     ],
-    size: [1380, 840],
+    size: [1440, 900],
   },
   {
     id: 'iphone',
+    file: 'listening-iphone',
     tab: ['iPhone', 'iPhone'],
     title: ['Всё под большим пальцем', 'Playback within thumb’s reach'],
     detail: [
@@ -102,10 +104,11 @@ const displays = [
       'Экран воспроизведения на iPhone с пластинкой и управлением',
       'iPhone playback screen with record artwork and playback controls',
     ],
-    size: [600, 1300],
+    size: [640, 1389],
   },
   {
     id: 'ipad',
+    file: 'listening-ipad',
     tab: ['iPad', 'iPad'],
     title: ['Трек и очередь рядом', 'The track and queue side by side'],
     detail: [
@@ -113,20 +116,61 @@ const displays = [
       'Turn your iPad sideways to see what’s playing and what comes next.',
     ],
     alt: ['Горизонтальный плеер и очередь на iPad', 'Landscape iPad player with its queue open'],
-    size: [1440, 1000],
+    size: [1440, 1001],
   },
   {
     id: 'android',
+    file: 'android-lyrics-room',
     tab: ['Android', 'Android'],
-    title: ['Альбомы всегда под рукой', 'Your albums on hand'],
+    title: ['Текст песни в такт музыке', 'Lyrics in time with the music'],
     detail: [
-      'Запусти музыку с домашнего экрана. Локальные файлы доступны и без подключения к серверу.',
-      'Start listening from the home screen. Local files are available even without a server connection.',
+      'Текущая строка выделяется во время воспроизведения. Коснись другой строки, чтобы перейти к этому месту в песне.',
+      'The current line is highlighted during playback. Tap another line to jump to that point in the song.',
     ],
-    alt: ['Домашний экран Nocturne Player на Android', 'Nocturne Player home screen on Android'],
-    size: [600, 1333],
+    alt: ['Синхронный текст песни на Android с выделенной текущей строкой', 'Synced lyrics on Android with the current line highlighted'],
+    size: [640, 1422],
   },
 ] as const
+
+function PlatformScreenshot({ screen }: { screen: (typeof displays)[number] }) {
+  const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading')
+  const [attempt, setAttempt] = useState(0)
+  const original = '/shots/' + screen.file + (language === 'en' ? '-en' : '') + '.webp'
+  const source = attempt ? original + '?retry=' + attempt : original
+
+  return (
+    <div className={'screen-shot ' + screen.id}>
+      <a
+        className="screen-fullsize"
+        href={original}
+        style={{ visibility: status === 'ready' ? 'visible' : 'hidden' }}
+        aria-label={copy('Открыть скриншот в полном размере', 'Open full-size screenshot')}
+      >
+        <img
+          src={source}
+          alt={translated(screen.alt)}
+          width={screen.size[0]}
+          height={screen.size[1]}
+          onLoad={() => setStatus('ready')}
+          onError={() => setStatus('error')}
+        />
+      </a>
+      {status !== 'ready' && (
+        <div className="screen-feedback">
+          <p role="status">{status === 'loading'
+            ? copy('Загружаем снимок…', 'Loading screenshot…')
+            : copy('Не удалось загрузить снимок.', 'The screenshot could not load.')}</p>
+          {status === 'error' && (
+            <button type="button" className="secondary-link" onClick={() => {
+              setStatus('loading')
+              setAttempt(current => current + 1)
+            }}>{copy('Повторить', 'Try again')}</button>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
 
 function Screens({ main }: { main?: PlatformId }) {
   const [selected, setSelected] = useState(() => {
@@ -136,7 +180,6 @@ function Screens({ main }: { main?: PlatformId }) {
     return tablet ? 2 : 1
   })
   const screen = displays[selected]!
-  const image = '/shots/listening-' + screen.id + (language === 'en' ? '-en' : '') + '.webp'
   return (
     <Section id="screens" title={copy('Плеер вблизи', 'Inside the player')}>
       <div className="device-tabs" role="tablist" aria-label={t('Платформа')}>
@@ -177,13 +220,7 @@ function Screens({ main }: { main?: PlatformId }) {
           <h3>{translated(screen.title)}</h3>
           <p>{translated(screen.detail)}</p>
         </div>
-        <a
-          className={'screen-shot ' + screen.id}
-          href={image}
-          aria-label={copy('Открыть скриншот в полном размере', 'Open full-size screenshot')}
-        >
-          <img src={image} alt={translated(screen.alt)} width={screen.size[0]} height={screen.size[1]} loading="lazy" />
-        </a>
+        <PlatformScreenshot key={screen.id} screen={screen} />
       </div>
     </Section>
   )

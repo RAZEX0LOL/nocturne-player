@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <style>
+    .small-wave { display: none; }
+    @media (max-width: 20px) {
+      .wave { display: none; }
+      .small-wave { display: inline; }
+    }
+  </style>
+  <defs>
+    <linearGradient id="graphite" x2="1" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#303a58"/>
+      <stop offset="1" stop-color="#10141e"/>
+    </linearGradient>
+    <linearGradient id="indigo" x1="0%" y1="0%" x2="0%" y2="100%" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#c1ccff"/>
+      <stop offset="1" stop-color="#9caeff"/>
+    </linearGradient>
+  </defs>
+  <rect id="tile" width="64" height="64" rx="14" fill="url(#graphite)"/>
+  <g class="wave" fill="url(#indigo)">
+    <rect x="10.5" y="27.25" width="4" height="9.5" rx="2"/>
+    <rect x="17" y="23" width="4" height="18" rx="2"/>
+    <rect x="23.5" y="18.25" width="4" height="27.5" rx="2"/>
+    <rect x="30" y="13.25" width="4" height="37.5" rx="2"/>
+    <rect x="36.5" y="18.25" width="4" height="27.5" rx="2"/>
+    <rect x="43" y="23" width="4" height="18" rx="2"/>
+    <rect x="49.5" y="27.25" width="4" height="9.5" rx="2"/>
+  </g>
+  <!-- На 16 пикселях штрихи выравниваются по целым колонкам, чтобы между ними остался просвет. -->
+  <g class="small-wave" fill="url(#indigo)">
+    <rect x="8" y="28" width="4" height="8" rx="2"/>
+    <rect x="16" y="22" width="4" height="20" rx="2"/>
+    <rect x="24" y="16" width="4" height="32" rx="2"/>
+    <rect x="32" y="10" width="4" height="44" rx="2"/>
+    <rect x="40" y="16" width="4" height="32" rx="2"/>
+    <rect x="48" y="22" width="4" height="20" rx="2"/>
+    <rect x="56" y="28" width="4" height="8" rx="2"/>
+  </g>
+</svg>

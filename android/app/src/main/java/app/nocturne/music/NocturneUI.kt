@@ -80,6 +80,11 @@ import kotlin.math.sin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+@Composable
+internal fun NocturneBrandIcon(modifier: Modifier) {
+    androidx.compose.foundation.Image(androidx.compose.ui.res.painterResource(R.drawable.nocturne_brand), null, modifier)
+}
+
 /**
  * Обложки, скачанные рядом с треками. Через локальное значение, а не параметром: обложку рисуют
  * восемь разных мест, и всем нужен один и тот же список.
@@ -121,9 +126,7 @@ internal val LocalCoverFiles = staticCompositionLocalOf<Map<String, String>> { e
                     CenterAlignedTopAppBar(
                         title = {
                             if (detail == null && (tab != 0 || !vm.onDeviceOnly)) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Box(Modifier.size(28.dp).clip(rounded(7)).background(accent), contentAlignment = Alignment.Center) {
-                                    Icon(Icons.Rounded.GraphicEq, null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(21.dp))
-                                }
+                                NocturneBrandIcon(Modifier.size(28.dp))
                                 Text("Nocturne Player", fontFamily = ListeningMono, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
                             } else Text(detail?.kind?.let { tr(it) } ?: titles[tab], fontFamily = ListeningMono, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         },
@@ -215,7 +218,7 @@ internal val LocalCoverFiles = staticCompositionLocalOf<Map<String, String>> { e
         Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).imePadding().padding(24.dp).statusBarsPadding(),
         verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
-        Icon(Icons.Rounded.GraphicEq, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 16.dp).size(64.dp))
+        NocturneBrandIcon(Modifier.padding(top = 16.dp).size(64.dp))
         Text("Nocturne Player", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
         OutlinedButton(onClick = { vm.useOnDevice(); done() }, enabled = !vm.connecting, modifier = Modifier.fillMaxWidth()) {
             Text(tr("Слушать музыку с телефона — без сервера"))

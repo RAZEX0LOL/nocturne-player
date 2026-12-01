@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import brandIcon from '../src-tauri/icons/64x64.png'
 import { store, useStore, type View } from './state/store'
 import { Connect } from './ui/Connect'
 import { Icon, type IconName } from './ui/Icon'
@@ -249,7 +250,7 @@ export function App() {
         <nav className="room-topnav" aria-label={t('Навигация')} data-tauri-drag-region>
           <div className="room-brand-slot" data-tauri-drag-region>
             <button className="room-brand" aria-label="Nocturne Player" onClick={() => store.section(serverless ? LOCAL.view : HOME.view)}>
-              <span className="room-brand-mark" aria-hidden="true"><i /><i /><i /><i /><i /></span>
+              <img className="room-brand-mark" src={brandIcon} alt="" width={25} height={25} />
               <span>Nocturne <b>Player</b></span>
             </button>
           </div>

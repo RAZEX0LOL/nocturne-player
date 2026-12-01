@@ -316,12 +316,33 @@
   line-height: 1.65;
 }
 .screen-shot {
+  position: relative;
   min-width: 0;
   background: radial-gradient(ellipse at 65% 85%, #313e5a, #1d2739);
   padding: clamp(14px, 2vw, 35px);
   display: grid;
   place-items: center;
   align-self: stretch;
+}
+.screen-fullsize {
+  display: grid;
+  place-items: center;
+  max-width: 100%;
+}
+.screen-shot.desktop .screen-fullsize {
+  width: 100%;
+}
+.screen-feedback {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 16px;
+  text-align: center;
+  color: var(--muted);
 }
 .screen-shot img {
   width: 100%;

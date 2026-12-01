@@ -473,10 +473,7 @@ struct ConnectionView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 28) {
                     if isInitial {
-                        ZStack {
-                            RoundedRectangle(cornerRadius: Theme.radius(28)).fill(Theme.accent.opacity(0.12)).frame(width: 86, height: 86)
-                            Image(systemName: "waveform").font(.system(size: 37, weight: .light)).foregroundStyle(Theme.accent)
-                        }.padding(.top, 35)
+                        NocturneBrandIcon(size: 86).padding(.top, 35)
                         VStack(alignment: .leading, spacing: 12) {
                             Text(String(localized: "Твоя музыка.\nТвоё пространство.")).font(.system(size: 34, weight: .bold, design: .rounded))
                             Text(String(localized: "Слушай файлы с устройства или подключи свою медиатеку Navidrome."))

@@ -106,9 +106,7 @@ struct HomeView: View {
 private struct ListeningWordmark: View {
     var body: some View {
         HStack(spacing: 6) {
-            Image(systemName: "waveform").font(.system(size: 14, weight: .bold))
-                .foregroundStyle(Theme.onAccent).frame(width: 28, height: 28)
-                .background(Theme.accent, in: RoundedRectangle(cornerRadius: 8)).accessibilityHidden(true)
+            NocturneBrandIcon(size: 28)
             HStack(spacing: 0) {
                 Text(verbatim: "Nocturne ").foregroundStyle(Theme.primary)
                 Text(verbatim: "Player").foregroundStyle(Theme.secondary)

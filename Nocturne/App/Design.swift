@@ -2,6 +2,16 @@ import SwiftUI
 import AVKit
 import MediaPlayer
 
+struct NocturneBrandIcon: View {
+    let size: CGFloat
+
+    var body: some View {
+        Image("IconPreview-Default").resizable()
+            .frame(width: size, height: size)
+            .clipShape(RoundedRectangle(cornerRadius: size * 0.22, style: .continuous))
+            .accessibilityHidden(true)
+    }
+}
 
 extension DemoLibrary {
     static func coverAsset(_ id: String?) -> String? {

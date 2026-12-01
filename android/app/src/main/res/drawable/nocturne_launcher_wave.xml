@@ -1,0 +1,4 @@
+<!-- Лаунчер обрезает 108 dp до 72 dp. Отступ оставляет пропорции знака такими же, как на других платформах. -->
+<inset xmlns:android="http://schemas.android.com/apk/res/android"
+    android:inset="16.6667%"
+    android:drawable="@drawable/ic_nocturne" />
