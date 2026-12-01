@@ -2,6 +2,63 @@
   "$comment": "Что нового в каждой версии. Пишется при выпуске: без записи скрипты выпуска версию не опубликуют. Версия = 1.1.<число коммитов>, как номер сборки. kind: new | better | fix. platforms: mac, windows, linux, android, ios; у пункта — если он не для всех платформ версии.",
   "releases": [
     {
+      "version": "1.1.123",
+      "date": "2026-12-01",
+      "platforms": [
+        "ios",
+        "mac",
+        "windows",
+        "linux",
+        "android"
+      ],
+      "summary": "Восстановление звука без потери очереди и обновлённый плеер",
+      "summary_en": "Restore sound without losing your queue, and explore the redesigned player",
+      "changes": [
+        {
+          "kind": "new",
+          "text": "Если трек идёт, а звука нет, открой «Информация о треке» и нажми «Восстановить звук». Плеер заново подключит выход и сохранит очередь и позицию. Если трек стоял на паузе, он останется на паузе.",
+          "text_en": "If the progress bar is moving but you hear nothing, open Track Info and choose Restore sound. The player reconnects the audio output and keeps your queue and position. A paused track stays paused."
+        },
+        {
+          "kind": "fix",
+          "platforms": [
+            "ios",
+            "mac"
+          ],
+          "text": "На iPhone, iPad и в Mac App Store версии неверная длительность в каталоге больше не заглушает середину трека. В карточке текущего трека можно проверить выход и громкость. На Mac отдельно видна громкость приложения.",
+          "text_en": "On iPhone, iPad and the Mac App Store version, an incorrect catalog duration no longer mutes the middle of a track. Open Track Info to check the output and volume. The Mac app also shows its own volume setting."
+        },
+        {
+          "kind": "fix",
+          "platforms": [
+            "android"
+          ],
+          "text": "На Android звук возвращается, если поток продолжает играть после указанного конца. Выключение эквалайзера освобождает системный эффект. В карточке трека видна длительность, полученная от проигрывателя, когда она известна.",
+          "text_en": "On Android, audio returns if a stream keeps playing past its reported end. Switching off the equalizer releases the system effect. Track Info shows the duration reported by the player when it is available."
+        },
+        {
+          "kind": "fix",
+          "platforms": [
+            "mac",
+            "windows",
+            "linux"
+          ],
+          "text": "В настольном приложении текущий трек сохраняет громкость, пока следующий не начнёт играть. При паузе или перемотке во время плавного перехода плеер возвращает громкость активного трека.",
+          "text_en": "In the desktop app, the current track keeps its volume until the next one starts playing. Pausing or seeking during a crossfade restores the active track’s volume."
+        },
+        {
+          "kind": "better",
+          "text": "С версии 1.1.103 обновились плеер, медиатека и поиск. Альбом открывается нажатием на обложку, а текст песни, скорость и выбор доступного аудиовыхода собраны в нижней панели плеера.",
+          "text_en": "Since 1.1.103, the player, library and search have been redesigned. Select the artwork to open the album. Lyrics, speed and the available audio output options are together at the bottom of the player."
+        },
+        {
+          "kind": "new",
+          "text": "В настройках оформления появились три палитры и четыре акцентных цвета. Включи повышенный контраст или сохрани понравившееся сочетание в «Мой стиль».",
+          "text_en": "Appearance settings include three new palettes and four new accent colors. Turn on higher contrast or save your favorite combination in My Style."
+        }
+      ]
+    },
+    {
       "version": "1.1.120",
       "date": "2026-12-01",
       "platforms": [
