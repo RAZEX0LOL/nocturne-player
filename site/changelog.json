@@ -2,6 +2,66 @@
   "$comment": "Что нового в каждой версии. Пишется при выпуске: без записи скрипты выпуска версию не опубликуют. Версия = 1.1.<число коммитов>, как номер сборки. kind: new | better | fix. platforms: mac, windows, linux, android, ios; у пункта — если он не для всех платформ версии.",
   "releases": [
     {
+      "version": "1.1.126",
+      "date": "2026-12-01",
+      "platforms": [
+        "ios",
+        "mac",
+        "windows",
+        "linux",
+        "android"
+      ],
+      "summary": "Новый плеер, восстановление звука и исправленный AppImage для Linux",
+      "summary_en": "A redesigned player, audio recovery and a Linux AppImage with working playback",
+      "changes": [
+        {
+          "kind": "new",
+          "text": "Если звук пропал, открой «Информация о треке» и нажми «Восстановить звук». Очередь и позиция сохранятся. Можно переподключить выход и во время паузы.",
+          "text_en": "If the sound drops out, open Track Info and choose Restore sound. Your queue and position are preserved. You can also reconnect the output while paused."
+        },
+        {
+          "kind": "fix",
+          "platforms": [
+            "linux"
+          ],
+          "text": "В AppImage теперь входят модули GStreamer для чтения музыки и вывода звука. После обычного запуска треки играют без ручной настройки путей к плагинам.",
+          "text_en": "The AppImage now ships with the GStreamer plugins needed to decode music and output sound. Tracks play on a normal launch without setting plugin paths by hand."
+        },
+        {
+          "kind": "fix",
+          "platforms": [
+            "ios",
+            "mac"
+          ],
+          "text": "На iPhone, iPad и в Mac App Store версии ошибочная длительность в каталоге больше не заглушает середину трека. В карточке трека видны выход и громкость. На Mac отдельно показана громкость приложения.",
+          "text_en": "On iPhone, iPad and the Mac App Store version, an incorrect catalog duration no longer mutes the middle of a track. Track Info shows the output and volume, with a separate app volume reading on Mac."
+        },
+        {
+          "kind": "fix",
+          "platforms": [
+            "android"
+          ],
+          "text": "На Android звук возвращается, если поток продолжает играть после указанного конца. Выключение эквалайзера освобождает системный эффект.",
+          "text_en": "On Android, audio returns if the stream continues past its reported end. Switching off the equalizer releases the system effect."
+        },
+        {
+          "kind": "fix",
+          "platforms": [
+            "mac",
+            "windows",
+            "linux"
+          ],
+          "text": "В настольном приложении текущий трек сохраняет громкость, пока следующий не начнёт играть. Пауза или перемотка во время плавного перехода возвращает громкость активного трека.",
+          "text_en": "In the desktop app, the current track keeps its volume until the next one starts playing. Pausing or seeking during a crossfade restores the active track’s volume."
+        },
+        {
+          "kind": "better",
+          "text": "По сравнению с 1.1.103 обновились плеер, медиатека и поиск. Альбом открывается по обложке. Текст песни, скорость и доступные аудиовыходы собраны в нижней панели. В оформлении появились три палитры, четыре акцентных цвета, повышенный контраст и «Мой стиль».",
+          "text_en": "Since 1.1.103, the player, library and search have been redesigned. Select the artwork to open an album. Find lyrics, speed and available audio outputs along the bottom of the player. Appearance settings add three palettes, four accent colors, higher contrast and My Style."
+        }
+      ]
+    },
+    {
       "version": "1.1.123",
       "date": "2026-12-01",
       "platforms": [
