@@ -1392,7 +1392,7 @@ final class NocturneUITests: XCTestCase {
 
     /// Без mock-сервера: настоящие аудиоресурсы из Release-сборки должны играть на чистой установке.
     /// NOCTURNE_TEST_AUDIO_SERVER — мок с треками по 180 секунд, чтобы они не закончились в открытых настройках.
-    @MainActor func testTrackOutputRecoveryKeepsTrackAndPosition() throws {
+    @MainActor func testTrackOutputRecoveryKeepsTrackAndPosition() async throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone)
         guard let server = ProcessInfo.processInfo.environment["NOCTURNE_TEST_AUDIO_SERVER"] else { throw XCTSkip("Для проверки выхода нужен mock_navidrome.py 180") }
         let app = XCUIApplication()
@@ -1431,7 +1431,12 @@ final class NocturneUITests: XCTestCase {
         }
         func restore() {
             app.buttons["player.more"].tap()
-            app.buttons["Информация о треке"].firstMatch.tap()
+            let information = app.buttons["Информация о треке"].firstMatch
+            XCTAssertTrue(information.waitForExistence(timeout: 8))
+            // У нативного меню XCTest иногда прокручивает уже видимую строку и нажимает в (-1, -1).
+            let frame = information.frame
+            XCTAssertTrue(app.frame.contains(CGPoint(x: frame.midX, y: frame.midY)))
+            app.coordinate(withNormalizedOffset: .zero).withOffset(.init(dx: frame.midX, dy: frame.midY)).press(forDuration: 0.15)
             let repair = app.buttons["track.restore-output"]
             let done = app.buttons["Готово"].firstMatch
             XCTAssertTrue(done.waitForExistence(timeout: 8))
@@ -1447,7 +1452,7 @@ final class NocturneUITests: XCTestCase {
             XCTAssertEqual(XCTWaiter.wait(for: [changed], timeout: 10), .completed)
             waitForPlayback()
             mark("track-\(index)")
-            if index < 3 { app.buttons["player.next"].tap() }
+            if index < 3 { app.buttons["player.next"].press(forDuration: 0.15) }
         }
         let original = title.label
         let before = position()
@@ -1478,18 +1483,23 @@ final class NocturneUITests: XCTestCase {
         let enabled = app.switches["eq.enabled"]
         XCTAssertTrue(enabled.waitForExistence(timeout: 8))
         func changeEQ(to expected: String) {
-            if (enabled.value as? String) != expected {
-                let edge = enabled.coordinate(withNormalizedOffset: .init(dx: 1, dy: 0.5))
-                edge.withOffset(.init(dx: -22, dy: 0)).tap()
+            // AX выделяет всю строку. Центр самого переключателя находится левее её правого поля.
+            let control = enabled.coordinate(withNormalizedOffset: .init(dx: 1, dy: 0.5)).withOffset(.init(dx: -45, dy: 0))
+            for _ in 0..<2 where (enabled.value as? String) != expected {
+                control.press(forDuration: 0.15)
+                let changed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", expected), object: enabled)
+                if XCTWaiter.wait(for: [changed], timeout: 4) == .completed { break }
             }
-            let changed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", expected), object: enabled)
-            XCTAssertEqual(XCTWaiter.wait(for: [changed], timeout: 6), .completed)
+            XCTAssertEqual(enabled.value as? String, expected)
         }
         let wasOn = enabled.value as? String == "1"
         // Два переключения возвращают выделенному симулятору исходный режим.
         for value in [!wasOn, wasOn] {
+            mark(value ? "begin-eq-on" : "begin-eq-off")
             changeEQ(to: value ? "1" : "0")
             mark(value ? "eq-on" : "eq-off")
+            // Замер захватывает несколько полусекундных окон уже установившегося звука.
+            try await Task.sleep(for: .seconds(3))
             let shot = XCTAttachment(screenshot: app.screenshot())
             shot.name = value ? "Equalizer on" : "Equalizer off"
             shot.lifetime = .keepAlways
