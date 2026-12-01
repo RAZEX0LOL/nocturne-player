@@ -56,8 +56,17 @@ echo "==> Сборка в контейнере (несколько минут)"
 # внутри контейнера его нет, и bun не может скачать зависимости (DNSResolveFailed).
 ssh "$HOST" "docker run --rm --dns 1.1.1.1 --dns 8.8.8.8 -v $REMOTE/src:/src -v $REMOTE/out:/out -w /src $IMAGE bash -lc '
   set -e
+  # AppImage использует свой GStreamer. Библиотеки для декодирования и вывода звука
+  # должны быть установлены в сборочном контейнере, чтобы Tauri положил их в пакет.
+  apt-get -qq update
+  DEBIAN_FRONTEND=noninteractive apt-get -qq install --no-install-recommends -y \
+    gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav gstreamer1.0-pulseaudio
   bun install --frozen-lockfile
   bunx tauri build --config src-tauri/tauri.linux.json --bundles deb,appimage
+  for plugin in app autodetect pulseaudio wavparse flac mpg123 libav; do
+    test -f src-tauri/target/release/bundle/appimage/*.AppDir/usr/lib/gstreamer-1.0/libgst\$plugin.so ||
+      { echo \"GStreamer plugin missing from AppImage: \$plugin\" >&2; exit 1; }
+  done
   rm -f /out/*
   cp src-tauri/target/release/bundle/appimage/*_${VERSION}_*.AppImage /out/
   cp src-tauri/target/release/bundle/deb/*_${VERSION}_*.deb /out/

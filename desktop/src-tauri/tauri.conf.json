@@ -54,6 +54,9 @@
     ],
     "category": "Music",
     "linux": {
+      "appimage": {
+        "bundleMediaFramework": true
+      },
       "deb": {
         "provides": ["nocturne"],
         "conflicts": ["nocturne"],
