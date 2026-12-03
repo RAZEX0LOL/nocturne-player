@@ -50,6 +50,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.Role
@@ -152,7 +153,7 @@ internal val LocalCoverFiles = staticCompositionLocalOf<Map<String, String>> { e
                                     Text(song.title, fontFamily = ListeningMono, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
                                     Text(tr(song.artist), color = Muted, maxLines = 1, style = MaterialTheme.typography.bodySmall)
                                 }
-                                PlayerButton(if (vm.playback.playing || vm.playback.buffering) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, tr("Воспроизведение / пауза"), vm::toggle)
+                                PlayerButton(if (vm.playback.playing || vm.playback.buffering) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, tr(if (vm.playback.playing || vm.playback.buffering) "Пауза" else "Воспроизвести"), vm::toggle)
                                 PlayerButton(Icons.Rounded.SkipNext, tr("Следующий трек"), vm::next)
                             }
                         }
@@ -242,9 +243,9 @@ internal val LocalCoverFiles = staticCompositionLocalOf<Map<String, String>> { e
 
 /** «Играло на компьютере»: трек и место, где остановились на другом устройстве. */
 @Composable private fun RemoteQueueBanner(vm: MusicViewModel, remote: app.nocturne.core.RemoteQueue) {
-    val song = remote.songs.firstOrNull { it.id == remote.currentId } ?: remote.songs.first()
+    val song = remote.songs[remote.positionInQueue]
     val seconds = remote.positionMillis / 1000
-    val fromComputer = remote.changedBy == "NocturneDesktop"
+    val fromComputer = remote.changedBy.substringBefore('-') == "NocturneDesktop"
     Box(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 8.dp)) {
         Surface(color = Surface, shape = rounded(16), tonalElevation = 6.dp, shadowElevation = 6.dp) {
             Row(Modifier.padding(start = 16.dp, end = 4.dp, top = 10.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -326,10 +327,7 @@ internal val LocalCoverFiles = staticCompositionLocalOf<Map<String, String>> { e
             if (vm.offline && vm.albums.isNotEmpty()) {
                 item { SectionTitle(tr("Недавно добавлено")) }
                 items(vm.albums.take(6), key = { "cached-" + it.id }) { AlbumRow(it, vm) }
-                if (vm.recentSongs.isNotEmpty()) {
-                    item { SectionTitle(tr(if (vm.recentSongs.any { it.created != null }) "Недавно добавленные треки" else "Треки альбома")) }
-                    itemsIndexed(vm.recentSongs) { index, song -> SongRow(song, vm) { vm.play(vm.recentSongs, index) } }
-                }
+                recentSection(vm)
             }
             itemsIndexed(onDisk) { index, song -> SongRow(song, vm) { vm.play(onDisk, index) } }
         }
@@ -380,12 +378,7 @@ internal val LocalCoverFiles = staticCompositionLocalOf<Map<String, String>> { e
                 }
             }
         }
-        if (vm.recentSongs.isNotEmpty()) {
-            item { SectionTitle(tr(if (vm.recentSongs.any { it.created != null }) "Недавно добавленные треки" else "Треки альбома")) }
-            itemsIndexed(vm.recentSongs, key = { _, song -> "recent-" + song.id }) { index, song ->
-                SongRow(song, vm) { vm.play(vm.recentSongs, index) }
-            }
-        }
+        recentSection(vm)
         if (vm.starred.isNotEmpty()) {
             item {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -404,22 +397,36 @@ internal val LocalCoverFiles = staticCompositionLocalOf<Map<String, String>> { e
     }
 }
 
+private fun androidx.compose.foundation.lazy.LazyListScope.recentSection(vm: MusicViewModel) {
+    val songs = vm.recentSongs
+    if (songs.isEmpty()) return
+    item {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.weight(1f)) { SectionTitle(tr("Недавно добавленные треки")) }
+            if (songs.size > 4) TextButton(onClick = vm::openRecentSongs) { Text(tr("Все")) }
+        }
+    }
+    itemsIndexed(songs.take(4), key = { _, song -> "recent-" + song.id }) { index, song ->
+        SongRow(song, vm) { vm.play(songs, index) }
+    }
+}
+
 @Composable private fun LibraryStatus(vm: MusicViewModel) {
     val context = LocalContext.current
-    val time = vm.libraryCheckedAt?.let { java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.SHORT,
+    val time = vm.lastSuccessfulCheck?.let { java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.SHORT,
         appLocale(context.resources.configuration.locales[0])).format(java.util.Date(it)) }
     val label = when {
         vm.loading -> tr("Обновление медиатеки…")
-        vm.offline || vm.refreshFailed -> time?.let { tr("Сохранённая версия от {time}", "time" to it) } ?: tr("Нет свежих данных")
+        vm.offline || vm.catalogIsStale -> time?.let { tr("Сохранённая версия от {time}", "time" to it) } ?: tr("Нет свежих данных")
         time != null -> tr("Проверено {time}", "time" to time)
         else -> tr("Нет свежих данных")
     }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
-            if (vm.refreshFailed && !vm.loading && !vm.offline) Text(tr("Не удалось обновить медиатеку"), style = MaterialTheme.typography.labelMedium)
+            if (vm.catalogIsStale && !vm.loading && !vm.offline) Text(tr("Не удалось обновить медиатеку"), style = MaterialTheme.typography.labelMedium)
             Text(label, color = Muted, style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("library_status"))
         }
-        IconButton(onClick = { if (vm.offline) vm.retry() else vm.refresh() }, enabled = !vm.loading) {
+        IconButton(onClick = { if (vm.offline) vm.retry() else vm.refresh(forceRecent = true) }, enabled = !vm.loading) {
             Icon(Icons.Rounded.Refresh, tr("Обновить"))
         }
     }
@@ -474,14 +481,19 @@ internal val LocalCoverFiles = staticCompositionLocalOf<Map<String, String>> { e
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable private fun LibraryScreen(vm: MusicViewModel, showAlbums: Boolean, handled: () -> Unit) {
     val categories = when {
-        vm.onDeviceOnly -> listOf("На телефоне")
-        vm.offline -> listOf("Загрузки", "На телефоне", "Альбомы", "Плейлисты")
+        vm.onDeviceOnly -> listOf("На телефоне", "Альбомы", "Артисты", "Плейлисты", "Избранное")
+        vm.offline -> listOf("Загрузки", "На телефоне", "Альбомы", "Плейлисты", "Избранное")
         else -> listOf("Альбомы", "Артисты", "Плейлисты", "Избранное", "На телефоне", "Загрузки")
     }
     var category by key("library-section") { rememberSaveable { mutableStateOf(categories.first()) } }
     LaunchedEffect(showAlbums) {
         if (showAlbums) { category = "Альбомы"; handled() }
     }
+    var deviceGroup by rememberSaveable { mutableStateOf("Треки") }
+    var createOnDevice by rememberSaveable { mutableStateOf<Boolean?>(null) }
+    createOnDevice?.let { local -> CreatePlaylistDialog(local, { createOnDevice = null }) { name ->
+        vm.createPlaylist(name, emptyList(), local); createOnDevice = null
+    } }
     val current = category.takeIf { it in categories } ?: categories.first()
 
     BoxWithConstraints(Modifier.fillMaxSize().padding(horizontal = 18.dp)) {
@@ -507,11 +519,11 @@ internal val LocalCoverFiles = staticCompositionLocalOf<Map<String, String>> { e
             }
             if (vm.offline) item { OfflineBanner(vm) }
             when (current) {
-                "На телефоне" -> localSection(vm)
+                "На телефоне" -> localSection(vm, deviceGroup) { deviceGroup = it }
                 "Загрузки" -> downloadsSection(vm)
                 "Альбомы" -> {
-                    if (!vm.demo) item { LibraryStatus(vm) }
-                    val albums = vm.albums
+                    if (!vm.demo && !vm.onDeviceOnly) item { LibraryStatus(vm) }
+                    val albums = if (vm.onDeviceOnly) vm.deviceAlbums else vm.albums
                     items((albums.size + columns - 1) / columns, key = { "albums-" + albums[it * columns].id }) { row ->
                         Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                             repeat(columns) { column ->
@@ -522,44 +534,74 @@ internal val LocalCoverFiles = staticCompositionLocalOf<Map<String, String>> { e
                     }
                     if (vm.hasMore) item { TextButton(onClick = { vm.refresh(true) }, enabled = !vm.loading) { Text(tr("Загрузить ещё")) } }
                 }
-                "Артисты" -> items(vm.artists, key = { it.id }) { artist ->
+                "Артисты" -> items(if (vm.onDeviceOnly) vm.deviceArtists else vm.artists, key = { it.id }) { artist ->
                     MusicRow(artist.name, tr("Альбомов: {n}", "n" to artist.albumCount), artist.coverArt, vm.client) { vm.openArtist(artist) }
                 }
                 "Плейлисты" -> {
-                    if (vm.playlists.isEmpty()) item { EmptyState(tr("Плейлистов пока нет"), tr("Плейлисты из Navidrome появятся здесь.")) }
-                    items(vm.playlists, key = { it.id }) { playlist ->
-                        MusicRow(playlist.name, tr("Треков: {n}", "n" to playlist.songCount), playlist.coverArt, vm.client) { vm.openPlaylist(playlist) }
+                    if (!vm.demo) item {
+                        Column {
+                            if (vm.client != null && !vm.offline) TextButton(onClick = { createOnDevice = false }) { Text(tr("Новый плейлист на сервере")) }
+                            TextButton(onClick = { createOnDevice = true }) { Text(tr("Новый плейлист на устройстве")) }
+                        }
                     }
+                    val lists = if (vm.demo) vm.playlists else vm.allPlaylists
+                    if (lists.isEmpty()) item { Text(tr("Плейлистов пока нет"), color = Muted) }
+                    items(lists, key = { it.id }) { playlist -> PlaylistRow(vm, playlist) }
+
                 }
                 else -> {
-                    if (vm.starred.isEmpty()) item { EmptyState(tr("Избранного пока нет"), tr("Отмечай треки сердцем — они соберутся здесь.")) }
-                    itemsIndexed(vm.starred) { index, song -> SongRow(song, vm) { vm.play(vm.starred, index) } }
+                    if (vm.favoriteSongs.isEmpty()) item { EmptyState(tr("Избранного пока нет"), tr("Отмечай треки сердцем — они соберутся здесь.")) }
+                    itemsIndexed(vm.favoriteSongs) { index, song -> SongRow(song, vm) { vm.play(vm.favoriteSongs, index) } }
                 }
             }
         }
     }
 }
 
-private fun androidx.compose.foundation.lazy.LazyListScope.localSection(vm: MusicViewModel) {
+private fun androidx.compose.foundation.lazy.LazyListScope.localSection(vm: MusicViewModel, group: String, choose: (String) -> Unit) {
     item { LocalControls(vm) }
     if (vm.local.isEmpty()) {
         item { EmptyState(tr("На телефоне пока нет музыки"), tr("Добавь файлы или папку кнопками выше. Поддерживаются MP3, M4A, AAC, FLAC, WAV, OGG.")) }
     } else {
         item { Text(tr("Треков: {n}", "n" to vm.local.size), color = Muted, style = MaterialTheme.typography.bodySmall) }
-        itemsIndexed(vm.local) { index, song -> SongRow(song, vm) { vm.play(vm.local, index) } }
+        if (!vm.onDeviceOnly) item {
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("Треки", "Альбомы", "Артисты").forEach { kind ->
+                    FilterChip(selected = group == kind, onClick = { choose(kind) }, label = { Text(tr(kind)) })
+                }
+            }
+        }
+        when (if (vm.onDeviceOnly) "Треки" else group) {
+            "Альбомы" -> items(vm.deviceAlbums, key = { it.id }) { AlbumRow(it, vm) }
+            "Артисты" -> items(vm.deviceArtists, key = { it.id }) { artist ->
+                MusicRow(artist.name, tr("Альбомов: {n}", "n" to artist.albumCount), artist.coverArt, null) { vm.openArtist(artist) }
+            }
+            else -> itemsIndexed(vm.local) { index, song -> SongRow(song, vm) { vm.play(vm.local, index) } }
+        }
     }
 }
 
 private fun androidx.compose.foundation.lazy.LazyListScope.downloadsSection(vm: MusicViewModel) {
-    item {
-        Text(
-            tr("Треки с сервера, сохранённые для прослушивания без сети.") +
-                if (vm.downloading.isNotEmpty()) tr(" Сейчас скачивается: {n}.", "n" to vm.downloading.size) else "",
-            color = Muted, style = MaterialTheme.typography.bodySmall,
-        )
+    item { Text(tr("Треки с сервера, сохранённые для прослушивания без сети."), color = Muted, style = MaterialTheme.typography.bodyMedium) }
+    items(vm.pinSnapshots, key = { "pin-" + it.playlist.id }) { pin ->
+        val ready = pin.songs.count(vm::isDownloaded)
+        MusicRow(pin.playlist.name, tr("Готово {ready} из {total}", "ready" to ready, "total" to pin.songs.size),
+            pin.playlist.coverArt, vm.client) { vm.openPlaylist(pin.playlist) }
+    }
+    if (vm.downloadJobs.isNotEmpty()) {
+        item { SectionTitle(tr("Очередь загрузок")) }
+        items(vm.downloadJobs, key = { "job-" + it.song.id }) { job ->
+            Column {
+                Text(job.song.title, style = MaterialTheme.typography.bodyMedium)
+                Text(vm.jobStatus(job), color = Muted, style = MaterialTheme.typography.bodyMedium)
+            }
+        }
+        if (vm.failedDownloads.isNotEmpty() || vm.downloadsFull || vm.offline) item {
+            TextButton(onClick = vm::retryDownloads) { Text(tr("Повторить")) }
+        }
     }
     if (vm.downloaded.isEmpty()) {
-        item { EmptyState(tr("Загрузок пока нет"), tr("Открой альбом и нажми «Скачать», чтобы слушать без сети.")) }
+        if (vm.pinSnapshots.isEmpty() && vm.downloadJobs.isEmpty()) item { EmptyState(tr("Загрузок пока нет"), tr("Открой альбом и нажми «Скачать», чтобы слушать без сети.")) }
     } else {
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -608,6 +650,10 @@ private fun androidx.compose.foundation.lazy.LazyListScope.downloadsSection(vm: 
     var query by rememberSaveable(detail.title) { mutableStateOf("") }
     var order by remember(detail.title) { mutableStateOf(SongOrder.original) }
     var sorting by remember { mutableStateOf(false) }
+    var deleting by rememberSaveable(detail.id) { mutableStateOf(false) }
+    if (deleting) AlertDialog(onDismissRequest = { deleting = false }, title = { Text(tr("Удалить плейлист?")) }, text = { Text(detail.title) },
+        confirmButton = { TextButton(onClick = { deleting = false; vm.deleteDevicePlaylist() }) { Text(tr("Удалить")) } },
+        dismissButton = { TextButton(onClick = { deleting = false }) { Text(tr("Отмена")) } })
     var selecting by remember(detail.title) { mutableStateOf(false) }
     var selected by remember(detail.songs) { mutableStateOf(setOf<Int>()) }
     var playlistPicker by remember { mutableStateOf(false) }
@@ -680,7 +726,10 @@ private fun androidx.compose.foundation.lazy.LazyListScope.downloadsSection(vm: 
                     Text(tr("Новых треков: {n} · Показать", "n" to detail.addedIds.size))
                 }
             }
-            if (detail.kind == "Плейлист" && vm.client != null && !detail.loading && detail.available) {
+            if (detail.kind == "Плейлист" && isLocalId(detail.id)) {
+                TextButton(onClick = { deleting = true }) { Text(tr("Удалить плейлист")) }
+            }
+            if (detail.kind == "Плейлист" && !isLocalId(detail.id) && vm.client != null && !detail.loading && detail.available) {
                 val pinned = detail.id in vm.pinnedIds
                 TextButton(onClick = vm::togglePin) {
                     Text(tr(if (pinned) "Снять закрепление" else "Хранить на устройстве"))
@@ -745,7 +794,10 @@ private fun androidx.compose.foundation.lazy.LazyListScope.downloadsSection(vm: 
                                 OutlinedButton(onClick = { vm.appendToQueue(chosen) }, enabled = chosen.isNotEmpty()) { Text(tr("В очередь")) }
                                 OutlinedButton(onClick = { vm.download(chosen) }, enabled = chosen.isNotEmpty() && vm.client != null && !vm.offline) { Text(tr("Скачать")) }
                             }
-                            OutlinedButton(onClick = { playlistPicker = true }, enabled = chosen.isNotEmpty() && vm.playlists.isNotEmpty() && !vm.offline) { Text(tr("Добавить в плейлист")) }
+                            if (detail.kind == "Плейлист" && isLocalId(detail.id)) {
+                                OutlinedButton(onClick = { vm.removeDeviceEntries(selected); selected = emptySet() }, enabled = selected.isNotEmpty()) { Text(tr("Убрать из плейлиста")) }
+                            }
+                            OutlinedButton(onClick = { playlistPicker = true }, enabled = chosen.isNotEmpty() && chosen.all(vm::canSave) && chosen.map { isLocalId(it.id) }.distinct().size == 1) { Text(tr("Добавить в плейлист")) }
                         }
                     }
                 }
@@ -763,10 +815,31 @@ private fun androidx.compose.foundation.lazy.LazyListScope.downloadsSection(vm: 
     }
 }
 
+@Composable private fun PlaylistRow(vm: MusicViewModel, playlist: Playlist) {
+    val count = tr("Треков: {n}", "n" to playlist.songCount)
+    val subtitle = if (isLocalId(playlist.id)) tr("На этом устройстве") + " · " + count else count
+    MusicRow(playlist.name, subtitle, playlist.coverArt, vm.client) { vm.openPlaylist(playlist) }
+}
+
+@Composable private fun CreatePlaylistDialog(local: Boolean, close: () -> Unit, create: (String) -> Unit) {
+    var name by rememberSaveable { mutableStateOf("") }
+    AlertDialog(onDismissRequest = close, title = { Text(tr(if (local) "Новый плейлист на устройстве" else "Новый плейлист на сервере")) },
+        text = { OutlinedTextField(name, { name = it }, singleLine = true, label = { Text(tr("Название")) }) },
+        confirmButton = { TextButton(enabled = name.isNotBlank(), onClick = { create(name.trim()) }) { Text(tr("Создать")) } },
+        dismissButton = { TextButton(onClick = close) { Text(tr("Отмена")) } })
+}
+
 @Composable private fun PlaylistPicker(vm: MusicViewModel, songs: List<Song>, close: () -> Unit) {
+    val local = songs.all { isLocalId(it.id) }
+    var creating by rememberSaveable { mutableStateOf(false) }
+    if (creating) {
+        CreatePlaylistDialog(local, { creating = false }) { name -> vm.createPlaylist(name, songs, local); close() }
+        return
+    }
     AlertDialog(onDismissRequest = close, title = { Text(tr("Добавить в плейлист")) }, text = {
         Column(Modifier.verticalScroll(rememberScrollState())) {
-            vm.playlists.forEach { playlist ->
+            TextButton(onClick = { creating = true }) { Text(tr(if (local) "Новый плейлист на устройстве" else "Новый плейлист на сервере")) }
+            (if (local) vm.devicePlaylists else vm.playlists).forEach { playlist ->
                 TextButton(onClick = { vm.addToPlaylist(playlist, songs); close() }) { Text(playlist.name) }
             }
         }
@@ -807,15 +880,16 @@ private fun androidx.compose.foundation.lazy.LazyListScope.downloadsSection(vm: 
                 DropdownMenuItem(text = { Text(tr("Сыграть следующим")) }, onClick = { menu = false; vm.playNext(listOf(song)) })
                 DropdownMenuItem(text = { Text(tr("В конец очереди")) }, onClick = { menu = false; vm.appendToQueue(listOf(song)) })
                 if (!isLocalId(song.id) && !song.id.startsWith("radio:") && vm.client != null && !vm.offline) {
-                    if (vm.playlists.isNotEmpty()) DropdownMenuItem(text = { Text(tr("Добавить в плейлист")) }, onClick = { menu = false; playlistPicker = true })
+
                     DropdownMenuItem(text = { Text(tr("Микс по треку")) }, onClick = { menu = false; vm.playMix(song) })
                     DropdownMenuItem(text = { Text(tr("Поделиться")) }, onClick = { menu = false; vm.share(song) })
-                    DropdownMenuItem(
-                        text = { Text(if (vm.isStarred(song)) tr("Убрать из избранного") else tr("В избранное")) },
-                        onClick = { menu = false; vm.toggleStar(song) },
-                    )
                     if (vm.isAutomatic(song)) DropdownMenuItem(text = { Text(tr("Сохранить для офлайна")) }, onClick = { menu = false; vm.download(listOf(song)) })
                     if (!vm.isDownloaded(song)) DropdownMenuItem(text = { Text(tr("Скачать")) }, onClick = { menu = false; vm.download(listOf(song)) })
+                }
+                if (vm.canSave(song)) {
+                    DropdownMenuItem(text = { Text(tr("Добавить в плейлист")) }, onClick = { menu = false; playlistPicker = true })
+                    DropdownMenuItem(text = { Text(tr(if (vm.isStarred(song)) "Убрать из избранного" else "В избранное")) },
+                        onClick = { menu = false; vm.toggleStar(song) })
                 }
                 if (vm.isDownloaded(song)) DropdownMenuItem(text = { Text(tr("Удалить загрузку")) }, enabled = vm.repairingSongID != song.id, onClick = { menu = false; vm.removeDownload(song) })
                 if (isLocalId(song.id)) DropdownMenuItem(text = { Text(tr("Удалить с телефона")) }, onClick = { menu = false; vm.removeLocal(song) })
@@ -827,13 +901,13 @@ private fun androidx.compose.foundation.lazy.LazyListScope.downloadsSection(vm: 
 @Composable private fun SearchScreen(vm: MusicViewModel) {
     val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
     var query by rememberSaveable { mutableStateOf("") }
-    LaunchedEffect(query, vm.local, vm.downloaded, vm.offline) { vm.search(query.trim()) }
+    LaunchedEffect(query, vm.local, vm.downloaded, vm.offline, vm.playlists, vm.devicePlaylists) { vm.search(query.trim()) }
     LazyColumn(Modifier.widthIn(max = 800.dp).fillMaxWidth().testTag("search_page"),
         contentPadding = PaddingValues(horizontal = 18.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         item { ListeningPageTitle(tr("Поиск")) }
         item {
             OutlinedTextField(
-                query, { query = it }, placeholder = { Text(tr("Трек, альбом или исполнитель")) },
+                query, { query = it }, placeholder = { Text(tr("Трек, альбом, артист или плейлист")) },
                 leadingIcon = { Icon(Icons.Rounded.Search, null, tint = MaterialTheme.colorScheme.primary) },
                 trailingIcon = { if (query.isNotEmpty()) IconButton(onClick = { query = "" }) { Icon(Icons.Rounded.Close, tr("Очистить поиск")) } },
                 modifier = Modifier.fillMaxWidth().testTag("catalog_search"),
@@ -860,12 +934,15 @@ private fun androidx.compose.foundation.lazy.LazyListScope.downloadsSection(vm: 
                     TextButton(onClick = { vm.search(query.trim()) }) { Text(tr("Повторить")) }
                 }
             }
+            if (vm.search.playlists.isNotEmpty()) item { SectionTitle(tr("Плейлисты")) }
+            items(vm.search.playlists) { PlaylistRow(vm, it) }
             if (vm.search.artists.isNotEmpty()) item { SectionTitle(tr("Исполнители")) }
             items(vm.search.artists) { artist -> MusicRow(artist.name, tr("Исполнитель"), artist.coverArt, vm.client) { vm.openArtist(artist) } }
             if (vm.search.albums.isNotEmpty()) item { SectionTitle(tr("Альбомы")) }
             items(vm.search.albums) { AlbumRow(it, vm) }
             if (vm.search.songs.isNotEmpty()) item { SectionTitle(tr("Треки")) }
             itemsIndexed(vm.search.songs) { index, song -> SongRow(song, vm) { vm.play(vm.search.songs, index) } }
+            if (vm.moreSearchResults && !vm.searchLoading) item { TextButton(onClick = { vm.search(query.trim(), more = true) }) { Text(tr("Загрузить ещё")) } }
             if (!vm.searchLoading && !vm.searchFailed && vm.search == SearchResult()) item { EmptyState(tr("Ничего не найдено"), tr("Попробуй другое название или исполнителя.")) }
         }
     }
@@ -896,6 +973,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.downloadsSection(vm: 
         }
         BoxWithConstraints(Modifier.fillMaxSize().systemBarsPadding()) {
             val inspector = maxWidth >= 900.dp && maxWidth > maxHeight
+            val compactLandscape = maxWidth > maxHeight && maxHeight < 420.dp
             BackHandler(inspector && showQueue) { showQueue = false }
             Row(Modifier.fillMaxSize()) {
                 Column(Modifier.weight(1f).fillMaxHeight()) {
@@ -911,11 +989,13 @@ private fun androidx.compose.foundation.lazy.LazyListScope.downloadsSection(vm: 
                         }
                     }
                     BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp)) {
-                        val wide = maxWidth >= 480.dp && maxWidth > maxHeight * 1.15f
+                        val wide = (maxWidth >= 480.dp || (compactLandscape && maxWidth >= 432.dp)) && maxWidth > maxHeight * 1.15f
                         PlayerStage(vm, song, wide, constraints.maxHeight, openSource, openAlbum, close,
-                            preview = !showQueue && (maxHeight >= 570.dp || wide) && androidx.compose.ui.platform.LocalDensity.current.fontScale <= 1.4f,
+                            pinTransport = compactLandscape,
+                            preview = !compactLandscape && !showQueue && (maxHeight >= 570.dp || wide) && androidx.compose.ui.platform.LocalDensity.current.fontScale <= 1.4f,
                             showQueue = { showQueue = true })
                     }
+                    if (compactLandscape) PlayerTransport(vm, Modifier.align(Alignment.CenterHorizontally))
                     PlayerTools(vm, showLyrics = { showLyrics = true }, showOutput = {
                         if (!showSystemAudioOutput(context)) showLocalRoutes = true
                     })
@@ -979,7 +1059,7 @@ private fun Modifier.playerSwipe(onDown: () -> Unit, canDismiss: () -> Boolean =
 }
 
 @Composable private fun PlayerStage(vm: MusicViewModel, song: Song, wide: Boolean, viewportHeight: Int,
-    openSource: () -> Unit, openAlbum: (Album) -> Unit, close: () -> Unit, preview: Boolean, showQueue: () -> Unit) {
+    openSource: () -> Unit, openAlbum: (Album) -> Unit, close: () -> Unit, pinTransport: Boolean, preview: Boolean, showQueue: () -> Unit) {
     val scroll = rememberScrollState()
     val album = remember(song, vm.albums, vm.playback.source) { vm.albumForSong(song) }
     Layout(modifier = Modifier.fillMaxWidth().testTag("player_stage").verticalScroll(scroll), content = {
@@ -998,28 +1078,40 @@ private fun Modifier.playerSwipe(onDown: () -> Unit, canDismiss: () -> Boolean =
                     label = { Text(tr(label), fontFamily = ListeningMono, style = MaterialTheme.typography.labelLarge) })
             }
         }
-        PlayerControls(vm, song, preview, openSource, showQueue)
+        val stageHeight = with(androidx.compose.ui.platform.LocalDensity.current) { viewportHeight.toDp() }
+        val metadataHeight = if (pinTransport && wide && stageHeight < 152.dp) stageHeight else 0.dp
+        PlayerControls(vm, song, pinTransport, metadataHeight, preview, openSource, showQueue)
     }) { (artContent, pickerContent, controlsContent), limits ->
         // Сначала измеряем настоящий заголовок и кнопки. Оставшаяся высота определяет размер пластинки.
         val width = limits.maxWidth
         val gutter = if (wide) 24.dp.roundToPx() else 0
-        val artWidth = if (wide) (width * .42f).toInt() else width
+        // В альбомной ориентации сохраняем четыре области касания по 48 dp и центральную кнопку.
+        val transportWidth = 4 * 48.dp.roundToPx() + 68.dp.roundToPx()
+        val artWidth = if (wide) minOf((width * .42f).toInt(), width - gutter - transportWidth) else width
         val controlsWidth = if (wide) width - artWidth - gutter else width
         val controls = controlsContent.measure(Constraints.fixedWidth(controlsWidth))
         val picker = pickerContent.measure(Constraints.fixedWidth(artWidth))
         val spacing = 6.dp.roundToPx()
         val textHeight = if (wide) 0 else controls.height + spacing
         val available = viewportHeight - textHeight - picker.height - 2 * spacing
-        val artSize = minOf(artWidth, 430.dp.roundToPx(), available.coerceAtLeast(80.dp.roundToPx()))
+        // Если альбом и переключатель вместе уже не помещаются, переключатель доступен прокруткой.
+        val foldPicker = pinTransport && wide && available < 80.dp.roundToPx()
+        val preferredArt = if (foldPicker) (viewportHeight - 2 * spacing).coerceAtLeast(0) else available.coerceAtLeast(80.dp.roundToPx())
+        val artSize = minOf(artWidth, 430.dp.roundToPx(), preferredArt)
         val art = artContent.measure(Constraints.fixed(artSize, artSize))
-        val artHeight = art.height + picker.height
+        val pickerOffset = if (foldPicker) viewportHeight else art.height
+        val artHeight = pickerOffset + picker.height
         val contentHeight = if (wide) maxOf(artHeight, controls.height) else artHeight + spacing + controls.height
         val height = maxOf(viewportHeight, contentHeight + 2 * spacing)
         layout(width, height) {
-            val top = if (wide) (height - artHeight) / 2 else (height - contentHeight) / 2
-            art.placeRelative((artWidth - art.width) / 2, top)
-            picker.placeRelative(0, top + art.height)
-            if (wide) controls.placeRelative(artWidth + gutter, (height - controls.height) / 2)
+            val top = when {
+                pinTransport && wide -> 0
+                wide -> (height - artHeight) / 2
+                else -> (height - contentHeight) / 2
+            }
+            art.placeRelative((artWidth - art.width) / 2, if (foldPicker) (viewportHeight - art.height) / 2 else top)
+            picker.placeRelative(0, top + pickerOffset)
+            if (wide) controls.placeRelative(artWidth + gutter, if (pinTransport) 0 else (height - controls.height) / 2)
             else controls.placeRelative(0, top + artHeight + spacing)
         }
     }
@@ -1032,6 +1124,9 @@ private fun Modifier.playerSwipe(onDown: () -> Unit, canDismiss: () -> Boolean =
     Box {
         PlayerButton(Icons.Rounded.MoreVert, tr("Действия с треком"), { menu = true }, if (timerOn) MaterialTheme.colorScheme.primary else Ink)
         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+            DropdownMenuItem(text = { Text(tr("Восстановить звук")) }, onClick = {
+                menu = false; vm.playback.current?.let(vm::restoreAudioOutput)
+            })
             DropdownMenuItem(text = { Text(tr("Информация о треке")) }, onClick = { menu = false; showInformation() })
             DropdownMenuItem(text = { Text(tr(if (timerOn) "Таймер включён" else "Таймер сна")) }, onClick = { menu = false; timer = true })
         }
@@ -1150,24 +1245,18 @@ internal fun speedText(value: Float): String = java.text.NumberFormat.getNumberI
     }
 }
 
-@Composable private fun PlayerControls(vm: MusicViewModel, song: Song, preview: Boolean, openSource: () -> Unit, showQueue: () -> Unit) {
+@Composable private fun PlayerControls(vm: MusicViewModel, song: Song, pinTransport: Boolean, metadataHeight: Dp, preview: Boolean, openSource: () -> Unit, showQueue: () -> Unit) {
     val state = vm.playback
     val accent = MaterialTheme.colorScheme.primary
     var scrub by remember(song.id) { mutableFloatStateOf(-1f) }
     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-        vm.playbackSource?.let { source ->
-            TextButton(onClick = openSource, modifier = Modifier.testTag("player_source"), contentPadding = PaddingValues(horizontal = 4.dp)) {
-                Text(tr(if (source.kind == "playlist") "Из плейлиста «{name}»" else "Из альбома «{name}»", "name" to source.title),
-                    maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-                Icon(Icons.Rounded.ChevronRight, null, Modifier.size(18.dp))
-            }
-        }
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        if (!pinTransport) PlayerSourceLink(vm, openSource)
+        Row(Modifier.heightIn(min = metadataHeight), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(song.title, style = MaterialTheme.typography.headlineMedium, fontFamily = ListeningMono, fontWeight = FontWeight.SemiBold)
                 Text(tr(song.artist), color = Muted, style = MaterialTheme.typography.titleMedium)
             }
-            if (!isLocalId(song.id) && vm.client != null) PlayerButton(
+            if (vm.canSave(song)) PlayerButton(
                 if (vm.isStarred(song)) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
                 tr(if (vm.isStarred(song)) "Убрать из избранного" else "В избранное"), { vm.toggleStar(song) }, if (vm.isStarred(song)) accent else Ink,
             )
@@ -1182,22 +1271,8 @@ internal fun speedText(value: Float): String = java.text.NumberFormat.getNumberI
                 Text("−${timeLabel((state.duration - position).coerceAtLeast(0))}", color = Muted, fontFamily = ListeningMono, style = MaterialTheme.typography.bodyMedium)
             }
         }
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-            PlayerButton(Icons.Rounded.Shuffle, tr("Перемешивать"), vm::toggleShuffle, if (state.shuffle) accent else Ink)
-            PlayerButton(Icons.Rounded.SkipPrevious, tr("Предыдущий трек"), vm::previous)
-            FilledIconButton(
-                onClick = vm::toggle, modifier = Modifier.size(68.dp),
-                colors = IconButtonDefaults.filledIconButtonColors(containerColor = accent, contentColor = MaterialTheme.colorScheme.onPrimary),
-            ) {
-                if (state.buffering) CircularProgressIndicator(Modifier.size(30.dp), color = MaterialTheme.colorScheme.onPrimary)
-                else Icon(if (state.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, tr("Воспроизведение / пауза"), Modifier.size(38.dp))
-            }
-            PlayerButton(Icons.Rounded.SkipNext, tr("Следующий трек"), vm::next)
-            PlayerButton(
-                if (state.repeat == PlaybackQueue.Repeat.one) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
-                tr("Режим повтора"), vm::cycleRepeat, if (state.repeat == PlaybackQueue.Repeat.off) Ink else accent,
-            )
-        }
+        if (pinTransport) PlayerSourceLink(vm, openSource)
+        else PlayerTransport(vm, Modifier.align(Alignment.CenterHorizontally))
         if (!preview) return@Column
         val nextSong = state.queue.getOrNull(state.index + 1)
         Row(Modifier.fillMaxWidth().clip(rounded(16)).background(Surface).clickable(onClick = showQueue)
@@ -1210,6 +1285,40 @@ internal fun speedText(value: Float): String = java.text.NumberFormat.getNumberI
             }
             Icon(Icons.Rounded.ChevronRight, null, tint = Muted)
         }
+    }
+}
+
+@Composable private fun PlayerSourceLink(vm: MusicViewModel, openSource: () -> Unit) {
+    vm.playbackSource?.let { source ->
+        TextButton(onClick = openSource, modifier = Modifier.testTag("player_source"), contentPadding = PaddingValues(horizontal = 4.dp)) {
+            Text(tr(if (source.kind == "playlist") "Из плейлиста «{name}»" else "Из альбома «{name}»", "name" to source.title),
+                maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+            Icon(Icons.Rounded.ChevronRight, null, Modifier.size(18.dp))
+        }
+    }
+}
+
+@Composable private fun PlayerTransport(vm: MusicViewModel, modifier: Modifier) {
+    val state = vm.playback
+    val accent = MaterialTheme.colorScheme.primary
+    Row(modifier.widthIn(max = 360.dp).fillMaxWidth().testTag("player_transport"),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+        ModeButton(Icons.Rounded.Shuffle, tr("Перемешивать"), tr(if (state.shuffle) "Включено" else "Выключено"), state.shuffle, vm::toggleShuffle)
+        PlayerButton(Icons.Rounded.SkipPrevious, tr("Предыдущий трек"), vm::previous)
+        val playLabel = tr(if (state.playing) "Пауза" else "Воспроизвести")
+        FilledIconButton(
+            onClick = vm::toggle, modifier = Modifier.size(68.dp).semantics { contentDescription = playLabel },
+            colors = IconButtonDefaults.filledIconButtonColors(containerColor = accent, contentColor = MaterialTheme.colorScheme.onPrimary),
+        ) {
+            if (state.buffering) CircularProgressIndicator(Modifier.size(30.dp), color = MaterialTheme.colorScheme.onPrimary)
+            else Icon(if (state.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, null, Modifier.size(38.dp))
+        }
+        PlayerButton(Icons.Rounded.SkipNext, tr("Следующий трек"), vm::next)
+        ModeButton(
+            if (state.repeat == PlaybackQueue.Repeat.one) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
+            tr("Режим повтора"), tr(when (state.repeat) { PlaybackQueue.Repeat.off -> "Выключено"; PlaybackQueue.Repeat.one -> "Один трек"; PlaybackQueue.Repeat.all -> "Вся очередь" }),
+            state.repeat != PlaybackQueue.Repeat.off, vm::cycleRepeat,
+        )
     }
 }
 
@@ -1238,6 +1347,15 @@ internal fun speedText(value: Float): String = java.text.NumberFormat.getNumberI
 @Composable private fun ListeningPageTitle(title: String, modifier: Modifier = Modifier) {
     Text(title, modifier, fontFamily = ListeningMono, fontWeight = FontWeight.SemiBold,
         style = MaterialTheme.typography.headlineLarge, fontSize = 36.sp, lineHeight = 43.sp)
+}
+
+@Composable private fun ModeButton(icon: ImageVector, label: String, status: String, active: Boolean, onClick: () -> Unit) {
+    IconButton(onClick = onClick, modifier = Modifier.semantics { stateDescription = status }) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Icon(icon, label, tint = if (active) MaterialTheme.colorScheme.primary else Ink, modifier = Modifier.size(27.dp))
+            if (active) Box(Modifier.size(5.dp).background(MaterialTheme.colorScheme.primary, CircleShape))
+        }
+    }
 }
 
 @Composable private fun PlayerButton(icon: ImageVector, label: String, click: () -> Unit, tint: Color = Ink) {

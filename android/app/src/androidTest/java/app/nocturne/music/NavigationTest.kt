@@ -2,6 +2,7 @@ package app.nocturne.music
 
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
 import android.graphics.Bitmap
 import java.io.File
@@ -77,30 +78,201 @@ class NavigationTest {
         saveListeningScreenshot(if (inspector) "tablet-source" else "phone-source")
     }
 
-    @Test fun libraryRefreshReportsLastSuccessfulSingleAlbumCheck() {
+    @Test fun newTracksReachOldAlbumsAndKeepTheirLastSuccessfulCheck() {
         val model = compose.runOnIdle { ViewModelProvider(compose.activity)[MusicViewModel::class.java] }
         val host = InstrumentationRegistry.getArguments().getString("mockServer", "http://10.0.2.2:4533")
-        val route = "catalog-" + java.util.UUID.randomUUID()
+        val route = "collection-capped-" + java.util.UUID.randomUUID()
         fun command(action: String) {
             val connection = java.net.URL("$host/__test/$action/$route").openConnection() as java.net.HttpURLConnection
             try { connection.requestMethod = "POST"; assertEquals(200, connection.responseCode) } finally { connection.disconnect() }
         }
         compose.runOnIdle { model.connect("$host/$route", "test", "demo") {} }
-        compose.waitUntil(120_000) { model.client?.credentials?.server?.toString()?.contains(route) == true && model.libraryCheckedAt != null && !model.loading }
-        val checked = model.libraryCheckedAt!!
+        compose.waitUntil(120_000) { model.recentSongs.size == 50 && model.libraryCheckedAt != null && !model.loading }
+        assertEquals(40, model.albums.size)
         val initial = model.recentSongs.map { it.id }
-        assertEquals(3, initial.size)
-        command("album-offline")
-        compose.runOnIdle { model.refresh() }
-        compose.waitUntil(30_000) { model.refreshFailed && !model.loading }
-        assertEquals(checked, model.libraryCheckedAt)
-        assertEquals(initial, model.recentSongs.map { it.id })
-        compose.onNodeWithTag("library_status").assertExists()
-        command("online")
+        val checked = System.currentTimeMillis()
+        command("search-offline")
+        try {
+            compose.runOnIdle { model.refresh(forceRecent = true) }
+            compose.waitUntil(30_000) { model.catalogIsStale && !model.loading }
+            assertTrue(model.lastSuccessfulCheck!! <= checked)
+            assertEquals(initial, model.recentSongs.map { it.id })
+            compose.onNodeWithTag("library_status").assertExists()
+        } finally { command("online") }
         command("append-album-track")
-        compose.runOnIdle { model.refresh() }
-        compose.waitUntil(30_000) { !model.refreshFailed && !model.loading && (model.libraryCheckedAt ?: 0) > checked }
-        assertTrue(model.recentSongs.any { it.id == "s9" })
+        compose.runOnIdle { model.refresh(forceRecent = true) }
+        compose.waitUntil(30_000) { !model.catalogIsStale && model.recentSongs.firstOrNull()?.id == "s9" }
+        assertEquals(50, model.recentSongs.map { it.id }.distinct().size)
+        compose.runOnIdle { model.openRecentSongs() }
+        compose.waitUntil(10_000) { model.detail?.songs?.size == 50 }
+        assertEquals(model.recentSongs, model.detail!!.songs)
+    }
+
+    @Test fun anotherAndroidContinuesOnSecondOccurrenceAndLegacyKeepsPosition() {
+        val model = compose.runOnIdle { ViewModelProvider(compose.activity)[MusicViewModel::class.java] }
+        val host = InstrumentationRegistry.getArguments().getString("mockServer", "http://10.0.2.2:4533")
+        val ids = listOf("t0", "t1", "t0", "t2")
+        for ((prefix, expected) in listOf("handoff-" to 2, "legacy-" to 0)) {
+            val base = "$host/$prefix" + java.util.UUID.randomUUID()
+            val sender = app.nocturne.core.NavidromeClient(app.nocturne.core.Credentials(base, "test", "demo"), queueWriter = "NocturneAndroid-" + java.util.UUID.randomUUID())
+            runBlocking { sender.saveIndexedQueue(ids, 2, 4000) }
+            val context = InstrumentationRegistry.getInstrumentation().targetContext
+            context.getSharedPreferences("sync", android.content.Context.MODE_PRIVATE).edit()
+                .putLong("queueSyncedAt.${sender.credentials.account}", System.currentTimeMillis() + 86_400_000).apply()
+            compose.runOnIdle { model.connect(base, "test", "demo") {} }
+            compose.waitUntil(30_000) { model.remoteQueue?.changedBy == sender.queueWriter }
+            assertEquals(expected, model.remoteQueue!!.positionInQueue)
+            assertTrue(model.remoteQueue!!.positionMillis == 4000L)
+            if (prefix == "handoff-") {
+                compose.runOnIdle { model.play(model.remoteQueue!!.songs, 1) }
+                compose.waitUntil(20_000) { model.playback.playing && model.playback.position > 2_500 }
+                assertEquals(sender.queueWriter, runBlocking { sender.playQueue() }?.changedBy)
+            }
+            compose.runOnIdle { model.acceptRemoteQueue() }
+            compose.waitUntil(30_000) { model.playback.index == expected && model.playback.current?.id == "t0" && model.playback.position >= 3900 }
+            compose.runOnIdle { assertEquals(ids, model.playback.queue.map { it.id }); model.next() }
+            compose.waitUntil(20_000) { model.playback.current?.id == ids[expected + 1] }
+        }
+    }
+
+    @Test fun localFavoriteAndPlaylistSurviveServerSignInAndStaySearchable() {
+        val model = compose.runOnIdle { ViewModelProvider(compose.activity)[MusicViewModel::class.java] }
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val dir = File(context.getExternalFilesDir(null), "Music/Audit-" + java.util.UUID.randomUUID()).apply { mkdirs() }
+        val file = File(dir, "01 - Example.m4a")
+        context.assets.open("listening/demo_0.m4a").use { input -> file.outputStream().use { input.copyTo(it) } }
+        try {
+            compose.runOnIdle { model.useOnDevice() }
+            compose.waitUntil(15_000) { model.local.any { it.album == dir.name } }
+            val song = model.local.first { it.album == dir.name }
+            val name = "Device playlist " + java.util.UUID.randomUUID()
+            compose.runOnIdle { model.toggleStar(song); model.createPlaylist(name, listOf(song, song), true) }
+            val list = model.devicePlaylists.single { it.name == name }
+            val persisted = DeviceCollections(context)
+            assertTrue(song.id in persisted.favoriteIds)
+            assertEquals(listOf(song.id, song.id), persisted.tracks(list.id))
+            val unavailable = "local:unavailable-" + java.util.UUID.randomUUID()
+            persisted.save(list.id, name, listOf(song.id, unavailable, song.id))
+            assertTrue(model.deviceAlbums.any { it.name == dir.name })
+            compose.onNodeWithTag("tab_2").performClick()
+            compose.onNodeWithTag("catalog_search").performTextInput(name)
+            compose.onNodeWithTag("catalog_search").performImeAction()
+            compose.onNode(hasText(name) and !hasSetTextAction()).performClick()
+            compose.waitUntil(15_000) { model.detail?.songs?.size == 2 }
+            compose.runOnIdle { model.removeDeviceEntries(setOf(0)) }
+            assertEquals(listOf(unavailable, song.id), persisted.tracks(list.id))
+            val host = InstrumentationRegistry.getArguments().getString("mockServer", "http://10.0.2.2:4533")
+            compose.runOnIdle { model.connect("$host/device-collections", "test", "demo") {} }
+            compose.waitUntil(30_000) { model.client != null && !model.connecting && model.local.any { it.id == song.id } }
+            compose.runOnIdle {
+                assertTrue(model.isStarred(song))
+                assertTrue(list.id in model.allPlaylists.map { it.id })
+                model.search(name)
+            }
+            compose.waitUntil(15_000) { !model.searchLoading && model.search.playlists.singleOrNull()?.id == list.id }
+        } finally { file.delete(); dir.delete() }
+    }
+
+    @Test fun shortSearchPagesUseActualOffsetsAndStopOnRepeatedIds() {
+        okhttp3.mockwebserver.MockWebServer().use { server ->
+            val offsets = java.util.concurrent.CopyOnWriteArrayList<Int>()
+            server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+                override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): okhttp3.mockwebserver.MockResponse {
+                    val url = request.requestUrl!!
+                    val payload = when (url.pathSegments.last().removeSuffix(".view")) {
+                        "getAlbumList2" -> ""","albumList2":{"album":[]}"""
+                        "search3" -> {
+                            val ids = if (url.queryParameter("query") == "CappedSearch") {
+                                val offset = url.queryParameter("songOffset")?.toInt() ?: 0
+                                offsets += offset
+                                if (offset == 0) listOf("a", "b") else listOf("c")
+                            } else emptyList()
+                            val rows = ids.joinToString { """{"id":"$it","title":"CappedSearch $it"}""" }
+                            ""","searchResult3":{"song":[$rows]}"""
+                        }
+                        else -> ""
+                    }
+                    return okhttp3.mockwebserver.MockResponse().setBody("""{"subsonic-response":{"status":"ok"$payload}}""")
+                }
+            }
+            val model = compose.runOnIdle { ViewModelProvider(compose.activity)[MusicViewModel::class.java] }
+            val base = server.url("/").toString().trimEnd('/')
+            compose.runOnIdle { model.connect(base, "test", "demo") {} }
+            compose.waitUntil(20_000) { model.client?.credentials?.server?.toString()?.trimEnd('/') == base && !model.connecting }
+            compose.onNodeWithTag("tab_2").performClick()
+            compose.onNodeWithTag("catalog_search").performTextInput("CappedSearch")
+            compose.onNodeWithTag("catalog_search").performImeAction()
+            compose.waitUntil(15_000) { model.moreSearchResults && !model.searchLoading }
+            compose.onNodeWithText(tr("Загрузить ещё")).performScrollTo().performClick()
+            compose.waitUntil(15_000) { model.search.songs.size == 3 && !model.searchLoading }
+            compose.onNodeWithText(tr("Загрузить ещё")).performScrollTo().performClick()
+            compose.waitUntil(15_000) { !model.moreSearchResults && !model.searchLoading }
+            assertEquals(listOf(0, 2, 3), offsets.toList())
+            assertEquals(listOf("a", "b", "c"), model.search.songs.map { it.id })
+        }
+    }
+
+    @Test fun playerToolsAnnounceModesAndTabletKeepsQueueOnRotation() {
+        val model = compose.runOnIdle { ViewModelProvider(compose.activity)[MusicViewModel::class.java] }
+        compose.runOnIdle { model.useDemo() }
+        compose.waitUntil(20_000) { model.demoReady && model.albums.isNotEmpty() }
+        val songs = app.nocturne.core.DemoLibrary.songs(model.albums.first())
+        compose.runOnIdle { model.play(songs) }
+        compose.waitUntil(20_000) { model.playback.playing }
+        compose.onNodeWithTag("mini_player").performClick()
+        val buttons = listOf("Перемешивать", "Предыдущий трек", "Пауза", "Следующий трек", "Режим повтора").map {
+            compose.onNode(hasContentDescription(tr(it)) and hasAnyAncestor(hasTestTag("player_transport")))
+        }
+        val bounds = buttons.map { it.assertIsDisplayed().fetchSemanticsNode().touchBoundsInRoot }
+        val minimumTarget = with(compose.density) { 48.dp.toPx() } - 1f
+        bounds.forEach {
+            assertTrue(it.width >= minimumTarget && it.height >= minimumTarget)
+            assertEquals(bounds.first().center.y, it.center.y, 1f)
+        }
+        assertTrue(bounds.zipWithNext().all { (left, right) -> left.right <= right.left })
+        fun assertMode(button: SemanticsNodeInteraction, status: String) {
+            button.assert(SemanticsMatcher.expectValue(androidx.compose.ui.semantics.SemanticsProperties.StateDescription, tr(status)))
+        }
+        val shuffle = buttons.first()
+        val repeat = buttons.last()
+        assertMode(shuffle, "Выключено")
+        shuffle.performClick()
+        assertMode(shuffle, "Включено")
+        assertMode(repeat, "Выключено")
+        repeat.performClick()
+        assertMode(repeat, "Вся очередь")
+        repeat.performClick()
+        assertMode(repeat, "Один трек")
+        saveListeningScreenshot("transport")
+        repeat.performClick()
+        assertMode(repeat, "Выключено")
+        shuffle.performClick()
+        assertMode(shuffle, "Выключено")
+        compose.runOnIdle {
+            assertEquals(songs.map { it.id }, model.playback.queue.map { it.id })
+            assertEquals(songs.first().id, model.playback.current?.id)
+        }
+        compose.onNodeWithContentDescription(tr("Действия с треком")).performClick()
+        compose.onNodeWithText(tr("Восстановить звук")).performClick()
+        compose.runOnIdle { model.toggle() }
+        compose.waitUntil(10_000) { !model.playback.playing }
+        val layout = InstrumentationRegistry.getArguments().getString("layout")
+        if (layout == "tablet") {
+            val previousOrientation = compose.activity.requestedOrientation
+            try {
+                compose.runOnUiThread { compose.activity.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE }
+                compose.onNodeWithContentDescription(tr("Очередь")).performClick()
+                compose.waitUntil(15_000) { compose.onAllNodesWithTag("queue_inspector").fetchSemanticsNodes().isNotEmpty() }
+                val queue = model.playback.queue
+                compose.runOnUiThread { compose.activity.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT }
+                compose.waitUntil(15_000) { compose.onAllNodesWithTag("queue_sheet").fetchSemanticsNodes().isNotEmpty() }
+                assertEquals(queue, model.playback.queue)
+                assertEquals(songs.first().id, model.playback.current?.id)
+                // Compose уже сменил раскладку, а системная анимация поворота может ещё идти.
+                InstrumentationRegistry.getInstrumentation().uiAutomation.waitForIdle(750, 8_000)
+                saveListeningScreenshot("retained-queue")
+            } finally { compose.runOnUiThread { compose.activity.requestedOrientation = previousOrientation } }
+        }
     }
 
     @Test fun playlistListenKeepsOrderAndShuffleIsExplicit() {
@@ -153,16 +325,22 @@ class NavigationTest {
 
     @Test fun duplicatePlaylistPinAndArtistBack() {
         val model = compose.runOnIdle { ViewModelProvider(compose.activity)[MusicViewModel::class.java] }
-        val base = "http://10.0.2.2:4533/pin-" + java.util.UUID.randomUUID()
+        val host = InstrumentationRegistry.getArguments().getString("mockServer", "http://10.0.2.2:4533")
+        val base = "$host/pin-" + java.util.UUID.randomUUID()
         compose.runOnIdle { model.connect(base, "test", "demo") {} }
         compose.waitUntil(20_000) { model.client?.credentials?.server.toString().startsWith(base) && model.artists.isNotEmpty() }
         val api = model.client!!
         val ids = listOf("t0", "t2", "t0", "t1")
-        val playlist = runBlocking {
-            val name = "Pinned " + java.util.UUID.randomUUID()
-            api.createPlaylist(name, ids)
-            api.playlists().single { it.name == name }
-        }
+        val name = "Pinned " + java.util.UUID.randomUUID()
+        compose.onNodeWithTag("tab_1").performClick()
+        compose.onNodeWithText(tr("Плейлисты")).performClick()
+        compose.onNodeWithText(tr("Новый плейлист на сервере")).performClick()
+        compose.onNode(hasSetTextAction()).performTextInput(name)
+        compose.onNodeWithText(tr("Создать")).performClick()
+        compose.waitUntil(20_000) { model.playlists.any { it.name == name } }
+        val playlist = model.playlists.single { it.name == name }
+        assertEquals(0, playlist.songCount)
+        runBlocking { api.addToPlaylist(playlist.id, ids) }
         compose.runOnIdle { model.openArtist(model.artists.first()) }
         compose.waitUntil(10_000) { model.detail?.albums?.isNotEmpty() == true }
         val artist = model.detail!!.title
@@ -194,6 +372,12 @@ class NavigationTest {
             model.openPlaylist(playlist)
         }
         compose.waitUntil(10_000) { model.detail?.songs?.map { it.id } == ids + "t1" }
+        compose.runOnIdle { model.clearDetails(); model.search(name) }
+        compose.waitUntil(15_000) { model.search.playlists.singleOrNull()?.id == playlist.id }
+        compose.onNode(hasText(tr("Загрузки"), substring = true) and hasClickAction()).performScrollTo().performClick()
+        compose.onNodeWithText(tr("Готово {ready} из {total}", "ready" to 5, "total" to 5)).assertExists()
+        compose.onNodeWithText(name).performClick()
+        compose.waitUntil(10_000) { model.detail?.songs?.size == 5 && model.detail?.loading == false }
         compose.runOnIdle { model.togglePin(); api.cacheOnly = false }
         assertNull(disk.read(playlist.id))
         compose.runOnIdle { assertTrue(model.downloaded.map { it.id }.containsAll(ids)) }

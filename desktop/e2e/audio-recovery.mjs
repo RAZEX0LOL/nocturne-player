@@ -78,6 +78,37 @@ try {
   await page.getByRole('button', { name: 'Готово' }).click()
   console.log('PASS', engine, 'recovery while paused preserves position and remains paused')
 
+  await page.locator('footer').getByRole('button', { name: 'Сейчас играет', exact: true }).click()
+  const stage = page.getByRole('dialog', { name: 'Сейчас играет' })
+  const trigger = stage.getByRole('button', { name: 'Вывод звука', exact: true })
+  const outputMenu = stage.getByRole('dialog', { name: 'Вывод звука' })
+  await trigger.click()
+  await outputMenu.getByRole('button', { name: 'Восстановить звук' }).waitFor()
+  await page.evaluate(() => {
+    window.__TAURI_INTERNALS__ = { invoke: async command => {
+      if (command === 'open_sound_settings') window.openedSystemSound = true
+    } }
+  })
+  await outputMenu.getByRole('button', { name: 'Выбрать устройство в системе' }).click()
+  await outputMenu.waitFor({ state: 'hidden' })
+  assert.equal(await page.evaluate(() => window.openedSystemSound), true)
+  await page.evaluate(() => { delete window.__TAURI_INTERNALS__ })
+  await trigger.click()
+  await page.evaluate(async () => {
+    const audio = window.__engine
+    audio.seek(1)
+    await audio.play()
+    audio.setLevel(audio.deck, 0)
+  })
+  await page.waitForFunction(() => window.__engine.position > 1.2 && window.signalRMS() < 0.0001)
+  await outputMenu.getByRole('button', { name: 'Восстановить звук' }).click()
+  await outputMenu.waitFor({ state: 'hidden' })
+  await page.waitForFunction(() => window.__engine.playing && window.signalRMS() > 0.02)
+  assert.deepEqual(await page.evaluate(() => window.queueSnapshot()), before)
+  await page.keyboard.press('Escape')
+  await stage.waitFor({ state: 'hidden' })
+  console.log('PASS', engine, 'output menu provides both successful system selection and one-click signal recovery')
+
   // Ошибка запуска второй деки в момент кроссфейда не должна менять очередь или заглушать первую.
   await page.evaluate(() => {
     const audio = window.__engine

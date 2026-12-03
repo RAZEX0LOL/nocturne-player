@@ -57,12 +57,15 @@ function LivingBackground({ cover }: { cover?: string }) {
  * из цветов обложки. Открывается по клику на обложку в нижней панели, закрывается Esc.
  */
 export function NowPlaying({ onClose, onMini }: { onClose: () => void; onMini: () => void }) {
-  const { queue, settings, playing, playlists, savedPlaylists, starredIds, offline, client } = useStore()
+  const { queue, settings, playing, playlists, savedPlaylists, deviceCollection, offline, client } = useStore()
   const song = queue?.current?.song
   const cover = useBigCover(song?.coverArt)
   const [side, setSide] = useState<Side>(() => window.matchMedia('(min-width: 1100px)').matches ? 'queue' : 'player')
   const [fullscreen, setFullscreen] = useState(false)
+  const [outputMenu, setOutputMenu] = useState(false)
   const [outputHint, setOutputHint] = useState(false)
+  const outputTrigger = useRef<HTMLButtonElement>(null)
+  const closeOutput = () => { setOutputMenu(false); setOutputHint(false); outputTrigger.current?.focus() }
   const closeButton = useRef<HTMLButtonElement>(null)
   const lastVolume = useRef(settings.volume || 1)
   const stage = useRef<HTMLDivElement>(null)
@@ -86,7 +89,7 @@ export function NowPlaying({ onClose, onMini }: { onClose: () => void; onMini: (
   }, [])
 
   const origin = queue?.current?.origin
-  const playlist = origin && (playlists.find((one) => one.id === origin.playlistId) ?? savedPlaylists[origin.playlistId]?.playlist)
+  const playlist = origin && (deviceCollection.lists[origin.playlistId]?.playlist ?? playlists.find((one) => one.id === origin.playlistId) ?? savedPlaylists[origin.playlistId]?.playlist)
   const next = queue?.upcoming[0]
   const shown = side
 
@@ -208,9 +211,9 @@ export function NowPlaying({ onClose, onMini }: { onClose: () => void; onMini: (
             </button>}
             <div className="stage-heading">
               <h1 className="stage-title" title={song.title}>{song.title}</h1>
-              {client && !offline && !song.id.startsWith('local:') && !song.streamUrl &&
-                <button className="stage-heart icon-btn" aria-pressed={starredIds.has(song.id)} aria-label={starredIds.has(song.id) ? t('Убрать из избранного') : t('В избранное')} onClick={() => void store.toggleStar(song)}>
-                  <Icon name={starredIds.has(song.id) ? 'heartFilled' : 'heart'} />
+              {(song.id.startsWith('local:') || (client && !offline)) && !song.streamUrl &&
+                <button className="stage-heart icon-btn" aria-pressed={store.isFavorite(song)} aria-label={store.isFavorite(song) ? t('Убрать из избранного') : t('В избранное')} onClick={() => void store.toggleStar(song)}>
+                  <Icon name={store.isFavorite(song) ? 'heartFilled' : 'heart'} />
                 </button>}
             </div>
             <button disabled={!song.artistId} title={song.artist} className="stage-artist" onClick={() => { onClose(); store.openArtistOf(song) }}>
@@ -258,8 +261,8 @@ export function NowPlaying({ onClose, onMini }: { onClose: () => void; onMini: (
         </div>
         <div className="stage-tools-playback">
           <SpeedButton expanded />
-          <button className="stage-tool" title={t('Выбрать устройство в системных настройках звука')}
-            onClick={() => { void openSoundSettings().then((opened) => setOutputHint(!opened)) }}>
+          <button ref={outputTrigger} className="stage-tool" aria-haspopup="dialog" aria-expanded={outputMenu} aria-controls={outputMenu ? 'stage-output-menu' : undefined}
+            onClick={() => { setOutputHint(false); setOutputMenu(!outputMenu) }}>
             <Icon name="headphones" size={17} /><span>{t('Вывод звука')}</span>
           </button>
           <div className="stage-volume">
@@ -270,9 +273,12 @@ export function NowPlaying({ onClose, onMini }: { onClose: () => void; onMini: (
             <Slider value={settings.volume} max={1} step={0.01} onChange={(volume) => store.update({ volume })} label={t('Громкость')} className="slider-on-dark" />
           </div>
         </div>
-        {outputHint && <div className="stage-output-hint">
-          <span role="status">{t(isMac ? 'Выберите устройство в Системных настройках → Звук → Выход.' : isWindows ? 'Выберите устройство в Параметрах → Система → Звук → Вывод.' : 'Выберите устройство в настройках звука или в регуляторе громкости PulseAudio.')}</span>
-          <button onClick={() => setOutputHint(false)} aria-label={t('Закрыть')}><Icon name="close" size={14} /></button>
+        {outputMenu && <div className="stage-output-hint" id="stage-output-menu" role="dialog" aria-label={t('Вывод звука')}
+          onKeyDown={(event) => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closeOutput() } }}>
+          <button autoFocus className="btn" onClick={async () => { if (await openSoundSettings()) closeOutput(); else setOutputHint(true) }}>{t('Выбрать устройство в системе')}</button>
+          {outputHint && <span role="status">{t(isMac ? 'Выберите устройство в Системных настройках → Звук → Выход.' : isWindows ? 'Выберите устройство в Параметрах → Система → Звук → Вывод.' : 'Выберите устройство в настройках звука или в регуляторе громкости PulseAudio.')}</span>}
+          <button type="button" className="btn" onClick={() => { store.restoreAudioOutput(song); closeOutput() }}>{t('Восстановить звук')}</button>
+          <button className="output-dismiss" onClick={closeOutput} aria-label={t('Закрыть')}><Icon name="close" size={14} /></button>
         </div>}
       </div>
     </div>

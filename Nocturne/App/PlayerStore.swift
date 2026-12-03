@@ -38,8 +38,8 @@ final class PlayerStore {
 
     func sourcePlaylist(in library: LibraryStore) -> MusicPlaylist? {
         guard let track = queue.current?.playlistTrack else { return nil }
-        if let songs = library.playlistSongs[track.playlistID], track.row(in: songs) == nil { return nil }
-        return library.playlists.first { $0.id == track.playlistID }
+        if let songs = library.songs(in: track.playlistID), track.row(in: songs) == nil { return nil }
+        return library.visiblePlaylists.first { $0.id == track.playlistID }
     }
     /// Internet radio: a live stream without duration, seeking or scrobbling.
     var isLive: Bool { current.map { directStreams[$0.id] != nil } ?? false }
@@ -85,10 +85,11 @@ final class PlayerStore {
     @ObservationIgnored private var lastServerSync = Date.distantPast
     @ObservationIgnored private var lastRemoteCheck = Date.distantPast
     @ObservationIgnored private var remoteClient: NavidromeClient?
-    /// When this device last saved the queue on the server (or declined another device's one).
-    @ObservationIgnored private var queueSyncedAt: Date {
-        get { Date(timeIntervalSince1970: UserDefaults.standard.double(forKey: "queue.syncedAt.\(client?.credentials.account ?? Self.onDeviceAccount)")) }
-        set { UserDefaults.standard.set(newValue.timeIntervalSince1970, forKey: "queue.syncedAt.\(client?.credentials.account ?? Self.onDeviceAccount)") }
+    @ObservationIgnored private var serverQueueTouched = false
+    // Сравниваем только серверные отметки времени. Часы телефона могут опережать сервер.
+    @ObservationIgnored private var acknowledgedQueue: String {
+        get { UserDefaults.standard.string(forKey: "queue.acknowledgement.\(client?.credentials.account ?? Self.onDeviceAccount)") ?? "" }
+        set { UserDefaults.standard.set(newValue, forKey: "queue.acknowledgement.\(client?.credentials.account ?? Self.onDeviceAccount)") }
     }
     /// Queue entry already submitted as a play, so a track is scrobbled at most once per play.
     @ObservationIgnored private var listening: ListeningSession?
@@ -240,6 +241,8 @@ final class PlayerStore {
     func toggle() { isPlaying ? pause() : resume() }
 
     func pause() {
+        if isPlaying { serverQueueTouched = true }
+        StatsStore.shared.observe(nil, session: nil)
         isPlaying = false; isBuffering = false
         resumeAfterInterruption = false
         player.pause()
@@ -250,6 +253,7 @@ final class PlayerStore {
 
     func resume() {
         guard current != nil else { return }
+        serverQueueTouched = true
         let finished = duration > 0 && elapsed >= duration - 0.5
         guard player.status != .failed, let currentItem, currentItem.status != .failed, player.currentItem === currentItem else {
             startCurrent(at: finished ? 0 : elapsed, autoplay: true, reason: finished ? .selection : .resume)
@@ -264,6 +268,7 @@ final class PlayerStore {
 
     func seek(_ seconds: Double) {
         guard seconds.isFinite else { return }
+        serverQueueTouched = true
         let value = min(max(0, seconds), max(duration, 0))
         elapsed = value
         if currentItem != nil { player.seek(to: CMTime(seconds: value, preferredTimescale: 600)) }
@@ -301,6 +306,9 @@ final class PlayerStore {
     func cycleRepeat() { repeatMode = repeatMode == .off ? .all : repeatMode == .all ? .one : .off }
 
     func stop() {
+        serverSyncTask?.cancel()
+        serverQueueTouched = false
+        StatsStore.shared.observe(nil, session: nil)
         setSleepTimer(minutes: nil)
         isPlaying = false; isBuffering = false
         playbackGeneration = UUID()
@@ -327,7 +335,9 @@ final class PlayerStore {
             self.client = client
             return
         }
+        StatsStore.shared.observe(nil, session: nil)
         serverSyncTask?.cancel()
+        serverQueueTouched = false
         remoteQueue = nil; remoteClient = nil; lastRemoteCheck = .distantPast
         listening = nil; listeningEntry = nil
         self.client = client
@@ -348,7 +358,7 @@ final class PlayerStore {
         listening?.recover(pending: pendingScrobbles)
         listeningEntry = queue.current?.id
         if let listening, listening.submitted, let song = queue.current?.song {
-            StatsStore.shared.record(song, seconds: song.duration ?? 0, playId: listening.playId, account: listening.account)
+            StatsStore.shared.count(song, session: listening)
         }
         duration = current?.duration ?? 0
         elapsed = min(snapshot.elapsed, duration)
@@ -370,7 +380,7 @@ final class PlayerStore {
         listening?.recover(pending: pendingScrobbles)
         listeningEntry = queue.current?.id
         if let listening, listening.submitted, let song = queue.current?.song {
-            StatsStore.shared.record(song, seconds: song.duration ?? 0, playId: listening.playId, account: listening.account)
+            StatsStore.shared.count(song, session: listening)
         }
         duration = current?.duration ?? 0
         elapsed = min(snapshot.elapsed, duration)
@@ -378,6 +388,7 @@ final class PlayerStore {
     }
 
     func save(force: Bool = false) {
+        if force { observeListeningTime(flush: true) }
         guard !LibraryStore.shared.isDemo, !queue.isEmpty, force || Date().timeIntervalSince(lastSaved) > 10 else { return }
         lastSaved = Date()
         syncToServer(soon: force)
@@ -399,19 +410,23 @@ final class PlayerStore {
     /// Saves the queue on the server: shortly after a pause, seek or queue change, otherwise every 30 s while
     /// playing. Only server songs go there — files on this phone and radio mean nothing to other devices.
     private func syncToServer(soon: Bool) {
-        guard let client, network.isOnline, soon || Date().timeIntervalSince(lastServerSync) > 30 else { return }
-        let songs = queue.items.map(\.song).filter { !$0.id.hasPrefix(LocalLibrary.idPrefix) && directStreams[$0.id] == nil }
+        guard serverQueueTouched, remoteQueue == nil, let client, network.isOnline, soon || Date().timeIntervalSince(lastServerSync) > 30 else { return }
+        let entries = queue.items.filter { entry in
+            let id = entry.song.id
+            return !LocalLibrary.isLocal(id) && !id.hasPrefix("radio-") && !id.hasPrefix("radio:") && directStreams[id] == nil
+        }
+        let songs = entries.map(\.song)
         guard !songs.isEmpty else { return }
-        let current = current.flatMap { song in songs.contains { $0.id == song.id } ? song.id : nil }
-        let position = current == nil ? 0 : elapsed
+        guard let selected = entries.firstIndex(where: { $0.id == queue.current?.id }) else { return }
+        let current = songs[selected].id
+        let position = elapsed
         lastServerSync = Date()
         serverSyncTask?.cancel()
-        serverSyncTask = Task { [weak self] in
+        serverSyncTask = Task {
             if soon { try? await Task.sleep(for: .seconds(1.5)) }
             guard !Task.isCancelled else { return }
             do {
-                try await client.savePlayQueue(songIDs: songs.map(\.id), current: current, position: position)
-                if self?.client?.credentials.account == client.credentials.account { self?.queueSyncedAt = Date() }
+                try await client.savePlayQueue(songIDs: songs.map(\.id), current: current, position: position, index: selected)
             } catch { Log.player.notice("Queue not saved on the server: \(error.localizedDescription, privacy: .public)") }
         }
     }
@@ -421,10 +436,15 @@ final class PlayerStore {
     func checkRemoteQueue(client: NavidromeClient?) async {
         guard let client, Date().timeIntervalSince(lastRemoteCheck) > 15 else { return }
         lastRemoteCheck = Date()
-        guard let remote = try? await client.playQueue(), self.client?.credentials.account == client.credentials.account, remote.changedBy != NavidromeClient.clientName,
-              let changed = remote.changedAt, changed > queueSyncedAt.addingTimeInterval(2) else { return }
+        guard let remote = try? await client.playQueue(), self.client?.credentials.account == client.credentials.account, remote.changedBy != NavidromeClient.queueWriter,
+              let changed = remote.changedAt else { return }
+        let token = remote.acknowledgement
+        let previousTime = acknowledgedQueue.components(separatedBy: "|").first.flatMap(Double.init) ?? 0
+        guard changed.timeIntervalSince1970 >= previousTime, token != acknowledgedQueue else { return }
         // Already at the same spot — nothing to offer.
-        if current?.id == remote.current, abs(elapsed - remote.positionSeconds) < 10 { return }
+        if queue.items.map(\.song.id) == remote.entry?.map(\.id), queue.position == remote.selectedIndex,
+           abs(elapsed - remote.positionSeconds) < 1 { return }
+        serverSyncTask?.cancel()
         remoteClient = client
         remoteQueue = remote
     }
@@ -432,16 +452,16 @@ final class PlayerStore {
     func acceptRemoteQueue() {
         guard let remote = remoteQueue, let client = client ?? remoteClient else { return }
         remoteQueue = nil
-        if let changed = remote.changedAt { queueSyncedAt = changed }
-        let songs = (remote.entry ?? []).filter(isPlayable)
-        guard !songs.isEmpty else { return }
-        let index = songs.firstIndex { $0.id == remote.current } ?? 0
+        acknowledgedQueue = remote.acknowledgement
+        let entries = (remote.entry ?? []).enumerated().filter { isPlayable($0.element) }
+        guard let index = entries.firstIndex(where: { $0.offset == remote.selectedIndex }) else { return }
+        let songs = entries.map(\.element)
         play(songs, at: index, shuffle: false, client: client)
-        if songs[index].id == remote.current { seek(remote.positionSeconds) }
+        if remote.current != nil || remote.currentIndex != nil { seek(remote.positionSeconds) }
     }
 
     func dismissRemoteQueue() {
-        if let changed = remoteQueue?.changedAt { queueSyncedAt = changed }
+        if let remoteQueue { acknowledgedQueue = remoteQueue.acknowledgement }
         remoteQueue = nil
     }
 
@@ -521,6 +541,7 @@ final class PlayerStore {
 
     private func startCurrent(at time: Double, autoplay: Bool, reason: StartReason = .selection) {
         guard let song = current, let item = makeItem(for: song) else { return }
+        StatsStore.shared.observe(nil, session: nil)
         if player.status == .failed { replacePlayer() }
         Log.player.notice("Start \(song.id, privacy: .public) at \(time, privacy: .public)s, retry \(reason == .retry, privacy: .public)")
         if reason != .retry { retryCount = 0 }
@@ -534,6 +555,7 @@ final class PlayerStore {
         duration = song.duration ?? 0
         isPlaying = autoplay
         isBuffering = autoplay
+        if autoplay || reason == .selection { serverQueueTouched = true }
         if reason == .selection {
             listening = nil; listeningEntry = nil
         }
@@ -653,6 +675,7 @@ final class PlayerStore {
     }
 
     private func queueDidChange() {
+        serverQueueTouched = true
         DownloadStore.shared.prepare(Array(queue.upcoming).map(\.song), currentID: current?.id)
         prepareNext()
         save(force: true)
@@ -662,6 +685,7 @@ final class PlayerStore {
     private func syncCurrentItem() {
         let actual = player.currentItem
         if actual === currentItem { return }
+        StatsStore.shared.observe(nil, session: nil)
         // AVQueuePlayer silently drops an item that failed to load; that's an error, not the end of the track.
         if let old = currentItem, old.status == .failed || old.error != nil {
             currentFailed()
@@ -763,7 +787,7 @@ final class PlayerStore {
             guard client != nil, storePending(Scrobbles.keep(pendingScrobbles, play)) else { return }
         }
         listening = claimed
-        StatsStore.shared.record(entry.song, seconds: duration, playId: play.playId, account: play.account)
+        if let claimed { StatsStore.shared.count(entry.song, session: claimed) }
         save(force: true)
         if !local { flushPendingScrobbles() }
     }
@@ -875,10 +899,18 @@ final class PlayerStore {
             }
         }
         submitScrobbleIfNeeded()
+        observeListeningTime()
         save()
     }
 
+    private func observeListeningTime(flush: Bool = false) {
+        let playing = !LibraryStore.shared.isDemo && !isLive && isPlaying && player.timeControlStatus == .playing
+            && currentItem != nil && currentItem === player.currentItem && listeningEntry == queue.current?.id
+        StatsStore.shared.observe(playing ? current : nil, session: playing ? listening : nil, flush: flush)
+    }
+
     private func statusChanged(_ status: AVPlayer.TimeControlStatus) {
+        observeListeningTime()
         let buffering = (preparingItem != nil && isPlaying) || (status == .waitingToPlayAtSpecifiedRate && player.currentItem != nil) || waitingForNetwork
         guard buffering != isBuffering else { return }
         isBuffering = buffering

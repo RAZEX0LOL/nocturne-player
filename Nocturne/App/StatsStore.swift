@@ -1,6 +1,6 @@
 import Foundation
 
-/// Local listening history: one record per counted play (same rule as scrobbling). Stays on the device.
+/// История и длительность реального воспроизведения остаются на устройстве.
 @MainActor @Observable
 final class StatsStore {
     static let shared = StatsStore()
@@ -14,25 +14,65 @@ final class StatsStore {
         var date: Date
         var playId: String? = nil
         var account: String? = nil
+        // Старые записи содержат полную длительность трека на момент скроббла.
+        var counted: Bool? = nil
     }
 
     private(set) var plays: [Play] = []
-    private static let url = URL.applicationSupportDirectory.appendingPathComponent("stats.json")
+    private let url: URL
+    private let uptime: () -> TimeInterval
     private static let limit = 20_000
 
-    private init() {
-        if let data = try? Data(contentsOf: Self.url), let saved = try? JSONDecoder().decode([Play].self, from: data) { plays = saved }
+    init(url: URL = URL.applicationSupportDirectory.appendingPathComponent("stats.json"),
+         uptime: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
+        self.url = url
+        self.uptime = uptime
+        if let data = try? Data(contentsOf: url), let saved = try? JSONDecoder().decode([Play].self, from: data) { plays = saved }
     }
 
-    func record(_ song: Song, seconds: Double, playId: String? = nil, account: String? = nil) {
-        if let playId, plays.contains(where: { $0.playId == playId && $0.account == account }) { return }
-        plays.append(Play(songID: song.id, title: song.title, artist: song.artist ?? String(localized: "Неизвестный исполнитель"),
-                          album: song.album ?? "", seconds: seconds, date: Date(), playId: playId, account: account))
-        if plays.count > Self.limit { plays.removeFirst(plays.count - Self.limit) }
+    private struct Interval {
+        var song: Song
+        var session: ListeningSession
+        var since: TimeInterval
+    }
+    @ObservationIgnored private var interval: Interval?
+
+    func observe(_ song: Song?, session: ListeningSession?, flush: Bool = false) {
+        let now = uptime()
+        let same = session != nil && interval?.session.playId == session?.playId && interval?.session.account == session?.account
+        if let prior = interval {
+            if same && !flush && now - prior.since < 60 { return }
+            accumulate(prior.song, session: prior.session, seconds: max(0, now - prior.since))
+        }
+        if let song, let session { interval = Interval(song: song, session: session, since: now) }
+        else { interval = nil }
+    }
+
+    func count(_ song: Song, session: ListeningSession) {
+        accumulate(song, session: session, seconds: 0)
+    }
+
+    private func accumulate(_ song: Song, session: ListeningSession, seconds: Double) {
+        if let i = plays.lastIndex(where: { $0.playId == session.playId && $0.account == session.account }) {
+            guard let counted = plays[i].counted, seconds > 0 || (!counted && session.submitted) else { return }
+            plays[i].seconds += seconds
+            plays[i].counted = counted || session.submitted
+        } else {
+            guard seconds > 0 || session.submitted else { return }
+            let start = Date(timeIntervalSince1970: session.startedAt / 1000)
+            plays.append(Play(songID: song.id, title: song.title, artist: song.artist ?? String(localized: "Неизвестный исполнитель"),
+                              album: song.album ?? "", seconds: seconds, date: start, playId: session.playId,
+                              account: session.account, counted: session.submitted))
+            if plays.count > Self.limit { plays.removeFirst(plays.count - Self.limit) }
+        }
         save()
     }
 
-    func clear() { plays = []; save() }
+    func clear() {
+        plays = []
+        interval?.since = uptime()
+        save()
+    }
 
     func plays(since date: Date) -> [Play] { plays.filter { $0.date >= date } }
 
@@ -49,7 +89,7 @@ final class StatsStore {
 
     private func save() {
         guard let data = try? JSONEncoder().encode(plays) else { return }
-        try? FileManager.default.createDirectory(at: Self.url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try? data.write(to: Self.url, options: .atomic)
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? data.write(to: url, options: .atomic)
     }
 }

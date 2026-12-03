@@ -1,3 +1,4 @@
+import { sectionsFor } from './sections'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { Album, Artist, Song } from '../core/models'
 import { store, useStore, type View } from '../state/store'
@@ -15,19 +16,6 @@ interface Command {
   group: string
   run: () => void
 }
-
-const SECTIONS: Array<{ view: View; label: string; icon: IconName }> = [
-  { view: { kind: 'home' }, label: 'Главная', icon: 'home' },
-  { view: { kind: 'search' }, label: 'Поиск', icon: 'search' },
-  { view: { kind: 'albums' }, label: 'Альбомы', icon: 'album' },
-  { view: { kind: 'artists' }, label: 'Артисты', icon: 'artist' },
-  { view: { kind: 'playlists' }, label: 'Плейлисты', icon: 'playlist' },
-  { view: { kind: 'favorites' }, label: 'Избранное', icon: 'heart' },
-  { view: { kind: 'genres' }, label: 'Жанры', icon: 'genre' },
-  { view: { kind: 'radio' }, label: 'Радио', icon: 'radio' },
-  { view: { kind: 'local' }, label: 'На компьютере', icon: 'computer' },
-  { view: { kind: 'downloads' }, label: 'Загрузки', icon: 'download' },
-]
 
 /** Совпадение без учёта регистра по любому слову — «тем св» найдёт «Тема: светлая». */
 export function matches(text: string, query: string): boolean {
@@ -54,7 +42,8 @@ export function CommandPalette({
   onMini: () => void
   onSettings: () => void
 }) {
-  const { playlists, queue, playing, client, offline, local, downloadedSongs } = useStore()
+  const { queue, playing, client, offline, serverless, local, downloadedSongs } = useStore()
+  const playlists = store.visiblePlaylists()
   const [query, setQuery] = useState('')
   const [found, setFound] = useState<{ songs: Song[]; albums: Album[]; artists: Artist[] }>({ songs: [], albums: [], artists: [] })
   const [selected, setSelected] = useState(0)
@@ -98,7 +87,7 @@ export function CommandPalette({
         ] as const
       ).map(([theme, label]) => ({ id: `theme-${theme}`, title: t(label), icon: 'settings' as IconName, group: t('Оформление'), run: () => store.update({ theme }) })),
       { id: 'settings', title: t('Настройки'), icon: 'settings' as IconName, group: t('Разделы'), run: () => (onClose(), onSettings()) },
-      ...SECTIONS.map((section) => ({ id: `go-${section.view.kind}`, title: t(section.label), icon: section.icon, group: t('Разделы'), run: go(section.view) })),
+      ...sectionsFor(serverless, offline).map((section) => ({ id: `go-${section.view.kind}`, title: t(section.label), icon: section.icon, group: t('Разделы'), run: go(section.view) })),
       ...playlists.map((playlist) => ({
         id: `pl-${playlist.id}`,
         title: playlist.name,
@@ -136,7 +125,7 @@ export function CommandPalette({
       })),
     ]
     return [...local, ...remote]
-  }, [query, found, playlists, queue, playing, onClose, onMini, onNowPlaying, onSettings])
+  }, [query, found, playlists, serverless, offline, queue, playing, onClose, onMini, onNowPlaying, onSettings])
 
   useEffect(() => setSelected(0), [query, found])
   useEffect(() => {

@@ -406,7 +406,7 @@ pub async fn download_track(
         .unwrap_or("")
         .to_string();
     if response.content_length().zip(limit_bytes).is_some_and(|(size, limit)| size > limit) {
-        return Err("достигнут лимит места".into());
+        return Err("download_limit".into());
     }
     let expected_size = response.content_length();
     if content_type.starts_with("text/") || content_type.contains("json") {
@@ -420,13 +420,13 @@ pub async fn download_track(
         let chunk = chunk.map_err(|e| error("загрузка", e))?;
         if automatic && !crate::network::unmetered() {
             drop(file); let _ = tokio::fs::remove_file(&partial).await;
-            return Err("ожидание неограниченной сети".into());
+            return Err("download_metered".into());
         }
         size += chunk.len() as u64;
         if limit_bytes.is_some_and(|limit| size > limit) {
             drop(file);
             let _ = tokio::fs::remove_file(&partial).await;
-            return Err("достигнут лимит места".into());
+            return Err("download_limit".into());
         }
         file.write_all(&chunk).await.map_err(|e| error("запись", e))?;
     }

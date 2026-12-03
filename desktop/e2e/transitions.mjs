@@ -9,9 +9,9 @@ const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, loc
 const wait = (ms) => page.waitForTimeout(ms)
 const title = () => page.locator('footer .font-semibold').first().innerText()
 
-await page.goto('http://localhost:1431/'); await wait(700)
+await page.goto(process.env.BASE ?? 'http://localhost:1431/'); await wait(700)
 const inputs = page.locator('input')
-await inputs.nth(0).fill('http://127.0.0.1:4533'); await inputs.nth(1).fill('test'); await inputs.nth(2).fill('demo')
+await inputs.nth(0).fill(process.env.SERVER ?? `http://127.0.0.1:4533/transitions-${Date.now()}`); await inputs.nth(1).fill('test'); await inputs.nth(2).fill('demo')
 await page.locator('button[type=submit]').click()
 await page.locator('nav button', { hasText: 'Альбомы' }).waitFor({ timeout: 15000 }); await wait(500)
 
@@ -27,11 +27,16 @@ async function setFade(seconds) {
 await setFade(3)
 await page.locator('nav button', { hasText: 'Альбомы' }).click(); await wait(500)
 await page.locator('main .group > button').first().click(); await wait(800)
-const started = Date.now()
+// Загрузка и декодирование не входят в длительность воспроизведения до перехода.
+await page.evaluate(() => {
+  for (const deck of window.__engine.decks) {
+    deck.element.addEventListener('playing', () => { window.__firstPlayingAt ??= performance.now() }, { once: true })
+  }
+})
 await page.locator('main .song-row').first().dblclick()
 await page.waitForFunction(() => (window.__transitions ?? []).length >= 1, null, { timeout: 15000 })
-const switchedAfter = (Date.now() - started) / 1000
 const first = await page.evaluate(() => window.__transitions[0])
+const switchedAfter = (first.at - await page.evaluate(() => window.__firstPlayingAt)) / 1000
 // Трек 8 с, поэтому кроссфейд ограничен третью трека — 2,67 с, а не 3 с из настроек.
 check(Math.abs(first.overlap - 8 / 3) < 0.15, `кроссфейд длится ${first.overlap.toFixed(2)} с (не больше трети трека)`)
 check(Math.abs(first.outgoingLeft - 8 / 3) < 0.15, `начался за ${first.outgoingLeft.toFixed(2)} с до конца трека`)

@@ -2,6 +2,7 @@
 """Minimal Subsonic/Navidrome mock for simulator checks: 1 album, 3 short WAV tracks, PNG covers."""
 import hashlib, io, json, math, os, struct, sys, time, wave, zlib
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
+from itertools import count
 from urllib.parse import urlparse, parse_qs
 
 TRACK_SECONDS = float(sys.argv[1]) if len(sys.argv) > 1 else 8
@@ -32,14 +33,33 @@ SIMILAR = {"id": "s9", "title": "Похожий трек", "artist": "Another Ar
 AUDIO[SIMILAR["id"]] = wav(880)
 SONG_BY_ID = {s["id"]: s for s in SONGS + [SIMILAR]}
 PLAYLISTS = {}
+PLAYLIST_NUMBERS = count(1)
 RATINGS = {}
 UNAVAILABLE_ROUTES = {}
 EXPANDED_ALBUM_ROUTES = set()
 NATIVE_TOKEN = "mock-native-token"
-PLAY_QUEUE = {}
+PLAY_QUEUES = {}
 STARRED = {"t0"}
 ALBUM = {"id": "al-1", "name": "Mock Album", "artist": "Mock Artist", "artistId": "ar-1", "coverArt": "al-1", "songCount": 3, "year": 2026}
 ARTIST = {"id": "ar-1", "name": "Mock Artist", "albumCount": 1, "coverArt": "al-1"}
+
+# Более одной страницы поиска позволяет проверить новую песню в старом альбоме.
+COLLECTION_ALBUMS = [{**ALBUM, "id": f"al-{i}", "name": f"Collection {i}", "songCount": 12}
+                     for i in range(50, 1, -1)] + [ALBUM]
+COLLECTION_SONGS = [
+    {**SONGS[0], "id": f"{album['id']}-t{i}", "title": f"{album['name']} · {i}",
+     "albumId": album["id"], "album": album["name"], "track": i, "created": "2026-09-01T00:00:00Z"}
+    for album in COLLECTION_ALBUMS[:-1] for i in range(1, 13)
+] + SONGS
+for song in COLLECTION_SONGS:
+    SONG_BY_ID[song["id"]] = song
+    AUDIO.setdefault(song["id"], AUDIO["t0"])
+
+def page(items, params, offset, count, default, cap=None):
+    start = max(0, int(params.get(offset, 0)))
+    size = max(0, int(params.get(count, default)))
+    if cap is not None: size = min(size, cap)
+    return items[start:start + size]
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args): pass
@@ -72,13 +92,15 @@ class Handler(BaseHTTPRequestHandler):
             if method == "GET":
                 return self.reply(json.dumps([{"id": pid, "name": p["name"], "rules": p.get("rules")} for pid, p in PLAYLISTS.items()]).encode())
             if method == "POST":
-                pid = f"pl{len(PLAYLISTS) + 1}"; PLAYLISTS[pid] = {"name": body["name"], "songs": [], "rules": body.get("rules")}
+                pid = f"pl{next(PLAYLIST_NUMBERS)}"
+                PLAYLISTS[pid] = {"name": body["name"], "songs": [], "rules": body.get("rules"), "public": body.get("public", False)}
                 return self.reply(json.dumps({"id": pid}).encode())
         if len(parts) == 4 and parts[2] == "playlist" and parts[3] in PLAYLISTS:
             p = PLAYLISTS[parts[3]]
-            if method == "GET": return self.reply(json.dumps({"id": parts[3], "name": p["name"], "rules": p.get("rules")}).encode())
+            if method == "GET": return self.reply(json.dumps({"id": parts[3], "name": p["name"], "rules": p.get("rules"), "public": p.get("public", False)}).encode())
             if method == "PUT":
-                p["name"] = body.get("name", p["name"]); p["rules"] = body.get("rules"); return self.reply(b"{}")
+                p.update({key: body[key] for key in ("name", "rules", "public") if key in body})
+                return self.reply(b"{}")
         return self.reply(b"{}", status=404)
 
     def do_POST(self):
@@ -87,9 +109,10 @@ class Handler(BaseHTTPRequestHandler):
         if len(parts) == 3 and parts[0] == "__test" and parts[1] == "append-album-track" and parts[2]:
             EXPANDED_ALBUM_ROUTES.add(parts[2])
             return self.reply(b"ok", "text/plain")
-        if len(parts) == 3 and parts[0] == "__test" and parts[2] and parts[1] in ("online", "offline", "album-offline"):
+        outages = {"offline": "*", "album-offline": "getAlbum", "search-offline": "search3"}
+        if len(parts) == 3 and parts[0] == "__test" and parts[2] and (parts[1] == "online" or parts[1] in outages):
             if parts[1] == "online": UNAVAILABLE_ROUTES.pop(parts[2], None)
-            else: UNAVAILABLE_ROUTES[parts[2]] = "getAlbum" if parts[1] == "album-offline" else "*"
+            else: UNAVAILABLE_ROUTES[parts[2]] = outages[parts[1]]
             return self.reply(b"ok", "text/plain")
         return self.native("POST")
     def do_PUT(self): return self.native("PUT")
@@ -125,9 +148,10 @@ class Handler(BaseHTTPRequestHandler):
         return token.lower() == hashlib.md5((PASSWORD + salt).encode()).hexdigest()
 
     def do_GET(self):
-        url = urlparse(self.path); q = {k: v[0] for k, v in parse_qs(url.query).items()}
+        url = urlparse(self.path); q = {k: v[0] for k, v in parse_qs(url.query, keep_blank_values=True).items()}
         endpoint = url.path.rsplit("/", 1)[-1].replace(".view", "")
-        if UNAVAILABLE_ROUTES.get(url.path.strip("/").split("/", 1)[0]) in ("*", endpoint):
+        route = url.path.strip("/").split("/", 1)[0]
+        if UNAVAILABLE_ROUTES.get(route) in ("*", endpoint):
             return self.reply(b"offline", "text/plain", status=503)
         # Интернет-радио — чужой поток без подписи Subsonic и без CORS, как у настоящих станций.
         if url.path.startswith("/api/"): return self.native("GET")
@@ -138,6 +162,9 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/fail-next-stream":
             FAIL_STREAMS.add(q.get("id", "t2"))
             return self.reply(b"ok", "text/plain")
+        indexed = not route.startswith("legacy-")
+        if endpoint == "getOpenSubsonicExtensions":
+            return self.ok(openSubsonicExtensions=[{"name": "indexBasedQueue", "versions": [1]}] if indexed else [])
         # Подпись проверяется по-настоящему: иначе ошибку в алгоритме заметит только живой Navidrome.
         if not self.signed(q):
             print(time.strftime("%H:%M:%S"), endpoint, "неверная подпись", flush=True)
@@ -145,17 +172,22 @@ class Handler(BaseHTTPRequestHandler):
         extra = {k: q[k] for k in ("id", "query", "size", "format", "maxBitRate", "offset", "type", "submission", "name", "genre", "playlistId", "songIdToAdd", "songIndexToRemove") if k in q}
         print(time.strftime("%H:%M:%S"), endpoint, extra, "range=" + self.headers.get("Range", "-"), flush=True)
         if endpoint == "ping": return self.ok()
-        if endpoint == "getAlbumList2": return self.ok(albumList2={"album": [] if q.get("offset", "0") != "0" else [ALBUM]})
+        large_collection = route.startswith("collection-")
+        albums = COLLECTION_ALBUMS if large_collection else [ALBUM]
+        library_songs = COLLECTION_SONGS if large_collection else SONGS
+        if route in EXPANDED_ALBUM_ROUTES:
+            library_songs = library_songs + [{**SIMILAR, "albumId": ALBUM["id"], "album": ALBUM["name"], "created": "2026-12-01T10:00:00Z"}]
+        if endpoint == "getAlbumList2": return self.ok(albumList2={"album": page(albums, q, "offset", "size", 10)})
         if endpoint == "getArtists": return self.ok(artists={"index": [{"name": "M", "artist": [ARTIST]}]})
-        if endpoint == "getArtist": return self.ok(artist={**ARTIST, "album": [ALBUM]})
+        if endpoint == "getArtist": return self.ok(artist={**ARTIST, "album": albums})
         if endpoint == "search3":
             # Поиск по подстроке без учёта регистра — как у Navidrome для простых запросов.
             needle = q.get("query", "").lower()
             match = lambda text: needle in (text or "").lower()
             return self.ok(searchResult3={
-                "song": [s for s in SONGS if match(s["title"]) or match(s["artist"])],
-                "album": [ALBUM] if match(ALBUM["name"]) or match(ALBUM["artist"]) else [],
-                "artist": [ARTIST] if match(ARTIST["name"]) else [],
+                "song": page([s for s in library_songs if match(s["title"]) or match(s["artist"])], q, "songOffset", "songCount", 20, 125 if route.startswith("collection-capped-") else None),
+                "album": page([a for a in albums if match(a["name"]) or match(a["artist"])], q, "albumOffset", "albumCount", 20),
+                "artist": page([ARTIST] if match(ARTIST["name"]) else [], q, "artistOffset", "artistCount", 20),
             })
         if endpoint == "getPlaylists":
             return self.ok(playlists={"playlist": [{"id": pid, "name": p["name"], "songCount": len(p["songs"]), "coverArt": "al-1"} for pid, p in PLAYLISTS.items()]})
@@ -164,10 +196,20 @@ class Handler(BaseHTTPRequestHandler):
             entries = self.smart_songs(p["rules"]) if p.get("rules") else [SONG_BY_ID[i] for i in p["songs"]]
             return self.ok(playlist={"id": q["id"], "name": p["name"], "entry": entries})
         if endpoint == "createPlaylist":
-            pid = f"pl{len(PLAYLISTS) + 1}"; PLAYLISTS[pid] = {"name": q["name"], "songs": parse_qs(url.query).get("songId", [])}; return self.ok()
+            songs = parse_qs(url.query).get("songId", [])
+            if "playlistId" in q:
+                target = PLAYLISTS.get(q["playlistId"])
+                if target is None: return self.failed(70, "Playlist not found")
+                target["songs"] = songs
+            elif q.get("name"):
+                PLAYLISTS[f"pl{next(PLAYLIST_NUMBERS)}"] = {"name": q["name"], "songs": songs}
+            else:
+                return self.failed(10, "Missing playlistId or name")
+            return self.ok()
         if endpoint == "updatePlaylist":
             p = PLAYLISTS[q["playlistId"]]; multi = parse_qs(url.query)
             if "name" in q: p["name"] = q["name"]
+            if "public" in q: p["public"] = q["public"].lower() == "true"
             for idx in sorted((int(i) for i in multi.get("songIndexToRemove", [])), reverse=True): p["songs"].pop(idx)
             p["songs"] += multi.get("songIdToAdd", []); return self.ok()
         if endpoint == "deletePlaylist": PLAYLISTS.pop(q["id"], None); return self.ok()
@@ -183,15 +225,35 @@ class Handler(BaseHTTPRequestHandler):
                 ]}]})
             return self.ok(lyricsList={"structuredLyrics": [{"lang": "rus", "synced": True, "line": [{"start": i * 5000, "value": f"Строка {i + 1}"} for i in range(8)]}]})
         if endpoint == "getAlbum":
-            extra_track = [{**SIMILAR, "albumId": ALBUM["id"], "album": ALBUM["name"]}] if url.path.strip("/").split("/", 1)[0] in EXPANDED_ALBUM_ROUTES else []
-            return self.ok(album={**ALBUM, "songCount": len(SONGS) + len(extra_track), "song": SONGS + extra_track})
-        if endpoint == "savePlayQueue":
-            PLAY_QUEUE.update(ids=parse_qs(url.query).get("id", []), current=q.get("current"), position=int(q.get("position", 0)),
-                              changed=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), changedBy=q.get("c", "")); return self.ok()
-        if endpoint == "getPlayQueue":
-            if not PLAY_QUEUE.get("ids"): return self.ok()
-            return self.ok(playQueue={"entry": [SONG_BY_ID[i] for i in PLAY_QUEUE["ids"] if i in SONG_BY_ID], "current": PLAY_QUEUE["current"],
-                                      "position": PLAY_QUEUE["position"], "changed": PLAY_QUEUE["changed"], "changedBy": PLAY_QUEUE["changedBy"], "username": "test"})
+            album = next((a for a in albums if a["id"] == q.get("id")), ALBUM)
+            tracks = [s for s in library_songs if s["albumId"] == album["id"]]
+            return self.ok(album={**album, "songCount": len(tracks), "song": tracks})
+        owner = (route, q.get("u"))
+        if endpoint in ("savePlayQueueByIndex", "getPlayQueueByIndex") and not indexed:
+            return self.failed(70, "Extension not supported")
+        if endpoint in ("savePlayQueue", "savePlayQueueByIndex"):
+            ids = parse_qs(url.query).get("id", [])
+            if any(song_id not in SONG_BY_ID for song_id in ids): return self.failed(70, "Song not found")
+            current = q.get("current")
+            index = ids.index(current) if current in ids else 0
+            if endpoint == "savePlayQueueByIndex":
+                try:
+                    index = int(q.get("currentIndex", -1))
+                except ValueError:
+                    return self.failed(10, "Invalid currentIndex")
+                if (ids and not 0 <= index < len(ids)) or (not ids and "currentIndex" in q):
+                    return self.failed(10, "Invalid currentIndex")
+                current = ids[index] if ids else None
+            PLAY_QUEUES[owner] = dict(ids=ids, current=current, index=index, position=int(q.get("position", 0)),
+                                      changed=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), changedBy=q.get("c", ""))
+            return self.ok()
+        if endpoint in ("getPlayQueue", "getPlayQueueByIndex"):
+            queue = PLAY_QUEUES.get(owner)
+            if not queue or not queue["ids"]: return self.ok()
+            payload = {key: queue[key] for key in ("position", "changed", "changedBy")}
+            payload.update(entry=[SONG_BY_ID[i] for i in queue["ids"]], username=q.get("u"))
+            if endpoint == "getPlayQueueByIndex": return self.ok(playQueueByIndex={**payload, "currentIndex": queue["index"]})
+            return self.ok(playQueue={**payload, "current": queue["current"]})
         if endpoint == "getSimilarSongs2": return self.ok(similarSongs2={"song": [x for x in SONGS + [SIMILAR] if x["id"] != q.get("id")]})
         if endpoint == "createShare":
             return self.ok(shares={"share": [{"id": "sh1", "url": f"http://127.0.0.1:{self.server.server_port}/share/{q.get('id')}", "entry": []}]})

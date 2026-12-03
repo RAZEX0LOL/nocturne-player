@@ -22,6 +22,10 @@ an existing server. The demo includes fictional albums, procedural artwork and o
 
 Library search, favorites, playlists, downloads, synced lyrics, optional LRCLIB lookup,
 equalizer, ReplayGain and server queue synchronization are available across the clients.
+Home shows songs recently added to older albums when the server supplies a date for each track.
+Imported files can be saved to on-device playlists and favorites. These collections stay
+available offline and after connecting to a server. On servers that support `indexBasedQueue`,
+continuing on another device preserves the playback position and the exact occurrence of a repeated song.
 Each platform has its own UI and audio engine; individual features and system integrations
 vary. CarPlay requires a separate entitlement from Apple.
 

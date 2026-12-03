@@ -1,5 +1,5 @@
 import { playlistTrackIndex, playlistTracks, type PlaylistTrack } from '../core/queue'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { Album, Artist, Playlist, Song } from '../core/models'
 import { SHELVES, store, useStore, type ShelfId } from '../state/store'
 import { Cover, SongArtwork, albumArtworkLabel } from './Cover'
@@ -27,16 +27,19 @@ function Title({ children, action }: { children: React.ReactNode; action?: React
 function PlayButtons({ songs, downloadable = false, playlistId }: { songs: Song[]; downloadable?: boolean; playlistId?: string }) {
   const { client, offline, downloads, downloading } = useStore()
   if (!songs.length) return null
-  const origins = () => playlistId ? playlistTracks(playlistId, songs) : undefined
+  const allOrigins = playlistId ? playlistTracks(playlistId, songs) : undefined
+  const playable = songs.map((song, index) => ({ song, origin: allOrigins?.[index] })).filter(({ song }) => store.isPlayable(song))
+  const play = (shuffle: boolean) => void store.play(playable.map((row) => row.song), shuffle ? Math.floor(Math.random() * playable.length) : 0, shuffle,
+    allOrigins ? playable.map((row) => row.origin) : undefined)
   const missing = songs.filter((song) => !downloads[song.id])
   const busy = songs.some((song) => downloading[song.id])
   return (
     <div className="flex flex-wrap gap-2">
-      <button onClick={() => void store.play(songs, 0, false, origins())} className="btn btn-accent">
+      <button disabled={!playable.length} onClick={() => play(false)} className="btn btn-accent">
         <Icon name="play" size={14} />
-        {t('Слушать')}
+        {playable.length < songs.length ? t('Слушать доступные · {ready} из {total}', { ready: playable.length, total: songs.length }) : t('Слушать')}
       </button>
-      <button onClick={() => void store.play(songs, Math.floor(Math.random() * songs.length), true, origins())} className="btn">
+      <button disabled={!playable.length} onClick={() => play(true)} className="btn">
         <Icon name="shuffle" size={14} />
         {t('Перемешать')}
       </button>
@@ -84,21 +87,37 @@ export function OfflineBanner({ showCatalog = false }: { showCatalog?: boolean }
   )
 }
 
-function LibraryRefreshStatus() {
-  const { catalogRefresh, catalogCheckedAt, recent } = useStore()
-  const checking = catalogRefresh === 'checking'
+function LibraryRefreshStatus({ albumFallback }: { albumFallback: boolean }) {
+  const { catalogRefresh, catalogCheckedAt, newestChecking, newestFailed, newestCheckedAt, recent, offline } = useStore()
+  const checking = newestChecking || (albumFallback && catalogRefresh === 'checking')
+  const checkedAt = albumFallback ? catalogCheckedAt : newestCheckedAt
+  const failed = albumFallback ? catalogRefresh === 'failed' : newestFailed
   let text = recent.length ? t('Сохранённая медиатека') : t('Ещё не обновлялось')
-  if (catalogCheckedAt) {
-    text = t(catalogRefresh === 'failed' ? 'Сохранённая версия от {time}' : 'Обновлено {time}', { time: formatLibraryDate(catalogCheckedAt) })
+  if (checkedAt) {
+    text = t(failed || offline ? 'Сохранённая версия от {time}' : 'Обновлено {time}', { time: formatLibraryDate(checkedAt) })
   }
-  if (catalogRefresh === 'failed') text = [t('Не удалось обновить медиатеку'), text].join(' · ')
+  if (failed) text = [t('Не удалось обновить медиатеку'), text].join(' · ')
   if (checking) text = t('Обновление медиатеки…')
   return <div className="flex flex-wrap items-center gap-2 text-xs text-secondary">
     <span role="status">{text}</span>
-    <button className="btn btn-subtle" disabled={checking} onClick={() => void store.refresh()}>
+    <button className="btn btn-subtle" disabled={checking} onClick={() => void (offline ? store.reconnect() : store.refresh(true))}>
       <Icon name="refresh" size={14} />{t('Обновить')}
     </button>
   </div>
+}
+
+function NewTracks({ fallback = [] }: { fallback?: Song[] }) {
+  const { newestSongs, newestFailed, newestCheckedAt } = useStore()
+  const [all, setAll] = useState(false)
+  const songs = newestSongs.length ? newestSongs : fallback
+  return <section className="space-y-2">
+    <div className="flex items-center justify-between"><h2 className="section-title">{t('Недавно добавленные треки')}</h2>
+      {songs.length > 5 && <button className="btn btn-subtle" aria-expanded={all} onClick={() => setAll(!all)}>{t(all ? 'Свернуть' : 'Все')}</button>}
+    </div>
+    <LibraryRefreshStatus albumFallback={!newestSongs.length && fallback.length > 0} />
+    {!songs.length && newestCheckedAt && !newestFailed && <p className="text-sm text-secondary">{t('Нет треков с датой добавления.')}</p>}
+    {songs.length > 0 && <SongList songs={all ? songs : songs.slice(0, 5)} />}
+  </section>
 }
 
 function FeaturedAlbum({ album, title, showRecent, onQueue }: { album: Album; title: string; showRecent: boolean; onQueue: () => void }) {
@@ -145,21 +164,18 @@ function FeaturedAlbum({ album, title, showRecent, onQueue }: { album: Album; ti
         <button className="home-queue-link" onClick={onQueue}><Icon name="queue" size={14} />{t('Открыть очередь')}</button>
       </aside>
     </div>
-    {showRecent && <>
-      <h2 className="section-title">{t('Недавно добавленные треки')}</h2>
-      <LibraryRefreshStatus />
-      {!!latest.length && <SongList songs={latest} />}
-    </>}
+    {showRecent && <NewTracks fallback={latest} />}
   </section>
 }
 
 export function HomeView({ onQueue }: { onQueue: () => void }) {
-  const { recent, starred, offline, serverless, local, downloadedSongs, shelves, settings } = useStore()
+  const { recent, starred, offline, serverless, local, downloadedSongs, shelves, settings, newestSongs } = useStore()
   if (offline || serverless) {
     const onDisk = [...local, ...downloadedSongs]
     return (
       <div className="space-y-6">
         <OfflineBanner showCatalog />
+        {offline && newestSongs.length > 0 && settings.homeShelves.includes('recent') && <NewTracks />}
         {offline && settings.homeShelves.includes('recent') && <Shelf title={t('Недавно добавленные')} albums={recent} />}
         <Title action={<PlayButtons songs={onDisk} />}>{offline ? t('Доступно без сети') : t('Моя музыка')}</Title>
         {onDisk.length ? <SongList songs={onDisk} showAlbum /> : <LocalEmpty />}
@@ -187,7 +203,7 @@ export function HomeView({ onQueue }: { onQueue: () => void }) {
     }
     if (shelves.loaded && id !== 'starred' && collections[id].length) {
       const order = JSON.stringify(collections[id].map((album) => album.id))
-      if (shownAlbums.has(order)) return id === 'recent' ? <LibraryRefreshStatus key={id} /> : null
+      if (shownAlbums.has(order)) return id === 'recent' ? <NewTracks key={id} /> : null
       shownAlbums.add(order)
     }
     const albumsFor = (shelf: Exclude<ShelfId, 'starred'>) => shelf === featuredShelf && !singleAlbum && shelves.loaded
@@ -208,7 +224,7 @@ export function HomeView({ onQueue }: { onQueue: () => void }) {
                 </button>
               }
             />
-            <LibraryRefreshStatus />
+            <NewTracks />
           </div>
         )
       case 'starred':
@@ -484,13 +500,13 @@ export function ArtistView({ artist }: { artist: Artist }) {
 }
 
 export function PlaylistsView() {
-  const { playlists: serverPlaylists, offline, savedPlaylists } = useStore()
-  const playlists = offline ? Object.values(savedPlaylists).map((item) => item.playlist) : serverPlaylists
+  const { offline, serverless } = useStore()
+  const playlists = store.visiblePlaylists()
   return (
     <div className="space-y-6">
       <Title
         action={
-          !offline && <button onClick={() => void newPlaylistMenu()} className="btn btn-accent">
+          <button onClick={() => void newPlaylistMenu()} className="btn btn-accent">
             <Icon name="add" size={14} />
             {t('Новый плейлист')}
           </button>
@@ -498,7 +514,7 @@ export function PlaylistsView() {
       >
         {t('Плейлисты')}
       </Title>
-      {!playlists.length && <p className="text-secondary">{t(offline ? 'Сохранённых плейлистов пока нет.' : 'Плейлистов на сервере пока нет.')}</p>}
+      {!playlists.length && <p className="text-secondary">{t(offline || serverless ? 'Сохранённых плейлистов пока нет.' : 'Плейлистов на сервере пока нет.')}</p>}
       <ul className="grid grid-cols-[repeat(auto-fill,minmax(260px,1fr))] gap-2">
         {playlists.map((playlist) => (
           <li key={playlist.id}>
@@ -507,14 +523,14 @@ export function PlaylistsView() {
               onClick={() => store.open({ kind: 'playlist', playlist })}
               onContextMenu={(event) => {
                 event.preventDefault()
-                if (!offline) void playlistMenu(playlist)
+                if (!offline || playlist.device) void playlistMenu(playlist)
               }}
               className="card list-row flex w-full items-center gap-3 p-2 text-left"
             >
               <Cover id={playlist.coverArt} size={56} rounded="rounded-[var(--radius-control)]" />
               <span className="min-w-0">
                 <span className="block truncate font-medium">{playlist.name}</span>
-                <span className="block text-xs text-secondary">{t('Треков: {n}', { n: playlist.songCount ?? 0 })}</span>
+                <span className="block text-xs text-secondary">{t('Треков: {n}', { n: playlist.songCount ?? 0 })}{playlist.device && ' · ' + t('На этом устройстве')}</span>
               </span>
             </button>
           </li>
@@ -525,28 +541,29 @@ export function PlaylistsView() {
 }
 
 export function PlaylistView({ playlist, focusTrack }: { playlist: Playlist; focusTrack?: PlaylistTrack }) {
-  const { songs, playlists, smartIds, offline, savedPlaylists, downloads } = useStore()
+  const { songs, playlists, smartIds, offline, savedPlaylists, downloads, deviceCollection } = useStore()
   const saved = savedPlaylists[playlist.id]
   const smart = smartIds?.has(playlist.id) ?? false
-  const loaded = offline ? saved?.songs ?? songs[playlist.id] : songs[playlist.id] ?? saved?.songs
+  const localList = deviceCollection.lists[playlist.id]
+  const loaded = localList?.songs ?? (offline ? saved?.songs ?? songs[playlist.id] : songs[playlist.id] ?? saved?.songs)
   const list = loaded ?? []
   // Свежие сведения (название, число треков) — из общего списка: страница могла открыться до правки.
-  const current = playlists.find((one) => one.id === playlist.id) ?? saved?.playlist ?? playlist
+  const current = localList?.playlist ?? playlists.find((one) => one.id === playlist.id) ?? saved?.playlist ?? playlist
   const ready = list.filter((song) => downloads[song.id]).length
   return (
     <div className="space-y-6">
       <div className="flex gap-6">
         <Cover id={current.coverArt} size={180} />
         <div className="flex min-w-0 flex-col justify-end gap-2">
-          <p className="text-xs uppercase tracking-wider text-secondary">{smart ? t('Умный плейлист') : t('Плейлист')}</p>
+          <p className="text-xs uppercase tracking-wider text-secondary">{localList ? t('На этом устройстве') : smart ? t('Умный плейлист') : t('Плейлист')}</p>
           <h1 className="page-title">{current.name}</h1>
           <p className="text-sm text-secondary">
             {[t('Треков: {n}', { n: loaded?.length ?? current.songCount ?? 0 }), list.length ? totalTime(list) : ''].filter(Boolean).join(' · ')}
           </p>
           {saved && <p className="text-sm text-secondary" role="status">{t('Готово {ready} из {total}', { ready, total: list.length })}{offline && ready < list.length ? ' · ' + t('Ожидает подключения') : ''}</p>}
           <div className="flex flex-wrap gap-2 pt-2">
-            <PlayButtons playlistId={playlist.id} songs={offline ? list.filter((song) => store.isPlayable(song)) : list} />
-            {loaded && (!offline || saved) && <button className="btn" aria-pressed={!!saved}
+            <PlayButtons playlistId={playlist.id} songs={list} />
+            {loaded && !localList && (!offline || saved) && <button className="btn" aria-pressed={!!saved}
               onClick={() => saved ? store.unpinPlaylist(playlist.id) : store.savePlaylist(current, list)}>
               <Icon name={saved ? 'check' : 'download'} size={14} />{t('Хранить на устройстве')}
             </button>}
@@ -557,7 +574,7 @@ export function PlaylistView({ playlist, focusTrack }: { playlist: Playlist; foc
                 {t('Правила')}
               </button>
             )}
-            {!offline && <button onClick={() => void playlistMenu(current)} className="btn" title={t('Ещё')} aria-label={t('Ещё')}>
+            {(!offline || localList) && <button onClick={() => void playlistMenu(current)} className="btn" title={t('Ещё')} aria-label={t('Ещё')}>
               <Icon name="more" size={14} />
             </button>}
           </div>
@@ -566,7 +583,7 @@ export function PlaylistView({ playlist, focusTrack }: { playlist: Playlist; foc
       {loaded && focusTrack && playlistTrackIndex(focusTrack, list) < 0 &&
         <p role="status" className="text-sm text-secondary">{t('Трека больше нет в этом плейлисте')}</p>}
       {loaded ? (
-        list.length && (smart || offline) ? (
+        list.length && (smart || (offline && !localList)) ? (
           <SongList songs={list} showAlbum playlistId={playlist.id} focusTrack={focusTrack} />
         ) : list.length ? (
           <>
@@ -610,7 +627,11 @@ function PlaylistEmpty({ playlist }: { playlist: Playlist }) {
 }
 
 export function FavoritesView() {
-  const { starred, starredAlbums } = useStore()
+  const { starred: remote, starredAlbums, deviceCollection, local } = useStore()
+  const starred = useMemo(() => {
+    const favorites = new Set(deviceCollection.favorites)
+    return [...remote, ...local.filter((song) => favorites.has(song.id))]
+  }, [remote, local, deviceCollection.favorites])
   return (
     <div className="space-y-6">
       <h1 className="page-title">{t('Избранное')}</h1>
@@ -631,6 +652,9 @@ export function SearchView() {
   const { search, shelves, recent, local, serverless } = useStore()
   const [query, setQuery] = useState(search?.query ?? '')
 
+  const terms = query.trim().toLocaleLowerCase().split(/\s+/)
+  const lists = query.trim() ? store.visiblePlaylists().filter((playlist) => terms.every((term) => playlist.name.toLocaleLowerCase().includes(term))) : []
+
   // Запрос уходит, когда человек перестал печатать, а не на каждую букву.
   useEffect(() => {
     void store.search(query, true)
@@ -646,8 +670,8 @@ export function SearchView() {
           autoFocus
           value={query}
           onChange={(event) => setQuery(event.target.value)}
-          placeholder={t('Треки, альбомы, артисты')}
-          aria-label={t('Треки, альбомы, артисты')}
+          placeholder={t('Треки, альбомы, артисты, плейлисты')}
+          aria-label={t('Треки, альбомы, артисты, плейлисты')}
           type="search"
         />
 
@@ -662,9 +686,13 @@ export function SearchView() {
       {search?.status === 'failed' && <p role="status" className="text-sm text-secondary">
         {t('Сервер недоступен')} <button className="btn btn-subtle" onClick={() => void store.search(query)}>{t('Повторить')}</button>
       </p>}
-      {search && !search.status && !search.songs.length && !search.albums.length && !search.artists.length && (
+      {search && !search.status && !search.songs.length && !search.albums.length && !search.artists.length && !lists.length && (
         <p className="text-sm text-secondary">{t('По запросу «{query}» ничего не нашлось.', { query: search.query })}</p>
       )}
+      {lists.length > 0 && <section className="space-y-2"><h2 className="section-title">{t('Плейлисты')}</h2>
+        {lists.map((playlist) => <button key={playlist.id} className="btn mr-2" onClick={() => store.open({ kind: 'playlist', playlist })}>
+          <Icon name="playlist" size={16} />{playlist.name}
+        </button>)}</section>}
       {search?.artists.length ? (
         <section className="space-y-3">
           <h2 className="section-title">{t('Артисты')}</h2>
@@ -689,6 +717,7 @@ export function SearchView() {
           <SongList songs={search.songs} showAlbum />
         </section>
       ) : null}
+      {search?.nextPage && <button className="btn" disabled={search.status === 'loading'} onClick={() => void store.search(query, false, true)}>{t('Показать ещё')}</button>}
     </div>
   )
 }
@@ -835,14 +864,26 @@ export function LocalView() {
 }
 
 export function DownloadsView() {
-  const { downloadedSongs, downloading } = useStore()
+  const { downloadedSongs, downloading, savedPlaylists, downloads, offline, activeDownload, downloadWait, failedDownloads } = useStore()
   const pending = Object.keys(downloading).length
   return (
     <div className="space-y-6">
       <Title action={<PlayButtons songs={downloadedSongs} />}>{t('Загрузки')}</Title>
       <p className="text-sm text-secondary">
-        {t('Треки с сервера, сохранённые для прослушивания без сети.')}{pending ? ` ${t('Сейчас скачивается: {n}.', { n: pending })}` : ''}
+        {t('Треки с сервера, сохранённые для прослушивания без сети.')}
       </p>
+      {Object.values(savedPlaylists).map(({ playlist, songs }) => <button key={playlist.id} className="card list-row flex w-full items-center justify-between p-3" onClick={() => store.open({ kind: 'playlist', playlist })}>
+        <strong>{playlist.name}</strong><span>{t('Готово {ready} из {total}', { ready: songs.filter((song) => downloads[song.id]).length, total: songs.length })}</span>
+      </button>)}
+      {pending > 0 && <div className="flex flex-wrap items-center gap-2 text-sm" role="status">
+        <span>{t('В очереди: {n}', { n: pending })}</span>
+        {offline ? <span>{t('Ожидает подключения')}</span> : <>
+          {activeDownload && <span>{t('Скачиваю «{title}»', { title: activeDownload.title })}</span>}
+          {downloadWait && <span>{t(({ network: 'Ожидание безлимитной сети', space: 'Достигнут лимит места для загрузок', disabled: 'Подготовка очереди выключена' })[downloadWait])}</span>}
+          {failedDownloads.length > 0 && <span>{t('Не удалось скачать: {n}', { n: failedDownloads.length })}</span>}
+          {!activeDownload && <button className="btn btn-subtle" onClick={() => void store.processDownloads()}>{t('Повторить')}</button>}
+        </>}
+      </div>}
       <SongList songs={downloadedSongs} showAlbum onRemove={(songs) => songs.forEach((song) => void store.removeDownload(song))} removeLabel={t('Удалить загрузку')} />
     </div>
   )

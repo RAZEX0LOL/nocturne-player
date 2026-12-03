@@ -82,7 +82,9 @@ export class Credentials {
 /** Очередь, сохранённая на сервере каким-то из устройств. */
 export interface RemoteQueue {
   songs: Song[]
+  acknowledgement: string
   currentId?: string
+  currentIndex?: number
   /** Секунды от начала текущего трека. */
   position: number
   /** Когда сохранена, мс с 1970 года. */
@@ -91,7 +93,31 @@ export interface RemoteQueue {
   changedBy: string
 }
 
+let volatileQueueSender: string | undefined
+function queueSender() {
+  const key = 'nocturne.queueInstallation'
+  try {
+    let id = localStorage.getItem(key)
+    if (!id) { id = crypto.randomUUID(); localStorage.setItem(key, id) }
+    return CLIENT_NAME + '-' + id
+  } catch {
+    return volatileQueueSender ??= CLIENT_NAME + '-' + crypto.randomUUID()
+  }
+}
+
 export class NavidromeClient {
+  readonly queueSender = queueSender()
+  private indexedQueue?: Promise<boolean>
+  private supportsIndexedQueue() {
+    return this.indexedQueue ??= this.request('getOpenSubsonicExtensions').then((r) =>
+      Array.isArray(r.openSubsonicExtensions) && r.openSubsonicExtensions.some(
+        (extension: {name?: string; versions?: number[]}) => extension.name === 'indexBasedQueue' && extension.versions?.includes(1)),
+    ).catch((error: unknown) => {
+      this.indexedQueue = undefined
+      throw error
+    })
+  }
+
   /** Паузы перед повторами; в тестах их обнуляют, чтобы не ждать по-настоящему. */
   constructor(readonly credentials: Credentials, private readonly retryDelaysSeconds = [0.5, 2]) {}
 
@@ -114,7 +140,7 @@ export class NavidromeClient {
     add('t', token)
     add('s', salt)
     add('v', API_VERSION)
-    add('c', CLIENT_NAME)
+    add('c', endpoint === 'savePlayQueue' || endpoint === 'savePlayQueueByIndex' ? this.queueSender : CLIENT_NAME)
     add('f', 'json')
     for (const key of Object.keys(parameters).sort()) add(key, parameters[key]!)
     for (const [key, value] of repeated) add(key, value)
@@ -123,7 +149,7 @@ export class NavidromeClient {
   }
 
   /** Subsonic отвечает 200 даже на ошибку, поэтому статус внутри тела важнее кода ответа. */
-  static decode(text: string): Record<string, any> {
+  static decode(text: string, endpoint?: string): Record<string, any> {
     let parsed: any
     try {
       parsed = JSON.parse(text)
@@ -134,6 +160,10 @@ export class NavidromeClient {
     if (!response || typeof response !== 'object') throw new MusicError(t('Сервер вернул неожиданный ответ.'))
     if (response.status !== 'ok') {
       const code = response.error?.code
+      if (endpoint === 'getOpenSubsonicExtensions' &&
+          (code === 70 || /unknown (method|endpoint)|not implemented|unsupported (method|endpoint)/i.test(response.error?.message ?? ''))) {
+        return { openSubsonicExtensions: [] }
+      }
       throw code === 40
         ? new MusicError(t('Неверный логин или пароль.'), 'auth')
         : new MusicError(t('Ошибка Navidrome ({code}).', { code: code ?? '?' }))
@@ -145,12 +175,17 @@ export class NavidromeClient {
    * Чтения идемпотентны, поэтому оборванную связь переспрашиваем с растущей паузой.
    * Ответ сервера (неверный пароль, 500) не повторяем: второй раз он будет таким же.
    */
-  private async request(endpoint: string, parameters: Record<string, string> = {}, repeated: Array<[string, string]> = []) {
+  private async request(endpoint: string, parameters: Record<string, string> = {}, repeated: Array<[string, string]> = []): Promise<ReturnType<typeof NavidromeClient.decode>> {
     for (let attempt = 0; ; attempt++) {
       try {
         const response = await fetch(await this.url(endpoint, parameters, repeated))
-        if (!response.ok) throw new MusicError(t('Сервер вернул HTTP {status}.', { status: response.status }))
-        return NavidromeClient.decode(await response.text())
+        if (!response.ok) {
+          const discovery = endpoint === 'getOpenSubsonicExtensions'
+          if (discovery && [404, 405, 501].includes(response.status)) return { openSubsonicExtensions: [] }
+          const temporary = response.status >= 500 || response.status === 408 || response.status === 429
+          throw new MusicError(t('Сервер вернул HTTP {status}.', { status: response.status }), discovery && temporary ? 'network' : 'server')
+        }
+        return NavidromeClient.decode(await response.text(), endpoint)
       } catch (error) {
         if (error instanceof MusicError) throw error
         if (attempt >= this.retryDelaysSeconds.length || !(endpoint === 'ping' || endpoint.startsWith('get') || endpoint.startsWith('search'))) {
@@ -206,13 +241,36 @@ export class NavidromeClient {
     }
   }
 
-  async search(query: string): Promise<{ songs: Song[]; albums: Album[]; artists: Artist[] }> {
-    const response = await this.request('search3', { query, songCount: '50', albumCount: '30', artistCount: '20' })
+  async search(query: string, offsets?: { songs: number; albums: number; artists: number }): Promise<{ songs: Song[]; albums: Album[]; artists: Artist[] }> {
+    const response = await this.request('search3', { query, songCount: '50', albumCount: '30', artistCount: '20',
+      ...(offsets && { songOffset: String(offsets.songs), albumOffset: String(offsets.albums), artistOffset: String(offsets.artists) }) })
     return {
       songs: response.searchResult3?.song ?? [],
       albums: response.searchResult3?.album ?? [],
       artists: response.searchResult3?.artist ?? [],
     }
+  }
+
+  async recentlyAddedSongs(valid: () => boolean): Promise<Song[]> {
+    const seen = new Set<string>()
+    let latest: Song[] = []
+    const size = 500
+    for (let offset = 0; valid();) {
+      const result = await this.request('search3', { query: '', songOffset: String(offset), songCount: String(size), albumCount: '0', artistCount: '0' })
+      if (!result.searchResult3) throw new MusicError(t('Не удалось загрузить раздел.'))
+      const songs: Song[] = result.searchResult3.song ?? []
+      const fresh = songs.filter((song) => {
+        if (seen.has(song.id)) return false
+        seen.add(song.id)
+        return true
+      })
+      // Сервер может игнорировать offset. Повтор страницы не должен вызывать бесконечный обход.
+      if (!fresh.length) break
+      latest = latest.concat(fresh.filter((song) => Number.isFinite(Date.parse(song.created ?? ''))))
+        .sort((a, b) => Date.parse(b.created!) - Date.parse(a.created!) || a.id.localeCompare(b.id)).slice(0, 50)
+      offset += songs.length
+    }
+    return latest
   }
 
   async setStarred(id: string, starred: boolean, kind: 'song' | 'album' = 'song') {
@@ -326,19 +384,27 @@ export class NavidromeClient {
    * Очередь на сервере — общая для всех устройств: начал слушать на телефоне, продолжил здесь.
    * Позиция в миллисекундах, как требует протокол.
    */
-  async savePlayQueue(songIds: string[], currentId: string | undefined, positionSeconds: number) {
+  async savePlayQueue(songIds: string[], currentId: string | undefined, positionSeconds: number, currentIndex = songIds.indexOf(currentId ?? '')) {
     const parameters: Record<string, string> = { position: String(Math.max(0, Math.round(positionSeconds * 1000))) }
-    if (currentId) parameters.current = currentId
-    await this.request('savePlayQueue', parameters, songIds.map((id) => ['id', id]))
+    const indexed = currentIndex >= 0 && currentIndex < songIds.length && await this.supportsIndexedQueue()
+    if (indexed) parameters.currentIndex = String(currentIndex)
+    else if (currentId) parameters.current = currentId
+    await this.request(indexed ? 'savePlayQueueByIndex' : 'savePlayQueue', parameters, songIds.map((id) => ['id', id]))
   }
 
   async playQueue(): Promise<RemoteQueue | undefined> {
-    const response = await this.request('getPlayQueue')
-    const queue = response.playQueue
+    const indexed = await this.supportsIndexedQueue()
+    const response = await this.request(indexed ? 'getPlayQueueByIndex' : 'getPlayQueue')
+    const queue = indexed ? response.playQueueByIndex : response.playQueue
     if (!queue?.entry?.length) return undefined
+    const songs: Song[] = queue.entry
+    const currentIndex = indexed && Number.isInteger(queue.currentIndex) && songs[queue.currentIndex] ? queue.currentIndex as number : undefined
+    const currentId = indexed ? (currentIndex === undefined ? undefined : songs[currentIndex]!.id) : queue.current !== undefined ? String(queue.current) : undefined
+    const fields = [queue.changedBy ?? '', currentIndex ?? currentId ?? '', Number(queue.position) || 0, songs.map(({ id }) => id)]
+    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(fields))))
     return {
-      songs: queue.entry,
-      currentId: queue.current !== undefined ? String(queue.current) : undefined,
+      songs, currentIndex, currentId,
+      acknowledgement: Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join(''),
       position: (Number(queue.position) || 0) / 1000,
       changed: queue.changed ? Date.parse(queue.changed) : 0,
       changedBy: queue.changedBy ?? '',

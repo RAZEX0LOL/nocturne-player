@@ -55,7 +55,72 @@ final class LocalLibrary {
     nonisolated static let artworkFolder = URL.applicationSupportDirectory.appendingPathComponent("LocalArtwork", isDirectory: true)
     private static let indexURL = URL.applicationSupportDirectory.appendingPathComponent("local-library.json")
 
+    struct DevicePlaylist: Codable {
+        let id: String
+        var name: String
+        var songIDs: [String]
+    }
+
+    private struct Collections: Codable {
+        var favoriteIDs: [String] = []
+        var playlists: [DevicePlaylist] = []
+    }
+    private var collections = Collections()
+    private static let collectionsURL = URL.applicationSupportDirectory.appendingPathComponent("device-collections.json")
+    var favorites: [Song] { collections.favoriteIDs.compactMap { tracks[$0]?.song } }
+    var playlists: [MusicPlaylist] {
+        collections.playlists.map { item in
+            let songs = item.songIDs.compactMap { tracks[$0]?.song }
+            return MusicPlaylist(id: item.id, name: item.name, songCount: songs.count, coverArt: songs.first?.coverArt)
+        }
+    }
+    func playlistSongs(_ id: String) -> [Song]? {
+        collections.playlists.first(where: { $0.id == id }).map { item in item.songIDs.compactMap { tracks[$0]?.song } }
+    }
+    func isPlaylist(_ id: String) -> Bool { collections.playlists.contains { $0.id == id } }
+
+    private func persist(_ changed: Collections) throws {
+        try FileManager.default.createDirectory(at: Self.collectionsURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try JSONEncoder().encode(changed).write(to: Self.collectionsURL, options: .atomic)
+        collections = changed
+    }
+
+    func setFavorite(_ id: String, enabled: Bool) throws {
+        guard tracks[id] != nil else { throw MusicError.offline }
+        var changed = collections
+        changed.favoriteIDs.removeAll { $0 == id }
+        if enabled { changed.favoriteIDs.insert(id, at: 0) }
+        try persist(changed)
+    }
+    func createPlaylist(_ name: String, songs: [Song]) throws {
+        guard songs.allSatisfy({ tracks[$0.id] != nil }) else { throw MusicError.offline }
+        var changed = collections
+        changed.playlists.append(DevicePlaylist(id: "device-playlist-" + UUID().uuidString, name: name, songIDs: songs.map(\.id)))
+        try persist(changed)
+    }
+    func append(_ songs: [Song], to id: String) throws {
+        guard let index = collections.playlists.firstIndex(where: { $0.id == id }),
+              songs.allSatisfy({ tracks[$0.id] != nil }) else { throw MusicError.offline }
+        var changed = collections
+        changed.playlists[index].songIDs.append(contentsOf: songs.map(\.id))
+        try persist(changed)
+    }
+    func removeEntries(_ offsets: IndexSet, in id: String) throws {
+        guard let index = collections.playlists.firstIndex(where: { $0.id == id }) else { return }
+        var changed = collections
+        // Индексы в списке относятся только к файлам, которые сейчас имеются на устройстве.
+        let visible = changed.playlists[index].songIDs.indices.filter { tracks[changed.playlists[index].songIDs[$0]] != nil }
+        for row in offsets.reversed() where visible.indices.contains(row) { changed.playlists[index].songIDs.remove(at: visible[row]) }
+        try persist(changed)
+    }
+    func deletePlaylist(_ id: String) throws {
+        var changed = collections
+        changed.playlists.removeAll { $0.id == id }
+        try persist(changed)
+    }
+
     private init() {
+        if let data = try? Data(contentsOf: Self.collectionsURL), let saved = try? JSONDecoder().decode(Collections.self, from: data) { collections = saved }
         try? FileManager.default.createDirectory(at: Self.musicFolder, withIntermediateDirectories: true)
         try? FileManager.default.createDirectory(at: Self.artworkFolder, withIntermediateDirectories: true)
         if let data = try? Data(contentsOf: Self.indexURL),

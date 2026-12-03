@@ -14,6 +14,7 @@ private final class StubTransport: URLProtocol, @unchecked Sendable {
     }
     nonisolated(unsafe) static var plan = Plan(kind: "network", failures: 0)
     nonisolated(unsafe) static var attempts = 0
+    nonisolated(unsafe) static var responseForURL: ((URL) -> String)?
 
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
@@ -21,6 +22,10 @@ private final class StubTransport: URLProtocol, @unchecked Sendable {
 
     override func startLoading() {
         Self.attempts += 1
+        if let route = Self.responseForURL, let url = request.url {
+            let response = route(url)
+            return answer(status: response == "503" ? 503 : 200, body: response)
+        }
         let failing = Self.attempts <= Self.plan.failures
         guard failing else { return answer(status: 200, body: Self.plan.response) }
         switch Self.plan.kind {
@@ -39,6 +44,113 @@ private final class StubTransport: URLProtocol, @unchecked Sendable {
 }
 
 final class ContractTests: XCTestCase {
+    private func fixtureClient() throws -> NavidromeClient {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [StubTransport.self]
+        return NavidromeClient(credentials: try Credentials(server: "https://fixture", username: "test", password: "demo"),
+                               session: URLSession(configuration: config))
+    }
+
+    func testNewTracksHandlesShortRepeatedAndOverlappingPages() async throws {
+        StubTransport.responseForURL = { url in
+            let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            let offset = items.first { $0.name == "songOffset" }?.value
+            let old = #"{"id":"a","title":"A","created":"2025-01-01T00:00:00Z"}"#
+            let newer = #"{"id":"b","title":"B","created":"2026-01-01T02:03:04.5+02:00"}"#
+            let undated = #"{"id":"c","title":"C"}"#
+            let page: [String]
+            switch offset {
+            case "0": page = [old, undated]
+            case "2", "4": page = [old, newer]
+            default: return "{}"
+            }
+            return #"{"subsonic-response":{"status":"ok","searchResult3":{"song":[\#(page.joined(separator: ","))]}}}"#
+        }
+        let songs = try await fixtureClient().newestTracks()
+        XCTAssertEqual(songs.map(\.id), ["b", "a"])
+        XCTAssertEqual(StubTransport.attempts, 3)
+    }
+
+    func testSearchUsesActualOffsetsForEachKindAndStopsAtRepeatedPage() async throws {
+        StubTransport.responseForURL = { url in
+            let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            let offset = { (name: String) in items.first { $0.name == name }?.value ?? "" }
+            let song = #"{"id":"s","title":"S"}"#
+            let album = #"{"id":"a","name":"A"}"#
+            let artist = #"{"id":"r","name":"R"}"#
+            let payload: String
+            switch (offset("songOffset"), offset("albumOffset"), offset("artistOffset")) {
+            case ("0","0","0"): payload = #""song":[\#(song)],"album":[\#(album)],"artist":[\#(artist)]"#
+            case ("1","1","1"): payload = #""song":[{"id":"next","title":"Next"}],"album":[\#(album)]"#
+            case ("2","2","1"): payload = #""song":[{"id":"next","title":"Next"}]"#
+            default: return "{}"
+            }
+            return #"{"subsonic-response":{"status":"ok","searchResult3":{\#(payload)}}}"#
+        }
+        let client = try fixtureClient()
+        var cursor = SearchCursor()
+        let first = try await client.search("x")
+        XCTAssertTrue(cursor.advance(after: first))
+        let second = try await client.search("x", after: cursor)
+        XCTAssertEqual(second.song?.first?.id, "next")
+        XCTAssertTrue(cursor.advance(after: second))
+        let repeated = try await client.search("x", after: cursor)
+        XCTAssertFalse(cursor.advance(after: repeated))
+    }
+
+    func testFailedCapabilityProbeIsRetriedNextTime() async throws {
+        StubTransport.responseForURL = { url in
+            switch url.deletingPathExtension().lastPathComponent {
+            case "getOpenSubsonicExtensions" where StubTransport.attempts == 1: return "503"
+            case "getOpenSubsonicExtensions": return #"{"subsonic-response":{"status":"ok","openSubsonicExtensions":[{"name":"indexBasedQueue","versions":[1]}]}}"#
+            case "savePlayQueueByIndex": return #"{"subsonic-response":{"status":"ok"}}"#
+            default: return "{}"
+            }
+        }
+        let client = try fixtureClient()
+        do {
+            try await client.savePlayQueue(songIDs: ["a", "a"], current: "a", position: 5, index: 1)
+            XCTFail("Временная ошибка проверки возможностей должна отложить запись")
+        } catch MusicError.http(let code) { XCTAssertEqual(code, 503) }
+        XCTAssertEqual(StubTransport.attempts, 1)
+        try await client.savePlayQueue(songIDs: ["a", "a"], current: "a", position: 5, index: 1)
+        XCTAssertEqual(StubTransport.attempts, 3)
+    }
+
+    func testQueueNegotiatesOnceAndPreservesLegacyCompatibility() async throws {
+        for indexed in [true, false] {
+            StubTransport.attempts = 0
+            let selection = indexed ? #""currentIndex":2"# : #""current":"a""#
+            StubTransport.responseForURL = { url in
+                let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+                let field: (String) -> String? = { name in items.first { $0.name == name }?.value }
+                let base = #"{"status":"ok""#
+                let payload: String
+                switch url.deletingPathExtension().lastPathComponent {
+                case "getOpenSubsonicExtensions":
+                    payload = #","openSubsonicExtensions":[\#(indexed ? #"{"name":"indexBasedQueue","versions":[1]}"# : "")]"#
+                case indexed ? "savePlayQueueByIndex" : "savePlayQueue":
+                    guard field("c") == NavidromeClient.queueWriter, field("position") == "12345",
+                          items.filter({ $0.name == "id" }).compactMap(\.value) == ["a", "b", "a"],
+                          field(indexed ? "currentIndex" : "current") == (indexed ? "2" : "a") else { return "{}" }
+                    payload = ""
+                case indexed ? "getPlayQueueByIndex" : "getPlayQueue":
+                    guard field("c") == NavidromeClient.clientName else { return "{}" }
+                    let entries = #"{"id":"a","title":"A"},{"id":"b","title":"B"},{"id":"a","title":"A"}"#
+                    payload = #","\#(indexed ? "playQueueByIndex" : "playQueue")":{\#(selection),"entry":[\#(entries)],"position":12345}"#
+                default: return "{}"
+                }
+                return #"{"subsonic-response":\#(base)\#(payload)}}"#
+            }
+            let client = try fixtureClient()
+            try await client.savePlayQueue(songIDs: ["a", "b", "a"], current: "a", position: 12.345, index: 2)
+            let queue = try await client.playQueue()
+            XCTAssertEqual(queue?.selectedIndex, indexed ? 2 : 0)
+            XCTAssertEqual(queue?.positionSeconds, 12.345)
+            XCTAssertEqual(StubTransport.attempts, 3)
+        }
+    }
+
     func testCustomAccentMatchesSharedDesignPalette() {
         let cases: [(UInt32, UInt32, UInt32)] = [
             (0, 0xADADAD, 0), (0xFFFFFF, 0xFFFFFF, 0x575757),
@@ -67,6 +179,7 @@ final class ContractTests: XCTestCase {
     override func setUp() {
         super.setUp()
         StubTransport.attempts = 0
+        StubTransport.responseForURL = nil
     }
 
     private func cases(_ file: String, _ key: String = "cases") throws -> [[String: Any]] {

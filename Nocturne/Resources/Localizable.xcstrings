@@ -1,6 +1,24 @@
 {
   "sourceLanguage": "ru",
   "strings": {
+    "Для ранних прослушиваний использована длительность записи.": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Earlier plays are estimated from the track duration." } } }
+    },
+    "В очереди загрузки": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Queued for download" } } }
+    },
+    "Не удалось обновить новые треки": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Couldn’t refresh recent tracks" } } }
+    },
+    "Показать ещё": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Show more" } } }
+    },
+    "Слушать доступные · %lld из %lld": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Play available · %1$lld of %2$lld" } } }
+    },
+    "На этом устройстве": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "On this device" } } }
+    },
     "Предпросмотр": {
       "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Preview" } } }
     },
@@ -49,8 +67,8 @@
     "Исходная": {
       "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Original" } } }
     },
-    "Трек, альбом или исполнитель": {
-      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Track, album or artist" } } }
+    "Трек, альбом, артист или плейлист": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Track, album, artist or playlist" } } }
     },
     "Показать сеткой": {
       "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Show as grid" } } }
@@ -1343,12 +1361,12 @@
         }
       }
     },
-    "Альбомы, исполнители и любимые треки.": {
+    "Ищи треки, альбомы, артистов и плейлисты.": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Albums, artists and favourite tracks."
+            "value": "Search tracks, albums, artists and playlists."
           }
         }
       }
@@ -2016,7 +2034,9 @@
         }
       }
     },
-    "Загрузка не удалась": {},
+    "Загрузка не удалась": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Download failed" } } }
+    },
     "Загрузка отменена.": {
       "localizations": {
         "en": {

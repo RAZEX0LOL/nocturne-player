@@ -24,14 +24,14 @@ export function Player({
   onExpand: () => void
   onMini: () => void
 }) {
-  const { queue, settings, starredIds, client, offline } = useStore()
+  const { queue, settings, client, offline } = useStore()
   // Громкость до выключения звука: кнопка возвращает её, а не 100 %.
   const unmuted = useRef(1)
   const song = queue?.current?.song
   if (!song) return null
   const album = store.albumRoute(song)
-  const starred = starredIds.has(song.id)
-  const canStar = !!client && !offline && !song.id.startsWith('local:') && !song.id.startsWith('radio:')
+  const starred = store.isFavorite(song)
+  const canStar = !!(song.id.startsWith('local:') || (client && !offline)) && !song.id.startsWith('radio:')
   const muted = settings.volume === 0
   const shown = (button: PlayerButton) => !settings.hiddenPlayerButtons.includes(button)
 

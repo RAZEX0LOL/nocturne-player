@@ -361,7 +361,7 @@ struct PlayerView: View {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// One sheet at a time: Mac Catalyst drops input when several .sheet modifiers sit on one view.
-    enum Modal: String, Identifiable { case queue, lyrics, playlist, information, playback; var id: String { rawValue } }
+    enum Modal: String, Identifiable { case queue, lyrics, playlist, information, playback, actions; var id: String { rawValue } }
     @State private var modal: Modal?
     @State private var panelQueue = false
     @State private var scrubbing = false
@@ -405,28 +405,38 @@ struct PlayerView: View {
                 Label(String(localized: "Свернуть"), systemImage: "chevron.down")
                     .font(.subheadline.weight(.semibold)).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
             }.accessibilityLabel(String(localized: "Свернуть плеер"))
-            Spacer()
+            // Жест сворачивания принадлежит свободной части шапки: кнопки сохраняют нативное попадание после поворота.
+            Color.clear.frame(maxWidth: .infinity, minHeight: 44, maxHeight: 44)
+                .contentShape(Rectangle()).gesture(playerDrag(onArtwork: false)).accessibilityHidden(true)
             queueButton
         }.buttonStyle(.plain)
-            .contentShape(Rectangle())
             .overlay(alignment: .top) {
                 Capsule().fill(Theme.secondary.opacity(0.5)).frame(width: 34, height: 4)
                     .allowsHitTesting(false).accessibilityHidden(true)
             }
-            .simultaneousGesture(playerDrag(onArtwork: false))
+    }
+
+    @ViewBuilder private func stageActions(onCommand: (() -> Void)? = nil) -> some View {
+        Button(String(localized: "Восстановить звук"), systemImage: "speaker.wave.2") {
+            onCommand?()
+            player.restoreAudioOutput()
+        }.accessibilityIdentifier("player.restore-output")
+        Button(String(localized: "Режим воспроизведения"), systemImage: "slider.horizontal.3") { modal = .playback }
+        if let song = player.current {
+            SongActions(songs: [song], showInformation: { _ in modal = .information },
+                        addToPlaylist: Binding(get: { modal == .playlist }, set: { modal = $0 ? .playlist : nil }), onCommand: onCommand)
+        }
     }
 
     private var moreActions: some View {
-        Menu {
-            Button(String(localized: "Режим воспроизведения"), systemImage: "slider.horizontal.3") { modal = .playback }
-            if let song = player.current {
-                SongActions(songs: [song], showInformation: { _ in modal = .information },
-                            addToPlaylist: Binding(get: { modal == .playlist }, set: { modal = $0 ? .playlist : nil }))
-            }
-        } label: {
-            StageToolLabel(title: String(localized: "Ещё")) { Image(systemName: "ellipsis") }
-        }.menuIndicator(.hidden)
-            .accessibilityLabel(String(localized: "Действия с треком")).accessibilityIdentifier("player.more")
+        Group {
+            #if targetEnvironment(macCatalyst)
+            Menu { stageActions() } label: { StageToolLabel(title: String(localized: "Ещё")) { Image(systemName: "ellipsis") } }
+                .menuIndicator(.hidden)
+            #else
+            Button { modal = .actions } label: { StageToolLabel(title: String(localized: "Ещё")) { Image(systemName: "ellipsis") } }
+            #endif
+        }.accessibilityLabel(String(localized: "Действия с треком")).accessibilityIdentifier("player.more")
     }
 
     private func openQueue() {
@@ -500,6 +510,27 @@ struct PlayerView: View {
             .background { Circle().strokeBorder(Theme.secondary.opacity(0.48)) }
     }
 
+    private func transportMode(_ icon: String, label: String, active: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 19, weight: .semibold))
+                .frame(width: 44, height: 44)
+                .overlay(alignment: .bottom) {
+                    if active { Circle().frame(width: 5, height: 5).padding(.bottom, 3) }
+                }
+                .foregroundStyle(active ? Theme.accent : Theme.secondary)
+                .contentShape(Rectangle())
+        }.accessibilityLabel(label).accessibilityAddTraits(active ? .isSelected : []).help(label)
+    }
+
+    private var repeatLabel: String {
+        switch player.repeatMode {
+        case .off: String(localized: "Повтор выключен")
+        case .all: String(localized: "Повтор всей очереди")
+        case .one: String(localized: "Повтор одного трека")
+        }
+    }
+
     private func artworkImage(size: CGFloat) -> some View {
         Group {
             if usesRecord {
@@ -566,21 +597,22 @@ struct PlayerView: View {
             }
             Spacer()
             if let song = player.current, library.canStar(song) {
+                let marked = LocalLibrary.isLocal(song.id) ? library.isStarred(song) : starred
                 Button {
                     saving = true
                     Task {
                         do {
-                            try await library.setStarred(song, !starred)
-                            starred.toggle()
+                            try await library.setStarred(song, !marked)
+                            starred = !marked
                             let value = starred ? "local" : nil
                             player.updateSong(id: song.id) { $0.starred = value }
                         } catch { player.error = LibraryStore.message(error) }
                         saving = false
                     }
-                } label: { Image(systemName: starred ? "heart.fill" : "heart") .font(.title3).frame(width: 44, height: 44)
-                        .foregroundStyle(starred ? Theme.accent : Theme.primary)
+                } label: { Image(systemName: marked ? "heart.fill" : "heart") .font(.title3).frame(width: 44, height: 44)
+                        .foregroundStyle(marked ? Theme.accent : Theme.primary)
                         .background { Circle().strokeBorder(Theme.secondary.opacity(0.55)) } }
-                    .disabled(saving).accessibilityLabel(starred ? String(localized: "Убрать из избранного") : String(localized: "В избранное"))
+                    .disabled(saving).accessibilityLabel(marked ? String(localized: "Убрать из избранного") : String(localized: "В избранное"))
             }
         }
         if player.isLive {
@@ -608,8 +640,12 @@ struct PlayerView: View {
                 }
             }.font(Theme.listeningMono(.footnote)).fontDesign(nil).foregroundStyle(Theme.secondary)
         }
-        HStack(spacing: 18) {
+        HStack(spacing: compact ? 8 : phone ? 10 : 16) {
+            transportMode("shuffle", label: player.shuffle ? String(localized: "Выключить перемешивание") : String(localized: "Перемешивать"),
+                          active: player.shuffle) { player.shuffle.toggle() }
+                .accessibilityIdentifier("player.shuffle")
             Button { player.previous() } label: { stepIcon("backward.end.fill") }.accessibilityLabel(String(localized: "Предыдущий трек"))
+                .accessibilityIdentifier("player.previous")
             Button { player.toggle() } label: {
                 ZStack {
                     Circle().fill(Theme.accent).frame(width: compact ? 49 : phone ? 62 : 72, height: compact ? 49 : phone ? 62 : 72)
@@ -619,6 +655,9 @@ struct PlayerView: View {
             }.accessibilityLabel(player.isPlaying ? String(localized: "Пауза") : String(localized: "Воспроизвести"))
                 .accessibilityIdentifier("player.toggle")
             Button { player.advance() } label: { stepIcon("forward.end.fill") }.accessibilityLabel(String(localized: "Следующий трек")).accessibilityIdentifier("player.next")
+            transportMode(player.repeatMode == .one ? "repeat.1" : "repeat", label: repeatLabel,
+                          active: player.repeatMode != .off) { player.cycleRepeat() }
+                .accessibilityIdentifier("player.repeat")
         }.buttonStyle(.plain).padding(.vertical, compact ? 0 : 3)
         if !player.isLive, let next = player.queue.nextPosition(automatic: true) {
             Button(action: openQueue) {
@@ -639,7 +678,7 @@ struct PlayerView: View {
                 Label(player.shuffle ? String(localized: "Выключить перемешивание") : String(localized: "Перемешивать"), systemImage: "shuffle")
             }.accessibilityAddTraits(player.shuffle ? .isSelected : [])
             Button { player.cycleRepeat() } label: {
-                Label(player.repeatMode == .off ? String(localized: "Повтор выключен") : player.repeatMode == .one ? String(localized: "Повтор одного трека") : String(localized: "Повтор всей очереди"),
+                Label(repeatLabel,
                       systemImage: player.repeatMode == .one ? "repeat.1" : "repeat")
             }
         }.font(.subheadline).frame(minHeight: 44)
@@ -784,6 +823,15 @@ struct PlayerView: View {
             .modalOrPanel($modal) { which, close in
                 Group {
                     switch which {
+                    case .actions:
+                        NavigationStack {
+                            List {
+                                Section { stageActions(onCommand: close) }.listRowBackground(Theme.surface)
+                            }
+                            .scrollContentBackground(.hidden).background(Theme.background)
+                            .navigationTitle(String(localized: "Действия с треком")).navigationBarTitleDisplayMode(.inline)
+                            .toolbar { ToolbarItem(placement: .confirmationAction) { Button(String(localized: "Готово"), action: close) } }
+                        }.presentationDetents([.large])
                     case .queue:
                         QueueView(onClose: close).presentationDetents([.height(min(590, 188 + CGFloat(min(7, player.queue.upcoming.count)) * 56)), .large])
                             .presentationDragIndicator(.visible)

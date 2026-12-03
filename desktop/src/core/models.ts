@@ -64,6 +64,7 @@ export interface Artist {
 }
 
 export interface Playlist {
+  device?: boolean
   id: string
   name: string
   songCount?: number

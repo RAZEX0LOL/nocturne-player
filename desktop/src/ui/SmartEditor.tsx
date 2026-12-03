@@ -35,12 +35,14 @@ function ValueInput({ rule, onChange }: { rule: Rule; onChange: (rule: Rule) => 
   )
 }
 
+const blankDraft = emptyForm()
+
 /**
  * Редактор умного плейлиста — как «Смарт-плейлист» в «Музыке» Apple: условия, «все» или «любое»,
  * порядок и ограничение. Треки собирает сервер, поэтому после сохранения плейлист обновляется сам.
  */
 export function SmartEditor({ id }: { id?: string }) {
-  const [form, setForm] = useState<SmartForm>(emptyForm())
+  const [form, setForm] = useState<SmartForm>(blankDraft)
   const [state, setState] = useState<'loading' | 'ready' | 'saving' | 'failed'>(id ? 'loading' : 'ready')
 
   useEffect(() => {
@@ -56,7 +58,7 @@ export function SmartEditor({ id }: { id?: string }) {
   }, [id])
 
   const setRule = (index: number, rule: Rule) => setForm({ ...form, rules: form.rules.map((one, at) => (at === index ? rule : one)) })
-  const ready = form.name.trim().length > 0 && form.rules.some(ruleIsComplete)
+  const ready = form.name.trim().length > 0 && (form.original?.readOnly || form.rules.some(ruleIsComplete))
 
   const save = async () => {
     setState('saving')
@@ -81,11 +83,20 @@ export function SmartEditor({ id }: { id?: string }) {
         <h1 className="page-title">{id ? t('Правила плейлиста') : t('Новый умный плейлист')}</h1>
       </div>
 
+      {!id && form === blankDraft && <button className="btn btn-subtle" onClick={() => setForm({
+        ...blankDraft, name: t('Давно не слушал'), sort: 'lastplayed', order: 'asc', limit: 50,
+        rules: [
+          { field: 'playcount', operator: 'gt', value: '0' },
+          { field: 'lastplayed', operator: 'notInTheLast', value: '90' },
+        ],
+      })}>{t('Использовать шаблон «Давно не слушал»')}</button>}
+
       <label className="block max-w-md space-y-1.5">
         <span className="text-xs text-secondary">{t('Название')}</span>
         <input className="field" value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} autoFocus={!id} />
       </label>
 
+      {form.original?.readOnly ? <p role="note">{t('Этот плейлист использует дополнительные правила Navidrome. Здесь можно изменить его название.')}</p> : <>
       <section className="card space-y-3 p-4">
         <div className="flex flex-wrap items-center gap-2">
           <span>{t('Треки, подходящие под')}</span>
@@ -168,6 +179,7 @@ export function SmartEditor({ id }: { id?: string }) {
         <span className="text-secondary">{t('треков')}</span>
       </section>
 
+      </>}
       <div className="flex gap-2">
         <button onClick={() => void save()} disabled={!ready || state === 'saving'} className="btn btn-accent">
           {state === 'saving' ? t('Сохраняю…') : t('Сохранить')}

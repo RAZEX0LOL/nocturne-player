@@ -27,6 +27,7 @@ struct StatsView: View {
         case .all: stats.plays.map(\.date).min() ?? today
         }
         let plays = stats.plays(since: start)
+        let counted = plays.filter { $0.counted != false }
         List {
             Section {
                 Picker(String(localized: "Период"), selection: $period) {
@@ -36,7 +37,7 @@ struct StatsView: View {
                 let columns = Array(repeating: GridItem(.flexible(), spacing: 10), count: typeSize.isAccessibilitySize ? 1 : 2)
                 LazyVGrid(columns: columns, alignment: .leading, spacing: 10) {
                     tile(String(localized: "Время прослушивания"), hours(plays))
-                    tile(String(localized: "Прослушивания"), plays.count.formatted())
+                    tile(String(localized: "Прослушивания"), counted.count.formatted())
                 }.listRowBackground(Color.clear).listRowInsets(EdgeInsets(top: 10, leading: 0, bottom: 0, trailing: 0))
             }.listRowBackground(Theme.surface)
             if plays.isEmpty {
@@ -50,14 +51,17 @@ struct StatsView: View {
                     activity(plays, since: start, today: today, calendar: calendar)
                 } header: { heading(String(localized: "Время прослушивания")) }
                 .listRowBackground(Theme.surface)
-                ranking(String(localized: "Исполнители"), stats.top(\.artist, in: plays))
-                ranking(String(localized: "Треки"), stats.top(\.title, in: plays))
+                ranking(String(localized: "Исполнители"), stats.top(\.artist, in: counted))
+                ranking(String(localized: "Треки"), stats.top(\.title, in: counted))
             }
             Section {
                 if !stats.plays.isEmpty {
                     Button(String(localized: "Очистить статистику"), role: .destructive) { confirmClear = true }
                 }
             } footer: {
+                if plays.contains(where: { $0.counted == nil }) {
+                    Text(String(localized: "Для ранних прослушиваний использована длительность записи."))
+                }
                 Text(String(localized: "Статистика хранится только на этом устройстве. Прослушивание засчитывается после половины трека или 4 минут."))
             }.listRowBackground(Theme.surface)
         }

@@ -40,6 +40,25 @@ final class DownloadStore {
 
     private(set) var items: [String: Item] = [:]
     private(set) var active: [String: State] = [:]
+    var pendingSongs: [Song] {
+        let ids = Set(active.keys)
+        return transfers.values.filter { $0.account == client?.credentials.account && ids.contains($0.song.id) }
+            .map(\.song).sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+    }
+
+    func transferStatus(_ song: Song) -> String {
+        switch state(of: song) {
+        case .failed: return String(localized: "Загрузка не удалась")
+        case .waitingForSpace: return String(localized: "Ожидает свободного места")
+        case .downloading(let completed): return completed.formatted(.percent.precision(.fractionLength(0)))
+        case .queued:
+            if !NetworkMonitor.shared.isOnline { return String(localized: "Ожидает подключения") }
+            if UserDefaults.standard.bool(forKey: Self.wifiOnlyKey) && NetworkMonitor.shared.isExpensive { return String(localized: "Ожидает Wi-Fi") }
+            return String(localized: "В очереди загрузки")
+        case nil: return ""
+        }
+    }
+
     var songs: [Song] { items.values.sorted { $0.date > $1.date }.map(\.song) }
     var totalSize: Int { items.values.reduce(0) { $0 + $1.size } }
 
@@ -48,6 +67,8 @@ final class DownloadStore {
     @ObservationIgnored private var transfers: [String: Transfer] = [:]
     @ObservationIgnored private var expectedSizes: [String: Int64] = [:]
     @ObservationIgnored private let resumes = AccountDownloadResumes()
+    @ObservationIgnored private var requestedSongIDs = Set<String>()
+    @ObservationIgnored private var resumeEverything = false
     @ObservationIgnored private var foregroundFallbacks: Set<String> = []
     @ObservationIgnored private var foregroundDownloads: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var session: URLSession!
@@ -86,6 +107,7 @@ final class DownloadStore {
         }
         self.client = client
         items = [:]; active = [:]
+        requestedSongIDs.removeAll(); resumeEverything = false
         guard let client else { directory = nil; return }
         for transfer in transfers.values where transfer.account == client.credentials.account { active[transfer.song.id] = .queued }
         Task { await resumePending() }
@@ -193,16 +215,20 @@ final class DownloadStore {
         return min(totalAvailable, max(0, 256 * 1024 * 1024 - cacheSize))
     }
 
-    func resumePending() async {
+    func resumePending(songID: String? = nil) async {
         guard let client, NetworkMonitor.shared.isOnline else { return }
+        if let songID { requestedSongIDs.insert(songID) } else { resumeEverything = true }
         await resumes.run(for: client.credentials.account) { await resumePending(for: client) }
     }
 
     private func resumePending(for client: NavidromeClient) async {
         let tasks = await session.allTasks
         guard self.client?.credentials.account == client.credentials.account else { return }
+        let selected = resumeEverything ? nil : requestedSongIDs
+        requestedSongIDs.removeAll(); resumeEverything = false
         let running = Set(tasks.compactMap(\.taskDescription))
         for (key, transfer) in transfers where transfer.account == client.credentials.account && !running.contains(key) && !foregroundFallbacks.contains(key) {
+            if let selected, !selected.contains(transfer.song.id) { continue }
             let automatic = transfer.automatic == true
             if automatic && (!UserDefaults.standard.bool(forKey: Self.prepareQueueKey) || (NetworkMonitor.shared.isExpensive || NetworkMonitor.shared.isConstrained)) { continue }
             let available = Int64(availableBytes(automatic: automatic))

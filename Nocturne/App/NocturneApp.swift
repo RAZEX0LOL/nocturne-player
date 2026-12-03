@@ -280,7 +280,7 @@ private struct PlaylistReturn: Hashable {
     let request = UUID()
 
     @MainActor @ViewBuilder func destination(in library: LibraryStore) -> some View {
-        if let playlist = library.playlists.first(where: { $0.id == track.playlistID }) {
+        if let playlist = library.visiblePlaylists.first(where: { $0.id == track.playlistID }) {
             PlaylistDetailView(playlist: playlist, focusedTrack: track)
         } else {
             ContentUnavailableView(String(localized: "Плейлист недоступен"), systemImage: "music.note.list")
@@ -323,7 +323,7 @@ struct MacLibraryShell: View {
                             case .search: SearchView()
                             case .library(let category): LibraryView(categoryOverride: category)
                             case .playlist(let id):
-                                if let playlist = library.playlists.first(where: { $0.id == id }) {
+                                if let playlist = library.visiblePlaylists.first(where: { $0.id == id }) {
                                     PlaylistDetailView(playlist: playlist)
                                 } else {
                                     ContentUnavailableView(String(localized: "Плейлистов пока нет"), systemImage: "music.note.list")
@@ -353,7 +353,7 @@ struct MacLibraryShell: View {
             MacPlayerBar(openQueue: { showingQueue.toggle() }, open: openPlayer)
         }
         .background(Theme.background)
-        .onChange(of: library.playlists.map(\.id)) { _, ids in
+        .onChange(of: library.visiblePlaylists.map(\.id)) { _, ids in
             if case .playlist(let id) = section, !ids.contains(id) { path = NavigationPath(); section = .library(.playlists) }
         }
         .task {
@@ -392,6 +392,10 @@ struct MacLibraryShell: View {
                     navigationButton(.search, String(localized: "Поиск"), "magnifyingglass", id: "search")
                         .keyboardShortcut("f", modifiers: .command)
                     navigationButton(.library(.device), String(localized: "На компьютере"), "desktopcomputer", id: "device")
+                    if library.onDeviceOnly {
+                        navigationButton(.library(.playlists), String(localized: "Плейлисты"), "music.note.list", id: "playlists")
+                        navigationButton(.library(.songs), String(localized: "Избранное"), "heart", id: "favorites")
+                    }
                     if library.client != nil || library.isDemo {
                         navigationButton(.library(.downloads), String(localized: "Загрузки"), "arrow.down.circle", id: "downloads")
                         if !library.isOffline || !library.albums.isEmpty {
@@ -414,7 +418,7 @@ struct MacLibraryShell: View {
                             }.disabled(!library.isConnected || library.isOffline)
                                 .accessibilityLabel(String(localized: "Новый плейлист"))
                         }.padding(.horizontal, 14).padding(.top, 22).padding(.bottom, 6)
-                        ForEach(library.playlists) { playlist in
+                        ForEach(library.visiblePlaylists) { playlist in
                             navigationButton(.playlist(playlist.id), playlist.name, "music.note.list", id: "playlist.\(playlist.id)")
                         }
                     }
@@ -422,7 +426,7 @@ struct MacLibraryShell: View {
             }
             VStack(spacing: 3) {
                 AddMusicMenu(showsTitle: true).padding(.horizontal, 14).padding(.vertical, 8)
-                Button { Task { await library.refresh() } } label: {
+                Button { Task { await library.refresh(forceNewTracks: true) } } label: {
                     sidebarLabel(String(localized: "Обновить"), "arrow.clockwise")
                 }.disabled(library.isLoading).keyboardShortcut("r", modifiers: .command)
                 Button { settings = true } label: {
@@ -559,8 +563,8 @@ private struct RemoteQueueBanner: View {
     let remote: PlayQueue
     @Environment(PlayerStore.self) private var player
 
-    private var song: Song? { remote.entry?.first { $0.id == remote.current } ?? remote.entry?.first }
-    private var fromComputer: Bool { remote.changedBy == "NocturneDesktop" }
+    private var song: Song? { remote.selectedSong }
+    private var fromComputer: Bool { remote.changedBy == "NocturneDesktop" || remote.changedBy?.hasPrefix("NocturneDesktop-") == true }
     private var time: String {
         let seconds = Int(remote.positionSeconds)
         return String(format: "%d:%02d", seconds / 60, seconds % 60)

@@ -28,6 +28,7 @@ class DownloadStore private constructor(private val context: Context) {
     @Volatile private var automaticIds: Set<String> = emptySet()
     @Volatile private var covers: Map<String, String> = emptyMap()
     @Volatile private var legacyPaths: Map<String, String> = emptyMap()
+    @Volatile var activeSongId: String? = null; private set
     val changes = MutableStateFlow(0L)
     @Volatile var failed: Set<String> = emptySet(); private set
     @Volatile var outOfSpace = false; private set
@@ -35,7 +36,7 @@ class DownloadStore private constructor(private val context: Context) {
     @Synchronized fun use(owner: String?) {
         initialized = true
         if (account == owner) return
-        account = owner; failed = emptySet(); outOfSpace = false; paths = emptyMap(); covers = emptyMap(); automaticIds = emptySet()
+        account = owner; activeSongId = null; failed = emptySet(); outOfSpace = false; paths = emptyMap(); covers = emptyMap(); automaticIds = emptySet()
         changed()
     }
     @Synchronized fun restoreOwner(owner: String) { if (!initialized) use(owner) }
@@ -233,6 +234,7 @@ class DownloadStore private constructor(private val context: Context) {
             if (available <= 0) break
             val stem = accountHash(job.song.id)
             val partial = File(folder, "$stem.part")
+            activeSongId = job.song.id; changed()
             try {
                 http.newCall(Request.Builder().url(api.stream(job.song.id, job.quality)).build()).execute().use { response ->
                     check(response.code == 200)
@@ -276,7 +278,7 @@ class DownloadStore private constructor(private val context: Context) {
                     failed = failed + job.song.id
                     changed()
                 }
-            } finally { partial.delete() }
+            } finally { partial.delete(); activeSongId = null; changed() }
         }
     }
 

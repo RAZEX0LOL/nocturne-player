@@ -13,6 +13,9 @@ final class LibraryStore {
     var starredSongs: [Song] = []
     var recentlyPlayed: [Album] = []
     private(set) var newestSongs: [Song] = []
+    private(set) var newTracksUpdated: Date?
+    private(set) var newTracksFailed = false
+    @ObservationIgnored private var newTracksTask: Task<Void, Never>?
     var frequent: [Album] = []
     var discover: [Album] = []
     var isDemo = false
@@ -124,20 +127,28 @@ final class LibraryStore {
         loadCache()
     }
 
-    func refresh() async {
+    func refresh(forceNewTracks: Bool = false) async {
         guard let client, !isDemo else { return }
+        let requestGeneration = generation
         if let refreshTask {
             await refreshTask.value
+            guard generation == requestGeneration, forceNewTracks else { return }
+            // Запрос мог начаться до возвращения сервера в сеть, пока пользователь нажимал «Обновить».
+            if lastRefreshFailed { await refresh(forceNewTracks: true) }
+            else { refreshNewTracks(force: true) }
             return
         }
-        let requestGeneration = generation
         isLoading = true
         error = nil
-        // Вход, жест обновления и восстановление сети могут одновременно запросить одну медиатеку.
-        let task = Task { await refresh(client: client, generation: requestGeneration) }
+        let task = Task {
+            await refresh(client: client, generation: requestGeneration)
+            guard generation == requestGeneration else { return }
+            refreshTask = nil
+            isLoading = false
+            refreshNewTracks(force: forceNewTracks)
+        }
         refreshTask = task
         await task.value
-        if generation == requestGeneration { refreshTask = nil; isLoading = false }
     }
 
     private func refresh(client: NavidromeClient, generation requestGeneration: UUID) async {
@@ -154,23 +165,25 @@ final class LibraryStore {
             let personal = await (played, often, random)
             guard generation == requestGeneration else { return }
             let showsNewestSongs = result.0.count == 1 && Appearance.shared.visibleHome.contains(.recentlyAdded)
-            let oldSongs = result.0.first?.id == albums.first?.id ? newestSongs : []
-            var nextSongs: [Song] = []
+            var nextSongs = newestSongs
             var tracksUpdated = true
             if showsNewestSongs, let album = result.0.first {
                 do {
                     let songs = try await client.songs(albumID: album.id)
                     nextSongs = Array(songs.filter { $0.created != nil }
-                        .sorted { ($0.created ?? "") > ($1.created ?? "") }.prefix(5))
+                        .sorted { ($0.created ?? "") > ($1.created ?? "") }.prefix(50))
                 } catch {
                     // Список альбомов мог прийти, хотя новые треки сервер не отдал.
-                    nextSongs = oldSongs
                     tracksUpdated = false
                 }
             }
             guard generation == requestGeneration, !Task.isCancelled else { return }
             albums = result.0
-            newestSongs = nextSongs
+            if showsNewestSongs {
+                newestSongs = nextSongs
+                newTracksFailed = !tracksUpdated
+                if tracksUpdated { newTracksUpdated = .now }
+            }
             if tracksUpdated { lastLibraryRefresh = .now }
             lastRefreshFailed = !tracksUpdated
             if let starred = result.1 { favorites = starred.album ?? []; starredSongs = starred.song ?? [] }
@@ -188,6 +201,26 @@ final class LibraryStore {
             if error is URLError { serverUnreachable = true; return }
             if case MusicError.http(let status) = error, (500..<600).contains(status) { serverUnreachable = true; return }
             self.error = Self.message(error)
+        }
+    }
+
+    private func refreshNewTracks(force: Bool) {
+        guard let client, !isOffline, albums.count != 1, newTracksTask == nil,
+              Appearance.shared.visibleHome.contains(.recentlyAdded),
+              force || newTracksUpdated.map({ Date().timeIntervalSince($0) > 900 }) != false else { return }
+        let owner = generation
+        newTracksTask = Task {
+            defer { if generation == owner { newTracksTask = nil } }
+            do {
+                let latest = try await client.newestTracks()
+                guard generation == owner, !Task.isCancelled, albums.count != 1 else { return }
+                newestSongs = latest
+                newTracksUpdated = Date()
+                newTracksFailed = false
+                saveCache()
+            } catch {
+                if generation == owner, !Task.isCancelled { newTracksFailed = true }
+            }
         }
     }
 
@@ -209,6 +242,7 @@ final class LibraryStore {
         var playlistSongs: [String: [Song]]?
         var pinnedPlaylists: Set<String>?
         var lastLibraryRefresh: Date?
+        var newTracksUpdated: Date?
         var newestSongs: [Song]?
     }
 
@@ -228,6 +262,7 @@ final class LibraryStore {
         pinnedPlaylists = cache.pinnedPlaylists ?? []
         lastLibraryRefresh = cache.lastLibraryRefresh
         newestSongs = cache.newestSongs ?? []
+        newTracksUpdated = cache.newTracksUpdated
     }
 
     private func saveCache() {
@@ -235,7 +270,7 @@ final class LibraryStore {
         let cache = Cache(albums: albums, favorites: favorites, recentlyPlayed: recentlyPlayed, frequent: frequent, discover: discover,
                           artists: artists, playlists: playlists, starredSongs: starredSongs, albumSongs: albumSongs,
                           albumChecked: albumChecked, playlistSongs: playlistSongs, pinnedPlaylists: pinnedPlaylists,
-                          lastLibraryRefresh: lastLibraryRefresh, newestSongs: newestSongs)
+                          lastLibraryRefresh: lastLibraryRefresh, newTracksUpdated: newTracksUpdated, newestSongs: newestSongs)
         try? FileManager.default.createDirectory(at: cacheURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         try? JSONEncoder().encode(cache).write(to: cacheURL, options: .atomic)
     }
@@ -315,6 +350,7 @@ final class LibraryStore {
 
     private func clearSections() {
         refreshTask?.cancel(); refreshTask = nil
+        newTracksTask?.cancel(); newTracksTask = nil; newTracksUpdated = nil; newTracksFailed = false
         lastLibraryRefresh = nil; lastRefreshFailed = false; serverUnreachable = false
         albums = []; favorites = []; artists = []; playlists = []
         starredSongs = []; newestSongs = []; recentlyPlayed = []; frequent = []; discover = []; albumSongs = [:]
@@ -323,20 +359,29 @@ final class LibraryStore {
 
     /// Stars or unstars a song and keeps the favourites list in sync.
     func setStarred(_ song: Song, _ starred: Bool) async throws {
+        if LocalLibrary.isLocal(song.id) { try LocalLibrary.shared.setFavorite(song.id, enabled: starred); return }
         if !(isDemo && song.id.hasPrefix("demo-")) {
             guard let client else { throw MusicError.demo }
+            let owner = generation
             _ = try await client.request(starred ? "star" : "unstar", parameters: ["id": song.id])
+            guard generation == owner else { throw CancellationError() }
         }
         starredSongs.removeAll { $0.id == song.id }
         if starred { var copy = song; copy.starred = "local"; starredSongs.insert(copy, at: 0) }
+        if !isDemo { saveCache() }
     }
 
+    var visiblePlaylists: [MusicPlaylist] { isDemo ? playlists : LocalLibrary.shared.playlists + playlists }
+    var visibleStars: [Song] { isDemo ? starredSongs : LocalLibrary.shared.favorites + starredSongs }
+    func songs(in playlistID: String) -> [Song]? { LocalLibrary.shared.playlistSongs(playlistID) ?? playlistSongs[playlistID] }
+
     func canStar(_ song: Song) -> Bool {
+        if LocalLibrary.isLocal(song.id) { return !isDemo && LocalLibrary.shared.tracks[song.id] != nil }
         if isDemo { return song.id.hasPrefix("demo-") }
         return isConnected && !isOffline && !LocalLibrary.isLocal(song.id) && !song.id.hasPrefix("radio-") && !song.id.hasPrefix("radio:")
     }
 
-    func isStarred(_ song: Song) -> Bool { starredSongs.contains { $0.id == song.id } }
+    func isStarred(_ song: Song) -> Bool { visibleStars.contains { $0.id == song.id } }
 
     func reloadPlaylists() async {
         guard let client else { return }
@@ -358,12 +403,18 @@ final class LibraryStore {
     }
 
     func createPlaylist(name: String, songs: [Song]) async throws {
+        if !isDemo && (songs.isEmpty ? (client == nil || isOffline) : songs.allSatisfy({ LocalLibrary.isLocal($0.id) })) {
+            try LocalLibrary.shared.createPlaylist(name, songs: songs)
+            return
+        }
         guard let client else { throw MusicError.demo }
         try await client.createPlaylist(name: name, songIDs: songs.map(\.id))
         await reloadPlaylists()
     }
 
     func add(_ songs: [Song], to playlist: MusicPlaylist) async throws {
+        if LocalLibrary.shared.isPlaylist(playlist.id) { try LocalLibrary.shared.append(songs, to: playlist.id); return }
+        guard !songs.contains(where: { LocalLibrary.isLocal($0.id) }) else { throw MusicError.offline }
         guard let client else { throw MusicError.demo }
         let generation = self.generation
         let prior = playlistSongs[playlist.id]

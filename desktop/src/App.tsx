@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import brandIcon from '../src-tauri/icons/64x64.png'
 import { store, useStore, type View } from './state/store'
 import { Connect } from './ui/Connect'
-import { Icon, type IconName } from './ui/Icon'
+import { Icon } from './ui/Icon'
 import { InfoBar } from './ui/InfoBar'
 import { Player, type Panel } from './ui/Player'
 import { NowPlaying } from './ui/NowPlaying'
@@ -32,34 +32,9 @@ import {
   SearchView,
 } from './ui/Views'
 import { t } from './i18n'
-import { modKey } from './native'
+import { isMac, modKey } from './native'
 
-interface Section {
-  view: View
-  /** Русское название как ключ: перевод берётся при показе, иначе смена языка не доходит до меню. */
-  label: string
-  icon: IconName
-}
-
-const HOME: Section = { view: { kind: 'home' }, label: 'Главная', icon: 'home' }
-const SEARCH: Section = { view: { kind: 'search' }, label: 'Поиск', icon: 'search' }
-const LOCAL: Section = { view: { kind: 'local' }, label: 'На компьютере', icon: 'computer' }
-const DOWNLOADS: Section = { view: { kind: 'downloads' }, label: 'Загрузки', icon: 'download' }
-const SERVER: Section[] = [
-  { view: { kind: 'albums' }, label: 'Альбомы', icon: 'album' },
-  { view: { kind: 'artists' }, label: 'Артисты', icon: 'artist' },
-  { view: { kind: 'playlists' }, label: 'Плейлисты', icon: 'playlist' },
-  { view: { kind: 'favorites' }, label: 'Избранное', icon: 'heart' },
-  { view: { kind: 'genres' }, label: 'Жанры', icon: 'genre' },
-  { view: { kind: 'radio' }, label: 'Радио', icon: 'radio' },
-]
-
-/** Без сервера — только своя музыка; без связи — то, что на диске; иначе всё. */
-function sectionsFor(serverless: boolean, offline: boolean): Section[] {
-  if (serverless) return [LOCAL, SEARCH]
-  if (offline) return [HOME, LOCAL, DOWNLOADS, SEARCH, ...SERVER.filter((section) => section.view.kind === 'playlists')]
-  return [HOME, SEARCH, LOCAL, DOWNLOADS, ...SERVER]
-}
+import { sectionsFor, LOCAL, HOME, SEARCH } from './ui/sections'
 
 /** Раздел, к которому относится открытая страница: по нему подсвечивается пункт меню. */
 const sectionOf: Record<View['kind'], View['kind']> = {
@@ -261,7 +236,7 @@ export function App() {
             <button aria-current={active && active !== 'home' && active !== 'search' ? 'page' : undefined} onClick={() => store.section(libraryLanding)}>
               <Icon name="album" size={16} /><span>{t('Медиатека')}</span>
             </button>
-            {!settings.hiddenSections.includes('search') && <button aria-current={active === 'search' ? 'page' : undefined} onClick={() => store.section(SEARCH.view)}>
+            {!settings.hiddenSections.includes('search') && <button aria-label={t('Поиск')} aria-keyshortcuts={`${isMac ? 'Meta' : 'Control'}+F`} aria-current={active === 'search' ? 'page' : undefined} onClick={() => store.section(SEARCH.view)}>
               <Icon name="search" size={16} /><span>{t('Поиск')}</span><kbd>{modKey}F</kbd>
             </button>}
           </div>
@@ -281,7 +256,7 @@ export function App() {
             </button>)}
             {!serverless && !offline && <SidebarPlaylists whenDragging={view.kind === 'home'} onNavigate={() => setSettingsOpen(false)} />}
           </div>
-          {!serverless && <button onClick={() => void (offline ? store.reconnect() : store.refresh())} className="icon-btn" aria-label={offline ? t('Проверить связь') : t('Обновить')} title={offline ? t('Проверить связь') : t('Обновить')}>
+          {!serverless && <button onClick={() => void (offline ? store.reconnect() : store.refresh(true))} className="icon-btn" aria-label={offline ? t('Проверить связь') : t('Обновить')} title={offline ? t('Проверить связь') : t('Обновить')}>
             <Icon name="refresh" size={15} /><span className="sr-only">{offline ? t('Проверить связь') : t('Обновить')}</span>
           </button>}
         </nav>
@@ -347,7 +322,8 @@ function DropOverlay() {
 function RemoteQueueBanner() {
   const { remoteQueue } = useStore()
   if (!remoteQueue) return null
-  const song = remoteQueue.songs.find((one) => one.id === remoteQueue.currentId) ?? remoteQueue.songs[0]
+  const family = remoteQueue.changedBy.split('-')[0]
+  const song = remoteQueue.songs[remoteQueue.currentIndex ?? -1] ?? remoteQueue.songs.find((one) => one.id === remoteQueue.currentId) ?? remoteQueue.songs[0]
   const at = remoteQueue.position
   const time = `${Math.floor(at / 60)}:${String(Math.floor(at % 60)).padStart(2, '0')}`
   return (
@@ -355,9 +331,9 @@ function RemoteQueueBanner() {
       <InfoBar
         severity="info"
         title={
-          remoteQueue.changedBy === 'Nocturne' || remoteQueue.changedBy === 'NocturneAndroid'
+          family === 'Nocturne' || family === 'NocturneAndroid'
             ? t('Играло на телефоне')
-            : remoteQueue.changedBy === 'NocturneDesktop'
+            : family === 'NocturneDesktop'
               ? t('Играло на другом компьютере')
               : t('Играло на другом устройстве')
         }

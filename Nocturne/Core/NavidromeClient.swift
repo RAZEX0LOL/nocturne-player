@@ -42,6 +42,7 @@ struct Credentials: Codable, Sendable {
 
 struct NavidromeClient: Sendable {
     let credentials: Credentials
+    private let queueSupport = QueueSupport()
     let session: URLSession
     /// Паузы перед повторами; в тестах их обнуляют, чтобы не ждать по-настоящему.
     let retryDelays: [Double]
@@ -67,7 +68,7 @@ struct NavidromeClient: Sendable {
         components.queryItems = [
             URLQueryItem(name: "u", value: credentials.username), URLQueryItem(name: "t", value: token),
             URLQueryItem(name: "s", value: salt), URLQueryItem(name: "v", value: "1.16.1"),
-            URLQueryItem(name: "c", value: Self.clientName), URLQueryItem(name: "f", value: "json")
+            URLQueryItem(name: "c", value: endpoint == "savePlayQueue" || endpoint == "savePlayQueueByIndex" ? Self.queueWriter : Self.clientName), URLQueryItem(name: "f", value: "json")
         ] + parameters.sorted(by: { $0.key < $1.key }).map { URLQueryItem(name: $0.key, value: $0.value) } + repeated
         components.percentEncodedQuery = components.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
         guard let url = components.url else { throw MusicError.invalidServer }
@@ -160,16 +161,53 @@ struct NavidromeClient: Sendable {
     /// Client name sent as `c`; other devices see it in `PlayQueue.changedBy`.
     static let clientName = "Nocturne"
 
-    /// Saves the queue on the server so another device can continue it. Position is in milliseconds.
-    func savePlayQueue(songIDs: [String], current: String?, position: Double) async throws {
-        var parameters = ["position": String(Int64(max(0, position) * 1000))]
-        if let current { parameters["current"] = current }
-        _ = try await request("savePlayQueue", parameters: parameters, repeated: songIDs.map { URLQueryItem(name: "id", value: $0) })
+    static let queueWriter: String = {
+        let key = "queue.installation"
+        if let saved = UserDefaults.standard.string(forKey: key), UUID(uuidString: saved) != nil { return clientName + "-" + saved }
+        let id = UUID().uuidString.lowercased()
+        UserDefaults.standard.set(id, forKey: key)
+        return clientName + "-" + id
+    }()
+
+    private actor QueueSupport {
+        private var probe: Task<Bool, Error>?
+        func indexed(_ client: NavidromeClient) async throws -> Bool {
+            if let probe { return try await probe.value }
+            let task = Task<Bool, Error> {
+                do {
+                    let extensions = try await client.request("getOpenSubsonicExtensions").openSubsonicExtensions
+                    return extensions?.contains { $0.name == "indexBasedQueue" && $0.versions.contains(1) } == true
+                } catch MusicError.http(let status) where [404, 405, 501].contains(status) {
+                    return false
+                } catch MusicError.server(70) {
+                    return false
+                }
+            }
+            probe = task
+            do { return try await task.value }
+            catch {
+                // На время сбоя откладываем запись: legacy-формат потерял бы позицию повторяющегося трека.
+                probe = nil
+                throw error
+            }
+        }
     }
 
-    /// The queue another device (or this one) last saved; nil when there is none.
+    func savePlayQueue(songIDs: [String], current: String?, position: Double, index: Int? = nil) async throws {
+        let indexed = try await queueSupport.indexed(self)
+        let selected = index ?? current.flatMap { songIDs.firstIndex(of: $0) }
+        var parameters = ["position": String(Int64(max(0, position) * 1000))]
+        if indexed, let selected, songIDs.indices.contains(selected) {
+            parameters["currentIndex"] = String(selected)
+        } else { parameters["current"] = current }
+        _ = try await request(parameters["currentIndex"] != nil ? "savePlayQueueByIndex" : "savePlayQueue",
+                              parameters: parameters, repeated: songIDs.map { URLQueryItem(name: "id", value: $0) })
+    }
+
     func playQueue() async throws -> PlayQueue? {
-        guard let queue = try await request("getPlayQueue").playQueue, !(queue.entry ?? []).isEmpty else { return nil }
+        let indexed = try await queueSupport.indexed(self)
+        let response = try await request(indexed ? "getPlayQueueByIndex" : "getPlayQueue")
+        guard let queue = indexed ? response.playQueueByIndex : response.playQueue, !(queue.entry ?? []).isEmpty else { return nil }
         return queue
     }
 
@@ -192,9 +230,36 @@ struct NavidromeClient: Sendable {
         return link.flatMap(URL.init(string:))
     }
 
-    func search(_ query: String) async throws -> SearchResult {
-        try await request("search3", parameters: ["query": query, "songCount": "50", "albumCount": "30", "artistCount": "20"]).searchResult3
-            ?? SearchResult()
+    func search(_ query: String, after cursor: SearchCursor = SearchCursor()) async throws -> SearchResult {
+        let parameters = ["query": query, "songCount": "50", "albumCount": "30", "artistCount": "20",
+                          "songOffset": String(cursor.songOffset), "albumOffset": String(cursor.albumOffset),
+                          "artistOffset": String(cursor.artistOffset)]
+        return try await request("search3", parameters: parameters).searchResult3 ?? SearchResult()
+    }
+
+    /// Разные серверы сортируют search3 по-разному. Держим только верхние 50 записей и ID для контроля страниц.
+    func newestTracks() async throws -> [Song] {
+        let pageSize = 500
+        var offset = 0, top: [(Song, Date)] = []
+        var seen = Set<String>()
+        let dates = ISO8601DateFormatter(), fractional = ISO8601DateFormatter()
+        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        while true {
+            try Task.checkCancellation()
+            let params = ["query": "", "artistCount": "0", "albumCount": "0", "songCount": String(pageSize), "songOffset": String(offset)]
+            guard let page = try await request("search3", parameters: params).searchResult3 else { throw MusicError.invalidResponse }
+            let songs = page.song ?? []
+            let fresh = songs.filter { seen.insert($0.id).inserted }
+            top += fresh.compactMap { song in
+                guard let stamp = song.created, let date = fractional.date(from: stamp) ?? dates.date(from: stamp) else { return nil }
+                return (song, date)
+            }
+            top.sort { $0.1 == $1.1 ? $0.0.id < $1.0.id : $0.1 > $1.1 }
+            top = Array(top.prefix(50))
+            if fresh.isEmpty || songs.isEmpty { break }
+            offset += songs.count
+        }
+        return top.map { $0.0 }
     }
 }
 

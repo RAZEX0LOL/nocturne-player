@@ -1,7 +1,10 @@
 package app.nocturne.core
 
 import kotlin.test.*
+import kotlinx.coroutines.runBlocking
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
 
 class SyncAndLyricsTest {
     private fun client() = NavidromeClient(Credentials("https://music.example.com", "test", "test-only"))
@@ -27,6 +30,44 @@ class SyncAndLyricsTest {
         assertEquals(61_500L, queue.positionMillis)
         assertEquals(java.time.Instant.parse("2026-10-07T20:15:00Z").toEpochMilli(), queue.changedAt)
         assertEquals("NocturneDesktop", queue.changedBy)
+    }
+
+    @Test fun queueWriterOnlyIdentifiesTheInstallationOnQueueWrites() {
+        val name = "NocturneAndroid-installation"
+        val api = NavidromeClient(Credentials("https://music.example.com", "test", "test-only"), queueWriter = name)
+        for (endpoint in listOf("savePlayQueueByIndex", "savePlayQueue")) assertEquals(name, api.url(endpoint).toHttpUrl().queryParameter("c"))
+        for (endpoint in listOf("getPlayQueueByIndex", "getPlayQueue", "stream", "ping")) {
+            assertEquals(NavidromeClient.CLIENT_NAME, api.url(endpoint).toHttpUrl().queryParameter("c"))
+        }
+    }
+
+    @Test fun indexedRemoteQueueKeepsTheExactOccurrence() {
+        fun queue(at: Int) = NavidromeClient.parsePlayQueue(NavidromeClient.decode(
+            """{"subsonic-response":{"status":"ok","playQueueByIndex":{"entry":[{"id":"a"},{"id":"b"},{"id":"a"}],"currentIndex":$at,"position":1500}}}"""
+        ))
+        val secondA = assertNotNull(queue(2))
+        assertEquals(2, secondA.positionInQueue)
+        assertEquals("a", secondA.currentId)
+        assertEquals(1500L, secondA.positionMillis)
+        assertNull(queue(-1))
+        assertNull(queue(3))
+    }
+
+    @Test fun aTemporaryExtensionFailureDoesNotDowngradeQueueWrites() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setResponseCode(503))
+            server.enqueue(MockResponse().setBody("""{"subsonic-response":{"status":"ok","openSubsonicExtensions":[{"name":"indexBasedQueue","versions":[1]}]}}"""))
+            server.enqueue(MockResponse().setBody("""{"subsonic-response":{"status":"ok"}}"""))
+            val api = NavidromeClient(Credentials(server.url("/").toString(), "test", "demo"))
+            val ids = listOf("a", "b", "a")
+            assertFailsWith<MusicException> { api.saveIndexedQueue(ids, 2, 1000) }
+            assertEquals(1, server.requestCount)
+            api.saveIndexedQueue(ids, 2, 1000)
+            repeat(2) { assertEquals("/rest/getOpenSubsonicExtensions.view", server.takeRequest().requestUrl?.encodedPath) }
+            val write = server.takeRequest().requestUrl!!
+            assertEquals("/rest/savePlayQueueByIndex.view", write.encodedPath)
+            assertEquals("2", write.queryParameter("currentIndex"))
+        }
     }
 
     @Test fun emptyQueueOffersNothing() {

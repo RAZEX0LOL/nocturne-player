@@ -81,6 +81,7 @@ export interface Rule {
 }
 
 export interface SmartForm {
+  original?: { name: string; rules: Nsp; readOnly: boolean }
   name: string
   match: 'all' | 'any'
   rules: Rule[]
@@ -132,14 +133,15 @@ export function toNsp(form: SmartForm): Nsp {
   return nsp
 }
 
-/** Правила Navidrome → форма. То, что форма не умеет показать (вложенные группы), пропускается. */
+/** Непредставимые условия сохраняем целиком: пользователь всё ещё может переименовать подборку. */
 export function fromNsp(name: string, nsp: Nsp | null | undefined): SmartForm {
   const form = emptyForm()
   form.name = name
   if (!nsp) return form
   form.match = nsp.any ? 'any' : 'all'
-  const conditions = (nsp.any ?? nsp.all ?? []) as Array<Record<string, Record<string, unknown>>>
+  const conditions = Array.isArray(nsp.any ?? nsp.all) ? (nsp.any ?? nsp.all)! : []
   form.rules = conditions.flatMap((condition) => {
+    if (!condition || typeof condition !== 'object') return []
     const [operator, target] = Object.entries(condition)[0] ?? []
     if (!operator || !target || typeof target !== 'object') return []
     const [field, raw] = Object.entries(target)[0] ?? []
@@ -151,5 +153,13 @@ export function fromNsp(name: string, nsp: Nsp | null | undefined): SmartForm {
   if (nsp.sort) form.sort = nsp.sort
   if (nsp.order === 'asc' || nsp.order === 'desc') form.order = nsp.order
   form.limit = typeof nsp.limit === 'number' ? nsp.limit : 0
+  const normalized = toNsp(form)
+  const readOnly = !conditions.length || JSON.stringify(normalized[form.match]) !== JSON.stringify(conditions)
+    || Object.keys(nsp).some((key) => ![form.match, 'sort', 'order', 'limit'].includes(key))
+    || form.rules.some((rule) => !OPERATORS[fieldInfo(rule.field).kind].some((op) => op.key === rule.operator))
+    || (nsp.sort !== undefined && !SORTS.some((sort) => sort.key === nsp.sort))
+    || (nsp.order !== undefined && nsp.order !== form.order)
+    || (nsp.limit !== undefined && (!Number.isSafeInteger(nsp.limit) || nsp.limit < 0))
+  form.original = { name, rules: nsp, readOnly }
   return form
 }

@@ -103,7 +103,7 @@ try {
   const settings = page.getByRole('button', { name: 'Настройки', exact: true })
   await settings.focus()
   await page.keyboard.press('Space')
-  await page.getByRole('heading', { name: 'Настройки' }).waitFor()
+  await page.getByRole('tablist', { name: 'Настройки' }).waitFor()
   console.log('PASS: Space activates the focused settings button')
 
   await installDisk()
@@ -157,7 +157,7 @@ try {
     await grid.focus()
     await page.keyboard.press('ArrowDown')
     const styles = await page.evaluate(() => {
-      const nav = document.querySelector('.nav-item[aria-current="page"]')
+      const nav = document.querySelector('.room-section[aria-current="page"]')
       const selected = document.querySelector('.song-row[aria-selected="true"]')
       const grid = document.querySelector('.song-table')
       return {

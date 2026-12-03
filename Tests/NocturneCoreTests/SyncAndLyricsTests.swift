@@ -11,7 +11,10 @@ final class SyncAndLyricsTests: XCTestCase {
                                    repeated: ["s1", "s2", "s3"].map { URLQueryItem(name: "id", value: $0) })
         let items = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
         XCTAssertEqual(items.filter { $0.name == "id" }.map(\.value), ["s1", "s2", "s3"])
-        XCTAssertEqual(items.first { $0.name == "c" }?.value, NavidromeClient.clientName)
+        XCTAssertEqual(items.first { $0.name == "c" }?.value, NavidromeClient.queueWriter)
+        XCTAssertNotNil(UUID(uuidString: String(NavidromeClient.queueWriter.dropFirst("Nocturne-".count))))
+        let ping = try XCTUnwrap(URLComponents(url: client().url("ping"), resolvingAgainstBaseURL: false))
+        XCTAssertEqual(ping.queryItems?.first(where: { $0.name == "c" })?.value, NavidromeClient.clientName)
     }
 
     func testPlayQueueDecodesPositionTimeAndAuthor() throws {
@@ -25,6 +28,23 @@ final class SyncAndLyricsTests: XCTestCase {
         XCTAssertEqual(queue.positionSeconds, 61.5)
         XCTAssertEqual(queue.changedBy, "NocturneDesktop")
         XCTAssertEqual(queue.changedAt, ISO8601DateFormatter().date(from: "2026-10-07T20:15:00Z"))
+    }
+
+    func testIndexedQueueSelectsTheSecondOccurrence() throws {
+        let raw = Data(#"{"subsonic-response":{"status":"ok","playQueueByIndex":{"currentIndex":2,"position":24000,"entry":[{"id":"a","title":"A"},{"id":"b","title":"B"},{"id":"a","title":"A"},{"id":"c","title":"C"}]}}}"#.utf8)
+        let queue = try XCTUnwrap(NavidromeClient.decode(raw).playQueueByIndex)
+        XCTAssertEqual(queue.selectedIndex, 2)
+        XCTAssertEqual(queue.selectedSong?.id, "a")
+        XCTAssertEqual(queue.positionSeconds, 24)
+    }
+
+    func testAcknowledgementIncludesUpcomingOrderWithinTheSameServerSecond() {
+        let a = Song(id: "a", title: "A"), b = Song(id: "b", title: "B")
+        let first = PlayQueue(entry: [a, b, a], currentIndex: 0, position: 0, changed: "2026-10-07T20:15:00Z", changedBy: "Nocturne")
+        var second = first
+        second.entry = [a, a, b]
+        XCTAssertNotEqual(first.acknowledgement, second.acknowledgement)
+        XCTAssertEqual(first.acknowledgement, first.acknowledgement)
     }
 
     func testFractionalChangedTimeIsUnderstood() {

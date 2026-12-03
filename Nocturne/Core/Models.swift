@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 
 struct Album: Codable, Identifiable, Hashable, Sendable {
     let id: String
@@ -85,6 +86,37 @@ struct SearchResult: Decodable, Sendable {
     var album: [Album]?
     var song: [Song]?
     var artist: [Artist]?
+
+    mutating func append(_ page: SearchResult) {
+        func unique<T: Identifiable>(_ current: [T]?, _ next: [T]?) -> [T]? {
+            guard let next else { return current }
+            var ids = Set((current ?? []).map(\.id))
+            return (current ?? []) + next.filter { ids.insert($0.id).inserted }
+        }
+        artist = unique(artist, page.artist)
+        album = unique(album, page.album)
+        song = unique(song, page.song)
+    }
+}
+
+struct SearchCursor: Equatable, Sendable {
+    private(set) var songOffset = 0
+    private(set) var albumOffset = 0
+    private(set) var artistOffset = 0
+    private var seen = Set<String>()
+
+    mutating func advance(after page: SearchResult) -> Bool {
+        let before = seen.count
+        let songs = page.song ?? [], albums = page.album ?? [], artists = page.artist ?? []
+        seen.formUnion(songs.map { "song:" + $0.id })
+        seen.formUnion(albums.map { "album:" + $0.id })
+        seen.formUnion(artists.map { "artist:" + $0.id })
+        // Лимиты трёх списков различаются и сервер вправе вернуть меньше запрошенного.
+        songOffset += songs.count
+        albumOffset += albums.count
+        artistOffset += artists.count
+        return seen.count > before
+    }
 }
 
 struct SongList: Decodable, Sendable { var song: [Song]? }
@@ -107,6 +139,21 @@ struct PlainLyrics: Decodable, Sendable { var value: String? }
 struct PlayQueue: Decodable, Sendable {
     var entry: [Song]?
     var current: String?
+    var currentIndex: Int?
+
+    var selectedIndex: Int? {
+        guard let entry, !entry.isEmpty else { return nil }
+        if let currentIndex, entry.indices.contains(currentIndex) { return currentIndex }
+        return current.flatMap { id in entry.firstIndex { $0.id == id } } ?? 0
+    }
+    var acknowledgement: String {
+        let fields = [changedBy ?? "", String(selectedIndex ?? -1), String(position ?? 0)] + (entry ?? []).map(\.id)
+        let bytes = (try? JSONEncoder().encode(fields)) ?? Data()
+        let fingerprint = Data(SHA256.hash(data: bytes)).base64EncodedString()
+        return String(changedAt?.timeIntervalSince1970 ?? 0) + "|" + fingerprint
+    }
+
+    var selectedSong: Song? { selectedIndex.flatMap { entry?[$0] } }
     /// Milliseconds into the current song.
     var position: Int64?
     /// ISO 8601 time of the last save.
@@ -145,6 +192,9 @@ struct ServerResponse: Decodable, Sendable {
     var artistInfo2: ArtistInfo?
     var albumInfo: AlbumInfo?
     var shares: ShareList?
+    struct ServerExtension: Decodable, Sendable { var name: String; var versions: [Int] }
+    var openSubsonicExtensions: [ServerExtension]?
+    var playQueueByIndex: PlayQueue?
     var playQueue: PlayQueue?
 }
 

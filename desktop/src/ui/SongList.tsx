@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { playlistTrackIndex, playlistTracks, type PlaylistTrack } from '../core/queue'
 import type { Song } from '../core/models'
 import { isLocalId } from '../core/source'
@@ -78,10 +78,12 @@ export function songMenu(songs: Song[], options: { onRemove?: () => void; remove
   const state = store.snapshot()
   const online = !!state.client && !state.offline
   const playable = songs.filter((song) => store.isPlayable(song))
-  const server = songs.filter((song) => !isLocalId(song.id))
+  const server = songs.filter((song) => !isLocalId(song.id) && !song.streamUrl)
   const single = songs.length === 1 ? songs[0] : undefined
   const many = songs.length > 1
-  const allStarred = server.length > 0 && server.every((song) => state.starredIds.has(song.id))
+  const local = songs.filter((song) => isLocalId(song.id))
+  const canStar = songs.filter((song) => isLocalId(song.id) || (online && !song.streamUrl))
+  const allStarred = canStar.length > 0 && canStar.every((song) => store.isFavorite(song))
   const rating = single ? store.ratingOf(single) : 0
   return [
     single && { text: t('Информация о треке'), action: async () => {
@@ -111,16 +113,23 @@ export function songMenu(songs: Song[], options: { onRemove?: () => void; remove
           ...state.playlists.map((playlist) => ({ text: playlist.name, action: () => void store.addToPlaylist(playlist, server) })),
         ],
       },
-    online && single && !isLocalId(single.id) && { text: t('Микс по треку'), action: () => void store.playMix(single) },
+    local.length > 0 && {
+      text: t('Добавить в плейлист на устройстве'),
+      items: [
+        { text: t('Новый плейлист…'), action: () => void askText(t('Новый плейлист'), { label: t('Название'), confirm: t('Создать') })
+          .then((name) => name && void store.createPlaylist(name, local, true)) },
+        ...Object.values(state.deviceCollection.lists).map(({ playlist }) => ({ text: playlist.name, action: () => void store.addToPlaylist(playlist, local) })),
+      ],
+    },
+    online && single && server.length > 0 && { text: t('Микс по треку'), action: () => void store.playMix(single) },
     single && !!store.albumRoute(single) && { text: t('Перейти к альбому'), action: () => store.openAlbumOf(single) },
     !!single?.artistId && { text: t('Перейти к исполнителю'), action: () => store.openArtistOf(single) },
-    online && single && !isLocalId(single.id) && { text: t('Поделиться ссылкой'), action: () => void store.share(single.id, single.title) },
+    online && single && server.length > 0 && { text: t('Поделиться ссылкой'), action: () => void store.share(single.id, single.title) },
     'separator',
-    online &&
-      server.length > 0 && {
+    canStar.length > 0 && {
         text: allStarred ? t('Убрать из избранного') : t('В избранное'),
         action: () => {
-          for (const song of server) if (state.starredIds.has(song.id) === allStarred) void store.toggleStar(song)
+          for (const song of canStar) if (store.isFavorite(song) === allStarred) void store.toggleStar(song)
         },
       },
     online &&
@@ -178,7 +187,7 @@ export function SongList({
   onReorder?: (from: number[], to: number) => void
   onDropSongs?: (songs: Song[], insertAt?: number) => void
 }) {
-  const { queue, starredIds, playing, downloads, downloading, client, offline } = useStore()
+  const { queue, playing, downloads, downloading, client, offline, settings } = useStore()
   const origins = useMemo(() => playlistId ? playlistTracks(playlistId, songs) : undefined, [playlistId, songs])
   const currentOrigin = queue?.current?.origin
   const currentIndex = currentOrigin && currentOrigin.playlistId === playlistId ? playlistTrackIndex(currentOrigin, songs) : undefined
@@ -194,7 +203,7 @@ export function SongList({
 
   // Строки в показанном порядке, с позицией в исходном списке: сортировка не меняет сам список.
   // Колонка номера по самому длинному номеру: «145» не влезал в 24 px и съезжал влево от кнопки ▶.
-  const numberDigits = String(numbered ? Math.max(0, ...songs.map((song, index) => song.track ?? index + 1)) : songs.length).length
+  const numberDigits = String(numbered ? songs.reduce((largest, song, index) => Math.max(largest, song.track ?? index + 1), 0) : songs.length).length
   const numberWidth = `${Math.max(2, numberDigits) + 1}ch`
 
   const rows = useMemo(() => {
@@ -221,6 +230,52 @@ export function SongList({
     return sorted
   }, [songs, sort, query, downloads])
 
+  const virtual = rows.length > 120
+  const rowGroup = useRef<HTMLOListElement>(null)
+  const gridId = useId()
+  const [windowRows, setWindowRows] = useState({ first: 0, end: 48, height: 52 })
+  const measureWindow = useCallback(() => {
+    const group = rowGroup.current
+    const area = group?.closest('main')
+    if (!group || !area || !virtual) return
+    // При масштабировании окна DOMRect уже увеличен, а scrollTop и отступы остаются в CSS-пикселях.
+    const bounds = area.getBoundingClientRect()
+    const scale = bounds.height / area.offsetHeight || 1
+    const height = (group.querySelector<HTMLElement>('[data-song-row]')?.getBoundingClientRect().height ?? 0) / scale || 52
+    const offset = (bounds.top - group.getBoundingClientRect().top) / scale
+    const first = Math.min(Math.max(0, rows.length - 1), Math.max(0, Math.floor(offset / height) - 8))
+    const end = Math.min(rows.length, Math.max(first + 1, Math.ceil((offset + area.clientHeight) / height) + 8))
+    setWindowRows((old) => old.first === first && old.end === end && old.height === height ? old : { first, end, height })
+  }, [virtual, rows.length])
+  useLayoutEffect(() => {
+    if (!virtual) return
+    const group = rowGroup.current, area = group?.closest('main')
+    if (!area || !group) return
+    measureWindow()
+    const observer = new ResizeObserver(measureWindow)
+    observer.observe(area)
+    observer.observe(group)
+    const row = group.querySelector('[data-song-row]')
+    if (row) observer.observe(row)
+    area.addEventListener('scroll', measureWindow, { passive: true })
+    return () => { area.removeEventListener('scroll', measureWindow); observer.disconnect() }
+  }, [measureWindow, virtual, settings.density, settings.uiScale])
+  const scrollRow = useCallback((index: number, center: boolean) => {
+    const group = rowGroup.current, area = group?.closest('main')
+    if (!group || !area) return
+    const row = group.querySelector<HTMLElement>(`[data-song-row="${index}"]`)
+    if (row) row.scrollIntoView({ block: center ? 'center' : 'nearest' })
+    else if (virtual) {
+      const bounds = area.getBoundingClientRect()
+      const scale = bounds.height / area.offsetHeight || 1
+      const rowTop = (group.getBoundingClientRect().top - bounds.top) / scale + index * windowRows.height
+      area.scrollTop += center ? rowTop - (area.clientHeight - windowRows.height) / 2 : rowTop < 0 ? rowTop : Math.max(0, rowTop + windowRows.height - area.clientHeight)
+      measureWindow()
+    }
+  }, [virtual, windowRows.height, measureWindow])
+  const first = virtual ? Math.min(windowRows.first, rows.length - 1) : 0
+  const end = virtual ? Math.min(rows.length, Math.max(first + 1, windowRows.end)) : rows.length
+
   // Список сменился (другой альбом, плейлист обновился) — старое выделение ни к чему.
   useEffect(() => {
     setSelected(new Set())
@@ -243,11 +298,12 @@ export function SongList({
     if (!revealId) return
     const position = rows.findIndex(({ song, index }) => song.id === revealId && (currentIndex === undefined || currentIndex === index))
     if (position >= 0) {
-      listRef.current?.querySelector(`[data-song-row="${position}"]`)?.scrollIntoView({ block: 'center' })
+      scrollRow(position, true)
+      anchor.current = position
       setSelected(new Set([position]))
       setRevealId(undefined)
     }
-  }, [revealId, rows, currentIndex])
+  }, [revealId, rows, currentIndex, scrollRow])
 
   useEffect(() => {
     if (focusTrack) setQuery('')
@@ -256,15 +312,17 @@ export function SongList({
     if (!focusTrack) return
     const index = playlistTrackIndex(focusTrack, songs)
     if (index < 0) return
+    const position = rows.findIndex((row) => row.index === index)
+    if (position < 0) return
     const frame = requestAnimationFrame(() => {
-      const row = listRef.current?.querySelector<HTMLElement>(`[data-playlist-index="${index}"]`)
-      if (!row) return
-      row.scrollIntoView({ block: 'center' })
-      row.focus({ preventScroll: true })
-      setSelected(new Set([Number(row.dataset.songRow)]))
+      scrollRow(position, true)
+      const focus = virtual ? listRef.current : rowGroup.current?.querySelector<HTMLElement>(`[data-song-row="${position}"]`)
+      focus?.focus({ preventScroll: true })
+      anchor.current = position
+      setSelected(new Set([position]))
     })
     return () => cancelAnimationFrame(frame)
-  }, [focusTrack, songs])
+  }, [focusTrack, songs, rows, scrollRow, virtual])
 
   if (!songs.length) return <p className="px-1 text-secondary">{t('Здесь пока пусто.')}</p>
 
@@ -312,6 +370,8 @@ export function SongList({
   }
 
   const onKeyDown = (event: React.KeyboardEvent) => {
+    if ((event.target as Element).closest('button, input, select')) return
+    if (!rows.length) return
     const mod = event.metaKey || event.ctrlKey
     if (mod && event.key.toLowerCase() === 'a') {
       event.preventDefault()
@@ -328,10 +388,10 @@ export function SongList({
     } else if (event.key === 'Escape' && selected.size) {
       event.stopPropagation()
       setSelected(new Set())
-    } else if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && !mod) {
+    } else if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key) && !event.altKey) {
       event.preventDefault()
       const last = anchor.current ?? -1
-      const next = Math.min(Math.max(last + (event.key === 'ArrowDown' ? 1 : -1), 0), rows.length - 1)
+      const next = event.key === 'Home' ? 0 : event.key === 'End' ? rows.length - 1 : Math.min(Math.max(last + (event.key === 'ArrowDown' ? 1 : -1), 0), rows.length - 1)
       if (event.shiftKey && anchor.current !== undefined) {
         setSelected(new Set([...selected, next]))
         anchor.current = next
@@ -339,22 +399,19 @@ export function SongList({
         anchor.current = next
         setSelected(new Set([next]))
       }
-      listRef.current?.querySelector(`[data-song-row="${next}"]`)?.scrollIntoView({ block: 'nearest' })
+      scrollRow(next, false)
     }
   }
 
-  const header = (key: SortKey | undefined, label: string, className: string) => (
-    <button
-      disabled={!key}
-      onClick={() =>
-        key &&
-        setSort(sort?.key !== key ? { key, descending: false } : sort.descending ? undefined : { key, descending: true })
-      }
-      className={`flex items-center gap-1 truncate text-left text-xs font-medium text-secondary enabled:hover:text-primary ${className}`}
-    >
-      {label}
-      {key && sort?.key === key && <Icon name="chevronDown" size={10} className={sort.descending ? '' : 'rotate-180'} />}
-    </button>
+  const header = (key: SortKey, label: string, className: string) => (
+    <div role="columnheader" aria-sort={sort?.key === key ? (sort.descending ? 'descending' : 'ascending') : undefined}
+      className={className}>
+      <button onClick={() => setSort(sort?.key !== key ? { key, descending: false } : sort.descending ? undefined : { key, descending: true })}
+        className="flex w-full items-center gap-1 truncate text-left text-xs font-medium text-secondary hover:text-primary" style={{ justifyContent: 'inherit' }}>
+        {label}
+        {sort?.key === key && <Icon name="chevronDown" size={10} className={sort.descending ? '' : 'rotate-180'} />}
+      </button>
+    </div>
   )
 
   const dropHere = (position: number) => drag?.target === listKey && reorderable && drag?.insertAt === position
@@ -382,19 +439,23 @@ export function SongList({
       </div>
       <p className="text-xs text-secondary" aria-live="polite">{rows.length} / {songs.length}</p>
       </>}
-    <div ref={listRef} className="song-table card overflow-hidden p-1" tabIndex={0} onKeyDown={onKeyDown} role="grid" aria-multiselectable>
-      <div className="flex items-center gap-4 border-b border-stroke px-3 pb-1.5 pt-1">
-        <span className="shrink-0 text-center text-xs text-secondary" style={{ width: numberWidth }}>#</span>
+    <div ref={listRef} className="song-table card overflow-hidden p-1" tabIndex={0} onKeyDown={onKeyDown} role="grid" aria-label={t('Треки')} aria-multiselectable aria-rowcount={rows.length + 1}
+      aria-activedescendant={anchor.current !== undefined && anchor.current >= first && anchor.current < end ? gridId + '-' + anchor.current : undefined}>
+      <div role="row" aria-rowindex={1} className="flex items-center gap-4 border-b border-stroke px-3 pb-1.5 pt-1">
+        <span role="columnheader" className="shrink-0 text-center text-xs text-secondary" style={{ width: numberWidth }}>#</span>
         {header('title', t('Название'), 'min-w-0 flex-1')}
         {showAlbum && header('album', t('Альбом'), 'hidden w-[24%] min-w-0 md:flex')}
         {online && header('rating', t('Оценка'), 'w-[88px]')}
         {header('duration', t('Время'), 'w-12 justify-end')}
-        <span className="w-[68px]" />
+        <span role="columnheader" className="w-[68px]" />
       </div>
-      <ol>
-        {rows.map(({ song, index }, position) => {
+      {/* Постоянная высота удерживает прокрутку WebKit, пока React заменяет видимые строки. */}
+      <ol ref={rowGroup} role="rowgroup" className={virtual ? 'virtual-song-rows' : undefined}
+        style={virtual ? { height: rows.length * windowRows.height } : undefined}>
+        {rows.slice(first, end).map(({ song, index }, localIndex) => {
+          const position = first + localIndex
           const current = song.id === currentId && (currentIndex === undefined || currentIndex === index)
-          const starred = starredIds.has(song.id)
+          const starred = store.isFavorite(song)
           const local = isLocalId(song.id)
           const downloaded = !!downloads[song.id]
           const playable = store.isPlayable(song)
@@ -402,6 +463,9 @@ export function SongList({
           return (
             <li
               key={`${song.id}-${index}`}
+              role="row" id={gridId + '-' + position} aria-rowindex={position + 2}
+              style={virtual ? { top: position * windowRows.height } : undefined}
+              aria-label={[song.title, song.artist, formatTime(store.durationOf(song))].filter(Boolean).join(', ')}
               data-song-id={song.id}
               data-song-row={position}
               data-playlist-index={playlistId ? index : undefined}
@@ -433,7 +497,7 @@ export function SongList({
               }`}
               title={playable ? undefined : t('Трек не скачан — недоступен без сети')}
             >
-              <span className="relative grid shrink-0 place-items-center text-sm tabular-nums" style={{ width: numberWidth }}>
+              <span role="gridcell" className="relative grid shrink-0 place-items-center text-sm tabular-nums" style={{ width: numberWidth }}>
                 <span className={`group-hover:invisible ${current ? 'text-accent-text' : 'text-secondary'}`}>
                   {current ? <Icon name={playing ? 'volume' : 'note'} size={14} /> : numbered ? song.track ?? index + 1 : position + 1}
                 </span>
@@ -449,7 +513,7 @@ export function SongList({
                   <Icon name="play" size={12} />
                 </button>
               </span>
-              <span className="min-w-0 flex-1">
+              <span role="gridcell" className="min-w-0 flex-1">
                 <span className={`block truncate ${current ? 'text-accent-text' : ''}`}>{song.title}</span>
                 <span className="block truncate text-xs text-secondary">
                   {song.artistId ? (
@@ -470,7 +534,7 @@ export function SongList({
                 </span>
               </span>
               {showAlbum && (
-                <span className="hidden w-[24%] min-w-0 truncate text-sm text-secondary md:block">
+                <span role="gridcell" className="hidden w-[24%] min-w-0 truncate text-sm text-secondary md:block">
                   {store.albumRoute(song) ? (
                     <button
                       className="truncate hover:text-primary hover:underline"
@@ -487,8 +551,8 @@ export function SongList({
                   )}
                 </span>
               )}
-              {online && <span className="w-[88px]">{!local && <Rating song={song} />}</span>}
-              <span className="flex w-12 items-center justify-end gap-1.5 text-xs tabular-nums text-secondary">
+              {online && <span role="gridcell" className="w-[88px]">{!local && <Rating song={song} />}</span>}
+              <span role="gridcell" className="flex w-12 items-center justify-end gap-1.5 text-xs tabular-nums text-secondary">
                 {downloading[song.id] && <span className="animate-pulse">…</span>}
                 {downloaded && (
                   <span title={t('Скачано')}>
@@ -497,8 +561,8 @@ export function SongList({
                 )}
                 {formatTime(store.durationOf(song))}
               </span>
-              <span className="flex w-[68px] items-center justify-end gap-0.5">
-                {!local && online && (
+              <span role="gridcell" className="flex w-[68px] items-center justify-end gap-0.5">
+                {(local || online) && (
                   <button
                     onClick={(event) => {
                       event.stopPropagation()

@@ -9,6 +9,7 @@ struct SongActions: View {
     let songs: [Song]
     var showInformation: ((Song) -> Void)? = nil
     @Binding var addToPlaylist: Bool
+    var onCommand: (() -> Void)? = nil
     @Environment(LibraryStore.self) private var library
     @Environment(PlayerStore.self) private var player
     @Environment(DownloadStore.self) private var downloads
@@ -19,21 +20,22 @@ struct SongActions: View {
                 Label(String(localized: "Информация о треке"), systemImage: "info.circle")
             }
             if library.isConnected, !LocalLibrary.isLocal(song.id), !song.id.hasPrefix("radio:"), !song.id.hasPrefix("radio-") {
-                Button { player.repair(song) } label: {
+                Button { onCommand?(); player.repair(song) } label: {
                     Label(String(localized: "Перескачать и перезапустить"), systemImage: "arrow.clockwise.circle")
                 }.disabled(player.repairingSongID != nil || downloads.active[song.id] != nil || !player.network.isOnline)
             }
         }
         let onDevice = songs.allSatisfy { LocalLibrary.isLocal($0.id) }
-        Button { player.playNext(songs, client: library.client) } label: { Label(String(localized: "Играть следующим"), systemImage: "text.line.first.and.arrowtriangle.forward") }
-        Button { player.addToQueue(songs, client: library.client) } label: { Label(String(localized: "В конец очереди"), systemImage: "text.append") }
+        Button { onCommand?(); player.playNext(songs, client: library.client) } label: { Label(String(localized: "Играть следующим"), systemImage: "text.line.first.and.arrowtriangle.forward") }
+        Button { onCommand?(); player.addToQueue(songs, client: library.client) } label: { Label(String(localized: "В конец очереди"), systemImage: "text.append") }
         if onDevice {
-            Button(role: .destructive) { LocalLibrary.shared.remove(songs) } label: {
+            Button(role: .destructive) { onCommand?(); LocalLibrary.shared.remove(songs) } label: {
                 Label(String(localized: "Удалить с \(Device.name)"), systemImage: "trash")
             }
         }
         if !onDevice, songs.count == 1, let song = songs.first, let client = library.client {
             Button {
+                onCommand?()
                 Task {
                     do {
                         let similar = try await client.similarSongs(to: song.id).filter { $0.id != song.id }
@@ -48,6 +50,7 @@ struct SongActions: View {
             Menu {
                 ForEach(0...5, id: \.self) { stars in
                     Button {
+                        onCommand?()
                         Task {
                             do { try await client.setRating(songID: song.id, rating: stars); player.show(stars == 0 ? String(localized: "Оценка снята") : String(localized: "Оценка: \(stars) из 5")) }
                             catch { player.error = LibraryStore.message(error) }
@@ -59,6 +62,7 @@ struct SongActions: View {
                 }
             } label: { Label(String(localized: "Оценка"), systemImage: "star") }
             Button {
+                onCommand?()
                 Task {
                     do {
                         guard let url = try await client.createShare(songID: song.id) else { throw MusicError.invalidResponse }
@@ -72,27 +76,28 @@ struct SongActions: View {
         if songs.count == 1, let song = songs.first, library.canStar(song) {
             let starred = library.isStarred(song)
             Button {
+                onCommand?()
                 Task {
                     do { try await library.setStarred(song, !starred); player.show(starred ? String(localized: "Убрано из любимых") : String(localized: "Добавлено в любимые")) }
                     catch { player.error = LibraryStore.message(error) }
                 }
             } label: { Label(starred ? String(localized: "Убрать из любимых") : String(localized: "В любимые"), systemImage: starred ? "heart.slash" : "heart") }
         }
-        if library.isConnected, !library.isOffline, songs.allSatisfy({ !LocalLibrary.isLocal($0.id) }) {
+        if (onDevice && !songs.isEmpty && !library.isDemo) || (library.isConnected && !library.isOffline && songs.allSatisfy({ !LocalLibrary.isLocal($0.id) })) {
             Button { addToPlaylist = true } label: { Label(String(localized: "Добавить в плейлист…"), systemImage: "music.note.list") }
         }
         if library.client != nil, !onDevice {
             let missing = songs.filter { !downloads.isDownloaded($0) }
             if !missing.isEmpty {
-                Button { downloads.download(missing); player.show(missing.count == 1 ? String(localized: "Загрузка началась") : String(localized: "Загружается треков: \(missing.count)")) } label: {
+                Button { onCommand?(); downloads.download(missing); player.show(missing.count == 1 ? String(localized: "Загрузка началась") : String(localized: "Загружается треков: \(missing.count)")) } label: {
                     Label(songs.count == 1 ? String(localized: "Скачать") : String(localized: "Скачать все"), systemImage: "arrow.down.circle")
                 }
             }
             if songs.contains(where: { downloads.items[$0.id]?.automatic == true }) {
-                Button { downloads.download(songs) } label: { Label(String(localized: "Сохранить для офлайна"), systemImage: "pin") }
+                Button { onCommand?(); downloads.download(songs) } label: { Label(String(localized: "Сохранить для офлайна"), systemImage: "pin") }
             }
             if songs.contains(where: { downloads.isDownloaded($0) && !library.pinnedSongIDs.contains($0.id) }) {
-                Button(role: .destructive) { downloads.remove(songs) } label: {
+                Button(role: .destructive) { onCommand?(); downloads.remove(songs) } label: {
                     Label(songs.count == 1 ? String(localized: "Удалить загрузку") : String(localized: "Удалить загрузки"), systemImage: "trash")
                 }
             }
@@ -117,7 +122,7 @@ struct PlaylistPicker: View {
         NavigationStack {
             List {
                 Button { creating = true } label: { Label(String(localized: "Новый плейлист"), systemImage: "plus") }
-                ForEach(library.playlists) { playlist in
+                ForEach(songs.allSatisfy { LocalLibrary.isLocal($0.id) } ? LocalLibrary.shared.playlists : library.playlists) { playlist in
                     Button {
                         run(String(localized: "Добавлено в «\(playlist.name)»")) { try await library.add(songs, to: playlist) }
                     } label: {

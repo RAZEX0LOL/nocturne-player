@@ -32,11 +32,25 @@ export function Support() {
         <li>{t('Адреса без шифрования разрешены только для домашней сети: 192.168.x.x, 10.x.x.x и имена .local.')}</li>
       </ul>,
     }, {
+      id: 'recent-tracks', title: words('Где недавно добавленная песня?', 'Where is a recently added song?'), linkTitle: words('Новые треки', 'New tracks'),
+      body: <ol>
+        <li>{words('Открой Navidrome в браузере и найди песню по названию. Если она ещё не появилась, дождись сканирования музыкальной папки на сервере.', 'Open Navidrome in a browser and search for the song title. If it has not appeared yet, wait for the server to scan the music folder.')}</li>
+        <li>{words('В плеере обнови главную. В разделе новых треков учитывается дата добавления песни, которую сообщил сервер. Песня может находиться в давно выпущенном альбоме.', 'Refresh Home in the player. The new tracks section uses the date the server reports for each song. A recent addition can belong to an older album.')}</li>
+        <li>{words('Если твой сервер не передаёт дату песни или в твоей версии плеера ещё нет общей ленты, открой альбом и обнови его список треков.', 'If your server omits song dates or your player version does not yet have the library-wide feed, open the album and refresh its track list.')}</li>
+      </ol>,
+    }, {
+      id: 'offline', title: words('Как проверить музыку перед поездкой?', 'How do I check my music before a trip?'), linkTitle: words('Музыка без сети', 'Offline music'),
+      body: <ol>
+        <li>{words('Открой плейлист и включи «Хранить на устройстве». Счётчик «Готово» показывает, сколько позиций уже доступно без сети.', 'Open a playlist and choose “Keep on this device”. The ready count shows how many playlist entries you can already play offline.')}</li>
+        <li>{words('Если загрузки ждут Wi-Fi, подключись к Wi-Fi или измени ограничение в настройках загрузок. Если закончилось место, освободи его и повтори загрузку.', 'If downloads are waiting for Wi-Fi, connect to Wi-Fi or change your download preferences. If storage is full, free some space and retry.')}</li>
+        <li>{words('Для проверки включи авиарежим и открой плейлист. Скачанные песни и импортированные файлы доступны и после перезапуска приложения.', 'To check, turn on airplane mode and open the playlist. Downloaded songs and imported files remain available after restarting the app.')}</li>
+      </ol>,
+    }, {
       id: 'playback', title: words('Если трек играет без звука', 'If the track plays silently'), linkTitle: words('Звук и воспроизведение', 'Sound and playback'),
       body: <>
         <ol>
           <li>{words('На экране плеера открой выбор аудиовыхода. Проверь, куда направляется музыка, и прибавь громкость устройства.', 'Open the audio output control in the player. Check where the music is going and turn up the device volume.')}</li>
-          <li>{words('В версии 1.1.126 открой меню текущего трека, выбери «Информация о треке» и нажми «Восстановить звук». Очередь и позиция сохранятся.', 'In version 1.1.126, open the current track’s menu, choose “Track information” and select “Restore audio”. Your queue and playback position are kept.')}</li>
+          <li>{words('На iPhone, iPad, Android и Mac из App Store открой меню плеера и выбери «Восстановить звук». На компьютере с версией с сайта эта команда находится в разделе «Вывод». Если её там ещё нет, открой «Информация о треке» в меню играющей песни. Восстановление сохраняет очередь и позицию.', 'On iPhone, iPad, Android and the Mac App Store edition, open the player menu and choose “Restore audio”. In the desktop edition from the website, open the output controls. In earlier versions, look in “Track information” in the current song’s menu. Restoring audio keeps your queue and playback position.')}</li>
           <li>{words('Если звук пропадает только в фоне на Android, проверь ограничения батареи для Nocturne Player. Если проблема только с потоковой музыкой, попробуй изменить качество потока в настройках.', 'If playback stops only in the background on Android, check the battery restrictions for Nocturne Player. If only streamed tracks are affected, try a different streaming quality in settings.')}</li>
         </ol>
       </>,

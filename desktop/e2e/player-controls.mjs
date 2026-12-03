@@ -42,6 +42,18 @@ try {
   await footer.getByRole('button', { name: 'Сейчас играет', exact: true }).click()
   const room = page.getByRole('dialog', { name: 'Сейчас играет' })
   const tools = room.locator('.stage-tools')
+  const shuffle = room.getByRole('button', { name: 'Перемешивать', exact: true })
+  const repeat = room.getByRole('button', { name: 'Режим повтора', exact: true })
+  await shuffle.press('Space')
+  assert.equal(await shuffle.getAttribute('aria-pressed'), 'true')
+  await shuffle.press('Space')
+  assert.equal(await shuffle.getAttribute('aria-pressed'), 'false')
+  for (const [mode, pressed] of [['все', 'true'], ['один трек', 'true'], ['откл.', 'false']]) {
+    await repeat.press('Enter')
+    assert.equal(await repeat.getAttribute('title'), 'Повтор: ' + mode)
+    assert.equal(await repeat.getAttribute('aria-pressed'), pressed)
+  }
+  assert.ok(await room.getByRole('button', { name: 'Воспроизвести', exact: true }).isVisible())
   const update = values => page.evaluate(async values => {
     const url = performance.getEntriesByType('resource').find(entry => new URL(entry.name).pathname === '/src/state/store.ts')?.name
     const { store } = await import(url)
@@ -57,8 +69,11 @@ try {
   await tools.getByRole('combobox', { name: 'Скорость воспроизведения' }).selectOption('1.5')
   await page.waitForFunction(() => window.__engine.decks.every(deck => deck.element.playbackRate === 1.5))
   await tools.getByRole('button', { name: 'Вывод звука' }).click()
+  const outputMenu = room.getByRole('dialog', { name: 'Вывод звука' })
+  await outputMenu.getByRole('button', { name: 'Восстановить звук' }).waitFor()
+  await outputMenu.getByRole('button', { name: 'Выбрать устройство в системе' }).click()
   await room.getByRole('status').getByText(/Выберите устройство/).waitFor()
-  await room.getByRole('button', { name: 'Закрыть' }).click()
+  await outputMenu.getByRole('button', { name: 'Закрыть' }).click()
   await tools.getByRole('tab', { name: 'Плеер' }).click()
   await capture('player')
   await tools.getByRole('tab', { name: 'Текст' }).click()
@@ -90,6 +105,18 @@ try {
     await page.waitForFunction(scale => document.documentElement.style.zoom === String(scale), scale)
     for (const tab of ['Плеер', 'Очередь', 'Текст']) {
       await tools.getByRole('tab', { name: tab }).click()
+      const buttons = await room.locator('.stage-play').evaluate(play =>
+        [...play.parentElement.children].map(button => {
+          const box = button.getBoundingClientRect()
+          return { name: button.getAttribute('aria-label'), x: box.x, right: box.right, height: box.height, midY: box.y + box.height / 2 }
+        }))
+      const context = JSON.stringify({ width, height, scale, tab, buttons })
+      assert.deepEqual(buttons.map(b => b.name), ['Перемешивать', 'Предыдущий трек', 'Воспроизвести', 'Следующий трек', 'Режим повтора'], context)
+      for (const [index, button] of buttons.entries()) {
+        assert.ok(button.height > 0 && button.right > button.x, context)
+        assert.ok(Math.abs(button.midY - buttons[2].midY) <= 1, context)
+        if (index > 0) assert.ok(button.x >= buttons[index - 1].right - 1, context)
+      }
       const result = await room.evaluate(node => {
         const box = node.getBoundingClientRect()
         const main = node.querySelector('.stage-main'), body = node.querySelector('.stage-body')
@@ -110,5 +137,6 @@ try {
     if (scale === 1.25) await capture('lyrics-125')
   }
   assert.deepEqual(errors,[])
+  console.log('PASS five transport buttons in order on Player, Queue and Lyrics; keyboard shuffle and all repeat modes')
   console.log(JSON.stringify({ result:'PASS', platform, engine, plainAndSynced:plain, layouts, actualDeckPlaybackRate:1.5 }))
 } finally { await browser.close() }

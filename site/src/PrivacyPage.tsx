@@ -1,4 +1,4 @@
-import { GuideLayout, type GuideSection } from './GuideLayout'
+import { GuideLayout, words, type GuideSection } from './GuideLayout'
 import { localizePath, t } from './i18n'
 
 export function Privacy() {
@@ -15,6 +15,7 @@ export function Privacy() {
         <li>
           <strong>{t('Твой сервер Navidrome')}</strong>{' '}
           {t('— адрес, логин и пароль вводишь ты. Туда уходят запросы за музыкой, обложками и плейлистами, а также отметки о прослушивании, оценки и очередь. Этим сервером распоряжаешься ты.')}
+          {' '}{words('При сохранении очереди сервер получает случайный идентификатор установки. По нему плеер отличает свою очередь от сохранённой на другом устройстве.', 'When you save a queue, the server receives a random installation identifier. The player uses it to distinguish its own queue from one saved on another device.')}
         </li>
         <li>
           <strong>LRCLIB</strong>{' '}
@@ -62,5 +63,5 @@ export function Privacy() {
   ]
   return <GuideLayout page="privacy" title={t('Политика конфиденциальности')}
     lead={t('Коротко: Nocturne Player не собирает о тебе никаких данных. У приложения нет серверов, аккаунтов, аналитики и рекламы. Музыка и всё, что с ней связано, остаются между твоим устройством и твоим сервером.')}
-    meta={<time dateTime="2026-11-09">{t('Обновлено 9 ноября 2026 года.')}</time>} sections={sections} />
+    meta={<time dateTime="2026-12-01">{words('Обновлено 1 декабря 2026 года.', 'Updated 1 December 2026.')}</time>} sections={sections} />
 }

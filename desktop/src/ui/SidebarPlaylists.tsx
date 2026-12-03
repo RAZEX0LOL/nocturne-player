@@ -15,7 +15,7 @@ export function playlistMenu(playlist: Playlist) {
     { text: t('Перемешать'), action: () => void store.playPlaylist(playlist, true) },
     'separator',
     smart && { text: t('Изменить правила…'), action: () => store.open({ kind: 'smart', id: playlist.id }) },
-    { text: t('Поделиться ссылкой'), action: () => void store.share(playlist.id, playlist.name) },
+    !playlist.device && { text: t('Поделиться ссылкой'), action: () => void store.share(playlist.id, playlist.name) },
     {
       text: t('Переименовать…'),
       action: () =>
@@ -26,7 +26,7 @@ export function playlistMenu(playlist: Playlist) {
     {
       text: t('Удалить плейлист…'),
       action: () =>
-        void confirmAction(t('Удалить «{name}»?', { name: playlist.name }), t('Плейлист исчезнет с сервера на всех устройствах. Треки останутся в медиатеке.'), {
+        void confirmAction(t('Удалить «{name}»?', { name: playlist.name }), t(playlist.device ? 'Музыкальные файлы останутся на этом устройстве.' : 'Плейлист исчезнет с сервера на всех устройствах. Треки останутся в медиатеке.'), {
           confirm: t('Удалить'),
           danger: true,
         }).then((yes) => yes && void store.deletePlaylist(playlist)),
@@ -36,16 +36,19 @@ export function playlistMenu(playlist: Playlist) {
 
 /** «+» у плейлистов: обычный или умный (последний — только у Navidrome). */
 export function newPlaylistMenu() {
+  const { client, offline, smartIds } = store.snapshot()
+  if (!client || offline) return newPlaylist(true)
   return popupMenu([
+    { text: t('Новый плейлист на устройстве'), action: () => void newPlaylist(true) },
     { text: t('Новый плейлист…'), action: () => void newPlaylist() },
-    store.snapshot().smartIds !== null && { text: t('Новый умный плейлист…'), action: () => store.open({ kind: 'smart' }) },
+    smartIds !== null && { text: t('Новый умный плейлист…'), action: () => store.open({ kind: 'smart' }) },
   ])
 }
 
-export function newPlaylist() {
+export function newPlaylist(device?: boolean) {
   return askText(t('Новый плейлист'), { label: t('Название'), confirm: t('Создать') }).then(async (name) => {
     if (!name) return
-    const created = await store.createPlaylist(name)
+    const created = await store.createPlaylist(name, [], device)
     if (created) store.open({ kind: 'playlist', playlist: created })
   })
 }
@@ -82,7 +85,8 @@ function PlaylistItem({ playlist, active, onNavigate }: { playlist: Playlist; ac
 
 /** Плейлисты в боковой панели под разделами, как в «Музыке» Apple и в Feishin. */
 export function SidebarPlaylists({ onNavigate, whenDragging = false }: { onNavigate: () => void; whenDragging?: boolean }) {
-  const { playlists, view } = useStore()
+  const { view } = useStore()
+  const playlists = store.visiblePlaylists()
   const drag = useDrag()
   const newKey = 'sidebar-new-playlist'
   useEffect(

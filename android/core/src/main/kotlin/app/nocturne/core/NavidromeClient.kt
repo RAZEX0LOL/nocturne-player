@@ -5,6 +5,9 @@ import java.security.MessageDigest
 import java.util.UUID
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.json.*
@@ -58,6 +61,7 @@ class NavidromeClient(
     /** Паузы перед повторами; в тестах их обнуляют, чтобы не ждать по-настоящему. */
     private val retryDelaysSeconds: List<Double> = listOf(0.5, 2.0),
     private val cache: ResponseCache? = null,
+    val queueWriter: String = CLIENT_NAME,
 ) {
     var cacheOnly = false
     private val cachedReads = setOf("getAlbumList2", "getAlbum", "getArtists", "getArtist", "getPlaylists", "getPlaylist", "getStarred2", "getGenres", "getArtistInfo2", "getAlbumInfo2")
@@ -77,7 +81,7 @@ class NavidromeClient(
             addQueryParameter("t", hash)
             addQueryParameter("s", salt)
             addQueryParameter("v", "1.16.1")
-            addQueryParameter("c", CLIENT_NAME)
+            addQueryParameter("c", if (endpoint == "savePlayQueue" || endpoint == "savePlayQueueByIndex") queueWriter else CLIENT_NAME)
             addQueryParameter("f", "json")
             parameters.toSortedMap().forEach { (key, value) -> addQueryParameter(key, value) }
             repeated.forEach { (key, value) -> addQueryParameter(key, value) }
@@ -148,14 +152,23 @@ class NavidromeClient(
             .obj("albumList2").objects("album").map(::album)
     fun cachedSongs(albumId: String) = cache?.read(cacheKey("getAlbum", mapOf("id" to albumId)))?.obj("album")?.objects("song")?.map(::song)
     suspend fun songs(albumId: String, allowCachedFallback: Boolean = true) = request("getAlbum", mapOf("id" to albumId), allowCachedFallback = allowCachedFallback).obj("album").objects("song").map(::song)
-    suspend fun artists() = request("getArtists").obj("artists").objects("index").flatMap { it.objects("artist") }.map(::artist)
+    suspend fun artists(allowCachedFallback: Boolean = true) = request("getArtists", allowCachedFallback = allowCachedFallback).obj("artists").objects("index").flatMap { it.objects("artist") }.map(::artist)
     suspend fun artistAlbums(id: String) = request("getArtist", mapOf("id" to id)).obj("artist").objects("album").map(::album)
-    suspend fun playlists() = request("getPlaylists").obj("playlists").objects("playlist").map {
+    suspend fun playlists(allowCachedFallback: Boolean = true) = request("getPlaylists", allowCachedFallback = allowCachedFallback).obj("playlists").objects("playlist").map {
         Playlist(it.text("id"), it.text("name"), it.number("songCount"), it.optional("coverArt"))
     }
     suspend fun playlistSongs(id: String, allowCachedFallback: Boolean = true) = request("getPlaylist", mapOf("id" to id), allowCachedFallback = allowCachedFallback).obj("playlist").objects("entry").map(::song)
-    suspend fun search(query: String): SearchResult {
-        val data = request("search3", mapOf("query" to query, "songCount" to "50", "albumCount" to "30", "artistCount" to "20")).obj("searchResult3")
+    suspend fun search(query: String, songOffset: Int = 0, albumOffset: Int = 0, artistOffset: Int = 0): SearchResult {
+        val parameters = buildMap {
+            put("query", query)
+            put("songCount", if (songOffset < 0) "0" else "50")
+            put("albumCount", if (albumOffset < 0) "0" else "30")
+            put("artistCount", if (artistOffset < 0) "0" else "20")
+            if (songOffset > 0) put("songOffset", songOffset.toString())
+            if (albumOffset > 0) put("albumOffset", albumOffset.toString())
+            if (artistOffset > 0) put("artistOffset", artistOffset.toString())
+        }
+        val data = request("search3", parameters).obj("searchResult3")
         return SearchResult(data.objects("album").map(::album), data.objects("song").map(::song), data.objects("artist").map(::artist))
     }
     /** Избранные треки: их же показывает раздел «Избранное» и по ним работает автозагрузка. */
@@ -196,8 +209,63 @@ class NavidromeClient(
         request("savePlayQueue", parameters, songIds.map { "id" to it })
     }
 
-    /** Последняя сохранённая очередь; null — если её нет. */
-    suspend fun playQueue(): RemoteQueue? = parsePlayQueue(request("getPlayQueue"))
+    private val extensionsLock = Mutex()
+    private var indexedQueue: Boolean? = null
+    private suspend fun supportsIndexedQueue(): Boolean = extensionsLock.withLock {
+        indexedQueue ?: try {
+            val extensions = request("getOpenSubsonicExtensions")
+            extensions.objects("openSubsonicExtensions").any { entry ->
+                entry.text("name") == "indexBasedQueue" && (entry["versions"] as? JsonArray)?.any { it.jsonPrimitive.intOrNull == 1 } == true
+            }.also { indexedQueue = it }
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (failure: MusicException) {
+            // Старые серверы не знают этот метод. При временной недоступности нельзя
+            // отправлять очередь с дублями в старом формате: точное вхождение потеряется.
+            if (failure.values["status"] in setOf("404", "405", "501") || failure.values["code"] in setOf("0", "70")) {
+                indexedQueue = false
+                false
+            } else throw failure
+        }
+    }
+
+    suspend fun saveIndexedQueue(ids: List<String>, index: Int, positionMillis: Long) {
+        if (index !in ids.indices) return
+        if (!supportsIndexedQueue()) return savePlayQueue(ids, ids[index], positionMillis)
+        request("savePlayQueueByIndex", mapOf("currentIndex" to "$index", "position" to positionMillis.coerceAtLeast(0).toString()),
+            ids.map { "id" to it })
+    }
+
+    suspend fun playQueue(): RemoteQueue? = parsePlayQueue(request(if (supportsIndexedQueue()) "getPlayQueueByIndex" else "getPlayQueue"))
+
+    fun cachedRecentSongs(): List<Song> = cache?.read("newest-songs-v1")?.objects("song")?.map(::song).orEmpty()
+
+    suspend fun recentSongs(): List<Song> {
+        val seen = hashSetOf<String>()
+        val latest = LinkedHashMap<String, Pair<java.time.Instant, Song>>()
+        var offset = 0
+        while (true) {
+            val response = request("search3", mapOf("query" to "", "artistCount" to "0", "albumCount" to "0",
+                "songCount" to "500", "songOffset" to offset.toString()))
+            val result = response["searchResult3"] as? JsonObject ?: throw MusicException("Сервер вернул неожиданный ответ.")
+            val rows = result.objects("song")
+            val previousSize = seen.size
+            for (row in rows) {
+                val id = row.text("id")
+                if (id.isEmpty() || !seen.add(id)) continue
+                val date = row.optional("created")?.let { runCatching { java.time.Instant.parse(it) }.getOrNull() } ?: continue
+                latest[id] = date to song(row)
+            }
+            val keep = latest.entries.sortedWith(compareByDescending<Map.Entry<String, Pair<java.time.Instant, Song>>> { it.value.first }.thenBy { it.key }).take(50)
+            val top = keep.associate { it.key to it.value }
+            latest.clear()
+            latest.putAll(top)
+            if (rows.isEmpty() || previousSize == seen.size) break
+            offset += rows.size
+        }
+        val songs = latest.values.map { it.second }
+        cache?.write("newest-songs-v1", buildJsonObject { put("song", JsonArray(songs.map(::describe))) })
+        return songs
+    }
 
     /** «Микс по треку» и бесконечное воспроизведение: похожие треки от Last.fm через Navidrome. */
     suspend fun similarSongs(id: String, count: Int = 50): List<Song> =
@@ -219,13 +287,16 @@ class NavidromeClient(
         const val CLIENT_NAME = "NocturneAndroid"
 
         fun parsePlayQueue(response: JsonObject): RemoteQueue? {
-            val queue = response["playQueue"] as? JsonObject ?: return null
+            val indexed = response["playQueueByIndex"] as? JsonObject
+            val queue = indexed ?: response["playQueue"] as? JsonObject ?: return null
             val songs = queue.objects("entry").map(::song)
             if (songs.isEmpty()) return null
+            val index = if (indexed != null) (queue["currentIndex"] as? JsonPrimitive)?.intOrNull?.takeIf { it in songs.indices } ?: return null else null
             val changed = queue.optional("changed")?.let { runCatching { java.time.Instant.parse(it).toEpochMilli() }.getOrNull() } ?: 0L
             return RemoteQueue(
                 songs = songs,
-                currentId = queue.optional("current"),
+                currentId = index?.let { songs[it].id } ?: queue.optional("current"),
+                currentIndex = index,
                 positionMillis = (queue["position"] as? JsonPrimitive)?.longOrNull ?: 0L,
                 changedAt = changed,
                 changedBy = queue.text("changedBy"),

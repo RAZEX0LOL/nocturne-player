@@ -91,6 +91,30 @@ describe('оценки и сведения', () => {
 })
 
 describe('очередь на сервере', () => {
+  test('после недоступности сервера повторно обнаруживает индексированные очереди до сохранения дубля', async () => {
+    let probes = 0
+    const writes: URL[] = []
+    globalThis.fetch = (async input => {
+      const url = new URL(String(input))
+      if (endpoint(url) === 'getOpenSubsonicExtensions.view') {
+        if (++probes === 1) return new Response(null, { status: 503 })
+        return Response.json({ 'subsonic-response': { status: 'ok', openSubsonicExtensions: [{ name: 'indexBasedQueue', versions: [1] }] } })
+      }
+      writes.push(url)
+      return Response.json({ 'subsonic-response': { status: 'ok' } })
+    }) as typeof fetch
+    const sameClient = client()
+    const save = () => sameClient.savePlayQueue(['s1', 's2', 's1'], 's1', 4, 2)
+    await expect(save()).rejects.toThrow()
+    expect(writes).toHaveLength(0)
+    await save()
+    await save()
+    expect(probes).toBe(2)
+    expect(writes.map(url => [endpoint(url), url.searchParams.get('currentIndex')])).toEqual([
+      ['savePlayQueueByIndex.view', '2'], ['savePlayQueueByIndex.view', '2'],
+    ])
+  })
+
   test('сохранение: id повторяются, позиция в миллисекундах', async () => {
     answer()
     await client().savePlayQueue(['s1', 's2', 's3'], 's2', 83.456)

@@ -17,6 +17,9 @@ page.on('console', (m) => { if (m.type() === 'error' && !/favicon|Failed to load
 const wait = (ms) => page.waitForTimeout(ms)
 // Тесты идут на Mac: там Ctrl+клик — это правый клик, поэтому для обоих оформлений — ⌘.
 const mod = 'Meta'
+const playlistName = `Дорога ${Date.now()}`
+const renamedPlaylist = `${playlistName} домой`
+const sidebarPlaylist = (name) => page.locator('nav').getByTitle(name, { exact: true })
 
 /** Пункт последнего показанного меню по тексту (в браузере меню не рисуется, пункты лежат в window). */
 async function menu(...path) {
@@ -40,16 +43,16 @@ async function dragTo(from, to, toPosition = 'center') {
 }
 const titles = () => page.locator('main .song-row .block.truncate:not(.text-xs)').allInnerTexts()
 
-await page.goto('http://localhost:1431/'); await wait(700)
+await page.goto(process.env.BASE ?? 'http://localhost:1431/'); await wait(700)
 const inputs = page.locator('input')
-await inputs.nth(0).fill('http://127.0.0.1:4533'); await inputs.nth(1).fill('test'); await inputs.nth(2).fill('demo')
+await inputs.nth(0).fill(process.env.SERVER ?? `http://127.0.0.1:4533/library-${Date.now()}`); await inputs.nth(1).fill('test'); await inputs.nth(2).fill('demo')
 await page.locator('button[type=submit]').click()
 await page.locator('nav button', { hasText: 'Альбомы' }).waitFor({ timeout: 15000 }); await wait(500)
 
 // Альбом: выделение и меню
 await page.locator('nav button', { hasText: 'Альбомы' }).click(); await wait(600)
 await page.locator('main .group > button').first().click(); await wait(900)
-check((await page.locator('main section p').first().innerText().catch(() => '')).includes('синусоиды'), 'описание альбома из getAlbumInfo2')
+check(await page.locator('main section p').filter({ hasText: 'синусоиды' }).isVisible(), 'описание альбома из getAlbumInfo2')
 const rows = page.locator('main .song-row')
 await rows.nth(0).click(); await rows.nth(2).click({ modifiers: ['Shift'] }); await wait(150)
 check(await page.locator('main .song-row[aria-selected=true]').count() === 3, 'Shift выделяет диапазон')
@@ -66,16 +69,16 @@ check(['Играть', 'Сыграть следующим', 'Добавить в
 check(await menu('Добавить в плейлист', 'Новый плейлист') === 'ok', 'пункт «Новый плейлист…»')
 await wait(200)
 check(await page.locator('[role=dialog][aria-label="Новый плейлист"]').count() === 1, 'диалог названия')
-await page.keyboard.type('Дорога'); await page.keyboard.press('Enter'); await wait(800)
-check(await page.locator('nav button[title="Дорога"]').count() === 1, 'плейлист появился в боковой панели')
+await page.keyboard.insertText(playlistName); await page.keyboard.press('Enter'); await wait(800)
+check(await sidebarPlaylist(playlistName).count() === 1, 'плейлист появился в боковой панели')
 
 // Перетаскивание треков в плейлист боковой панели
 await rows.nth(1).click(); await rows.nth(2).click({ modifiers: ['Shift'] })
-await dragTo(rows.nth(1), page.locator('nav button[title="Дорога"]'))
-check(await page.locator('text=Добавлено в «Дорога»').count() >= 1, 'перетаскивание в плейлист добавляет треки')
+await dragTo(rows.nth(1), sidebarPlaylist(playlistName))
+check(await page.getByText(`Добавлено в «${playlistName}»: 2`, { exact: true }).isVisible(), 'перетаскивание в плейлист добавляет оба трека')
 
 // Страница плейлиста: порядок, удаление, переименование
-await page.locator('nav button[title="Дорога"]').click(); await wait(900)
+await sidebarPlaylist(playlistName).click(); await wait(900)
 const before = await titles()
 check(before.length === 3, 'в плейлисте 3 трека: ' + before.join(', '))
 await dragTo(page.locator('main .song-row').nth(0), page.locator('main .song-row').nth(2), 'below'); await wait(600)
@@ -85,8 +88,8 @@ await page.locator('main .song-row').nth(0).click(); await page.keyboard.press('
 check((await titles()).length === 2, 'Delete убирает трек из плейлиста')
 await page.locator('main button[aria-label="Ещё"]').first().click(); await wait(200)
 check(await menu('Переименовать') === 'ok', 'пункт «Переименовать…»'); await wait(200)
-await page.keyboard.press(`${mod}+a`); await page.keyboard.type('Дорога домой'); await page.keyboard.press('Enter'); await wait(900)
-check((await page.locator('main h1').innerText()) === 'Дорога домой', 'плейлист переименован')
+await page.keyboard.press(`${mod}+a`); await page.keyboard.insertText(renamedPlaylist); await page.keyboard.press('Enter'); await wait(900)
+check((await page.locator('main h1').innerText()) === renamedPlaylist, 'плейлист переименован')
 
 // Оценка звёздами
 await page.locator('main .song-row').nth(0).hover()
@@ -98,7 +101,7 @@ await page.locator('main button[aria-label="Ещё"]').first().click(); await wa
 await menu('Удалить плейлист'); await wait(200)
 check(await page.locator('[role=dialog] .btn-danger').count() === 1, 'подтверждение удаления')
 await page.locator('[role=dialog] .btn-danger').click(); await wait(900)
-check(await page.locator('nav button[title="Дорога домой"]').count() === 0, 'плейлист удалён')
+check(await sidebarPlaylist(renamedPlaylist).count() === 0, 'плейлист удалён')
 
 // Жанры
 await page.locator('nav button', { hasText: 'Жанры' }).click(); await wait(700)
