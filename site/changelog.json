@@ -2,6 +2,40 @@
   "$comment": "Что нового в каждой версии. Пишется при выпуске: без записи скрипты выпуска версию не опубликуют. Версия = 1.1.<число коммитов>, как номер сборки. kind: new | better | fix. platforms: mac, windows, linux, android, ios; у пункта — если он не для всех платформ версии.",
   "releases": [
     {
+      "version": "1.1.132",
+      "date": "2026-12-03",
+      "platforms": ["ios", "mac", "windows", "linux", "android"],
+      "summary": "Перемешивание и повтор под рукой, новые треки в старых альбомах и плейлисты без интернета",
+      "summary_en": "Shuffle and repeat within reach, new tracks in older albums, and offline playlists",
+      "changes": [
+        {
+          "kind": "better",
+          "text": "В открытом плеере перемешивание теперь слева от кнопки предыдущего трека, а повтор — справа от следующего. Цифра 1 на кнопке повтора означает, что повторяется одна песня.",
+          "text_en": "In the full player, shuffle sits to the left of the previous track button and repeat to the right of the next track button. A 1 on the repeat button means the current song will repeat."
+        },
+        {
+          "kind": "fix",
+          "text": "В разделе «Новые треки» на главной появляются и песни, добавленные в старые альбомы, если сервер передаёт дату добавления трека.",
+          "text_en": "New Tracks on Home now includes songs recently added to older albums when your server provides a date for each track."
+        },
+        {
+          "kind": "new",
+          "text": "Импортированную музыку можно добавлять в избранное и плейлисты на устройстве. В поиске можно найти плейлист, а без интернета — послушать доступные треки в исходном порядке, даже если плейлист скачан лишь частично.",
+          "text_en": "Save imported music to favorites and on-device playlists. Find playlists in search and play their available tracks offline in the original order, even when only part of a playlist has been downloaded."
+        },
+        {
+          "kind": "fix",
+          "text": "При продолжении на другом устройстве плеер различает две установки на одной платформе. Если песня встречается в очереди дважды, на серверах с поддержкой indexBasedQueue воспроизведение продолжается с нужного вхождения.",
+          "text_en": "When you continue on another device, the player can tell two installations on the same platform apart. If a song appears twice in the queue, playback resumes at the correct occurrence on servers that support indexBasedQueue."
+        },
+        {
+          "kind": "better",
+          "text": "Если трек идёт без звука, команда «Восстановить звук» доступна в меню плеера или в разделе «Вывод» настольной версии. После восстановления сохраняются позиция и очередь.",
+          "text_en": "If a track plays silently, Restore Sound is available from the player menu or the desktop player’s output controls. Recovery preserves your position and queue."
+        }
+      ]
+    },
+    {
       "version": "1.1.130",
       "date": "2026-12-01",
       "platforms": [
