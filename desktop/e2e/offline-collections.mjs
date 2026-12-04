@@ -13,7 +13,7 @@ async function open() {
   const page = await browser.newPage({ locale: 'ru-RU', viewport: { width: 1290, height: 850 } })
   page.setDefaultTimeout(10000)
   await page.goto(base)
-  await page.locator('button[type=submit]').waitFor()
+  await page.getByRole('button', { name: 'Начать без сервера' }).waitFor()
   await page.evaluate(async () => {
     const url = performance.getEntriesByType('resource').find((entry) => new URL(entry.name).pathname === '/src/state/store.ts').name
     window.appStore = (await import(url)).store
@@ -22,6 +22,7 @@ async function open() {
 }
 try {
   const page = await open()
+  await page.getByRole('button', { name: 'Подключить сервер' }).click()
   await page.getByLabel('Адрес сервера').fill(server)
   await page.getByLabel('Логин').fill('test')
   await page.getByLabel('Пароль', { exact: true }).fill('demo')
@@ -168,7 +169,7 @@ try {
   console.log('PASS partial album starts its second track, offline pinned playlist remains searchable')
 
   const local = await open()
-  await local.getByRole('button', { name: /Слушать музыку с компьютера/ }).click()
+  await local.getByRole('button', { name: 'Начать без сервера' }).click()
   await local.locator('header').waitFor()
   await local.keyboard.press('Control+k')
   const commands = local.getByRole('dialog')

@@ -1,3 +1,4 @@
+import { openServerForm } from './server-form.mjs'
 // Переходы между треками на живом звуке: кроссфейд 3 с и стык без паузы. Нужен mock-сервер
 // с короткими треками: python3 ../shared/mock-server/mock_navidrome.py 8
 import { chromium } from 'playwright-core'
@@ -10,6 +11,7 @@ const wait = (ms) => page.waitForTimeout(ms)
 const title = () => page.locator('footer .font-semibold').first().innerText()
 
 await page.goto(process.env.BASE ?? 'http://localhost:1431/'); await wait(700)
+await openServerForm(page)
 const inputs = page.locator('input')
 await inputs.nth(0).fill(process.env.SERVER ?? `http://127.0.0.1:4533/transitions-${Date.now()}`); await inputs.nth(1).fill('test'); await inputs.nth(2).fill('demo')
 await page.locator('button[type=submit]').click()

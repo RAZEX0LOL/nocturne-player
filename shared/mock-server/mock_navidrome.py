@@ -68,6 +68,24 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(status); self.send_header("Content-Type", ctype); self.send_header("Content-Length", str(len(body)))
         self.cors(); self.end_headers(); self.wfile.write(body)
 
+    def audio(self, data, cors=False):
+        start, end = 0, len(data) - 1
+        byte_range = self.headers.get("Range")
+        if byte_range:
+            first, _, last = byte_range.removeprefix("bytes=").partition("-")
+            if not first.isdecimal() or (last and not last.isdecimal()):
+                return self.reply(b"", "audio/wav", 416)
+            start = int(first)
+            end = min(end, int(last)) if last else end
+            if end < start: return self.reply(b"", "audio/wav", 416)
+        self.send_response(206 if byte_range else 200)
+        self.send_header("Content-Type", "audio/wav")
+        self.send_header("Accept-Ranges", "bytes")
+        if byte_range: self.send_header("Content-Range", f"bytes {start}-{end}/{len(data)}")
+        self.send_header("Content-Length", str(end - start + 1))
+        if cors: self.cors()
+        self.end_headers(); self.wfile.write(data[start:end + 1])
+
     def cors(self):
         # Веб-версия ходит сюда с другого порта (Vite), иначе браузер отклонит ответ.
         self.send_header("Access-Control-Allow-Origin", "*")
@@ -155,10 +173,45 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(b"offline", "text/plain", status=503)
         # Интернет-радио — чужой поток без подписи Subsonic и без CORS, как у настоящих станций.
         if url.path.startswith("/api/"): return self.native("GET")
-        if url.path == "/radio":
-            data = next(iter(AUDIO.values()))
-            self.send_response(200); self.send_header("Content-Type", "audio/wav"); self.send_header("Content-Length", str(len(data)))
-            self.end_headers(); self.wfile.write(data); return
+        if url.path == "/web-import-fixture":
+            links = (b'<a href="/web-import-fixture?page=files" target="_blank">Open download page</a>' if "page" not in q else
+                     b'<a href="/web-import-file" download="Browser named.wav">Download named audio</a><br>'
+                     b'<a href="/web-import-file?generic=1">Download attachment</a><br>'
+                     b'<a id="slow" href="/web-import-file?slow=1">Download slow audio</a><br>'
+                     b'<a href="/web-import-file?invalid=1" download="Fake.wav">Download invalid audio</a><br>'
+                     b'<a href="/web-music/Session.wav">Open audio</a>')
+            return self.reply(b'<meta name="viewport" content="width=device-width, initial-scale=1">'
+                              b'<style>body{margin:0}a{display:block;height:48px;line-height:48px}br{display:none}</style>'
+                              + links + b'<script>document.cookie="webimport=active; path=/";'
+                              b'const run=new URLSearchParams(location.search).get("run");'
+                              b'if(run) for (const a of document.querySelectorAll("a[href]")) {const u=new URL(a.href);'
+                              b'if(u.pathname.startsWith("/web-music/")) u.pathname="/web-source-"+encodeURIComponent(run)+"/Session-"+encodeURIComponent(run)+".wav";'
+                              b'u.searchParams.set("run", run); a.href=u.href;}'
+                              b'history.replaceState(null,"",location.pathname+location.search+"#ready")</script>', "text/html")
+        if url.path == "/web-import-file":
+            if "webimport=active" not in self.headers.get("Cookie", ""):
+                return self.reply(b"Login required", "text/html", 403)
+            if "invalid" in q:
+                return self.reply(b"<html>Please sign in</html>", "application/octet-stream")
+            # Разный звук отличает новый успешный импорт от дубликата при повторном прогоне.
+            data = wav(180 + (time.time_ns() % 1000000) / 1000, seconds=1)
+            self.send_response(200)
+            self.send_header("Content-Type", "audio/wav" if "slow" in q else "application/octet-stream")
+            self.send_header("Content-Length", str(len(data)))
+            if "generic" in q:
+                self.send_header("Content-Disposition", 'attachment; filename="Browser attachment"')
+            if "slow" in q:
+                run = q.get("run", "")
+                suffix = " " + run if run.isascii() and run.isalnum() and len(run) <= 8 else ""
+                self.send_header("Content-Disposition", f'attachment; filename="Browser background{suffix}.wav"')
+            self.end_headers()
+            if "slow" in q:
+                self.wfile.write(data[:4096]); self.wfile.flush()
+                time.sleep(8)
+                data = data[4096:]
+            self.wfile.write(data); return
+        if url.path == "/radio" or url.path.startswith(("/web-music/", "/web-source-")):
+            return self.audio(next(iter(AUDIO.values())))
         if url.path == "/fail-next-stream":
             FAIL_STREAMS.add(q.get("id", "t2"))
             return self.reply(b"ok", "text/plain")
@@ -271,16 +324,7 @@ class Handler(BaseHTTPRequestHandler):
                 FAIL_STREAMS.discard(sid); return self.reply(b"fail", "text/plain", 500)
             data = AUDIO.get(sid)
             if data is None: return self.reply(b"", "text/plain", 404)
-            rng = self.headers.get("Range")
-            if rng:
-                start, _, end = rng.replace("bytes=", "").partition("-")
-                start = int(start); end = int(end) if end else len(data) - 1
-                part = data[start:end + 1]
-                self.send_response(206); self.send_header("Content-Type", "audio/wav"); self.send_header("Accept-Ranges", "bytes")
-                self.send_header("Content-Range", f"bytes {start}-{end}/{len(data)}"); self.send_header("Content-Length", str(len(part)))
-                self.cors(); self.end_headers(); self.wfile.write(part); return
-            self.send_response(200); self.send_header("Content-Type", "audio/wav"); self.send_header("Accept-Ranges", "bytes")
-            self.send_header("Content-Length", str(len(data))); self.cors(); self.end_headers(); self.wfile.write(data); return
+            return self.audio(data, cors=True)
         self.ok()
 
 ThreadingHTTPServer(("127.0.0.1", int(os.environ.get("NOCTURNE_MOCK_PORT", 4533))), Handler).serve_forever()

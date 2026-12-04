@@ -1,3 +1,4 @@
+import { openServerForm } from './server-form.mjs'
 import assert from 'node:assert/strict'
 import { mkdir } from 'node:fs/promises'
 import { chromium, webkit } from 'playwright-core'
@@ -29,6 +30,7 @@ try {
   }
   const base = process.env.BASE ?? 'http://localhost:1431'
   await page.goto(base)
+  await openServerForm(page)
   const fields = page.locator('form input')
   await fields.nth(0).fill(process.env.SERVER ?? 'http://127.0.0.1:4533')
   await fields.nth(1).fill('test')

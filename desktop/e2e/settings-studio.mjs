@@ -1,3 +1,4 @@
+import { openServerForm } from './server-form.mjs'
 import assert from 'node:assert/strict'
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -40,7 +41,9 @@ const token = name => page.evaluate(name => {
 const enter = async () => {
   await page.goto(base)
   const form=page.locator('form input')
-  if (await form.first().isVisible() || !(await button('Настройки').isVisible())) {
+  await button('Начать без сервера').or(button('Настройки')).first().waitFor()
+  if (!await button('Главная').isVisible()) {
+    await openServerForm(page)
     await form.nth(0).fill(server)
     await form.nth(1).fill('test')
     await form.nth(2).fill('demo')
@@ -159,7 +162,7 @@ try {
     console.log(platform+' '+width+'px at 125%: brand ends at '+Math.round(rects[0].right)+', first link starts at '+Math.round(rects[1].left))
   }
   await page.setViewportSize({width:720,height:560})
-  for(const name of ['Оформление','Плеер и текст','Медиатека','Звук и воспроизведение','Приложение']){
+  for(const name of ['Оформление','Плеер и текст','Медиатека','Звук и воспроизведение','Сервер','Приложение']){
     await tab(name).click()
     const overflowing=await page.getByRole('tabpanel').evaluate(el=>el.scrollWidth>el.clientWidth+1)
     assert.equal(overflowing,false,'Overflow '+name)
@@ -167,5 +170,5 @@ try {
   await tab('Оформление').click()
   await capture('compact')
   assert.deepEqual(errors,[])
-  console.log('PASS '+platform+'/'+engine+': 5 settings pages; legacy profile, 3 palettes across modes and system changes, 4 independent accents, high contrast, personal style restore, preserved audio, keyboard tabs, 125% zoom, persisted after closing and relaunching the browser process on disk.')
+  console.log('PASS '+platform+'/'+engine+': 6 settings pages; legacy profile, 3 palettes across modes and system changes, 4 independent accents, high contrast, personal style restore, preserved audio, keyboard tabs, 125% zoom, persisted after closing and relaunching the browser process on disk.')
 } finally { await context.close(); await rm(profile,{recursive:true,force:true}) }

@@ -1,6 +1,23 @@
 import Foundation
 import CryptoKit
 
+struct WebAudioAddress: Sendable {
+    let original: String
+    let url: URL
+    let id: String
+
+    init?(_ input: String) {
+        let address = input.trimmingCharacters(in: .whitespacesAndNewlines)
+            .split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? ""
+        guard address.rangeOfCharacter(from: .whitespacesAndNewlines.union(.controlCharacters)) == nil,
+              !address.contains("\\"), let url = URL(string: address), ["https", "http"].contains(url.scheme?.lowercased() ?? ""),
+              let host = url.host, !host.isEmpty, url.user == nil, url.password == nil else { return nil }
+        self.original = address
+        self.url = url
+        self.id = "local:web:" + SHA256.hash(data: Data(address.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+}
+
 struct Album: Codable, Identifiable, Hashable, Sendable {
     let id: String
     var name: String

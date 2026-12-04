@@ -1,6 +1,21 @@
 {
   "sourceLanguage": "ru",
   "strings": {
+    "Начать без сервера": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Start without a server" } } }
+    },
+    "Подключить сервер": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Connect a server" } } }
+    },
+    "Слушай музыку с устройства или по прямой ссылке. Если у тебя есть свой музыкальный сервер, его можно подключить сейчас или позже в настройках.": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Play music from this device or a direct link. If you have a music server, you can connect it now or later in Settings." } } }
+    },
+    "Введи адрес и данные для входа в свою медиатеку Navidrome или Subsonic.": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Enter the address and sign-in details for your Navidrome or Subsonic library." } } }
+    },
+    "Перейти к своей музыке": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Switch to my music" } } }
+    },
     "Для ранних прослушиваний использована длительность записи.": {
       "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Earlier plays are estimated from the track duration." } } }
     },
@@ -3164,7 +3179,9 @@
         }
       }
     },
-    "По ссылке": {},
+    "По ссылке": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Audio link" } } }
+    },
     "По ссылке не аудиофайл. Нужна прямая ссылка на сам файл.": {},
     "По треку": {
       "localizations": {
@@ -4296,7 +4313,33 @@
         }
       }
     },
-    "Это не аудиофайл — пропущено": {},
+    "Это не аудиофайл — пропущено": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "This file is not audio and was skipped" } } }
+    },
+    "Ссылка недоступна. Проверь сеть или открой исходную страницу.": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "This link is unavailable. Check your connection or open the original page." } } }
+    },
+    "Уже доступно без сети": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Already available offline" } } }
+    },
+    "Загрузка уже идёт": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Download already in progress" } } }
+    },
+    "Вставь ссылку на аудиофайл, чтобы слушать онлайн или сохранить музыку без сети.": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Paste a direct audio link to stream it or save a copy for offline listening." } } }
+    },
+    "Открой файлы на устройстве или вставь ссылку на аудиофайл.": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Open files on this device or paste a direct link to an audio file." } } }
+    },
+    "Открыть страницу": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Open original page" } } }
+    },
+    "Скачивается": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Downloading" } } }
+    },
+    "Плеер не смог открыть ссылку. Нажми «Скачать», чтобы получить файл через открытую страницу.": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "The player could not open this link. Choose Download to save the file through the current webpage." } } }
+    },
     "Янтарь": {
       "localizations": {
         "en": {

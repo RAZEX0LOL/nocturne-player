@@ -3,6 +3,7 @@ import type { ReactNode } from 'react'
 import { EQ_BANDS, EQ_PRESETS } from '../audio/engine'
 import { store, useStore } from '../state/store'
 import { Icon, type IconName } from './Icon'
+import { ServerForm } from './Connect'
 import { Slider } from './Slider'
 import { AppearanceSettings } from './AppearanceSettings'
 import { askText } from './Dialogs'
@@ -67,6 +68,7 @@ const tabs = [
   { id: 'player', title: 'Плеер и текст', icon: 'lyrics' },
   { id: 'library', title: 'Медиатека', icon: 'playlist' },
   { id: 'playback', title: 'Звук и воспроизведение', icon: 'headphones' },
+  { id: 'server', title: 'Сервер', icon: 'playlist' },
   { id: 'app', title: 'Приложение', icon: 'settings' },
 ] as const
 
@@ -74,9 +76,12 @@ const tabs = [
 export function SettingsView() {
   const { settings, serverless, client } = useStore()
   const [tab, setTab] = useState<(typeof tabs)[number]['id']>('appearance')
+  const [addingServer, setAddingServer] = useState(false)
+  const serverAction = useRef<HTMLButtonElement>(null)
   const page = useRef<HTMLDivElement>(null)
   const selected = tabs.find(item => item.id === tab)!
   const selectTab = (next: typeof tab) => {
+    setAddingServer(false)
     setTab(next)
     page.current?.closest('main')?.scrollTo({ top: 0 })
   }
@@ -307,23 +312,17 @@ export function SettingsView() {
         </SettingsCard>
       </Group>
 
-      <Group title={t('Сервер')}>
-        {serverless || !client ? (
-          <SettingsCard icon="playlist" title={t('Navidrome не подключён')} description={t('Играет только музыка с этого компьютера.')}>
-            <button onClick={() => store.showConnect()} className="btn btn-accent">
-              {t('Подключить Navidrome')}
-            </button>
-          </SettingsCard>
-        ) : (
-          <SettingsCard icon="playlist" title={client.credentials.account} description={t('Пароль хранится в системном хранилище этого компьютера.')}>
-            <button onClick={() => void store.disconnect()} className="btn">
-              {t('Отключить сервер')}
-            </button>
-          </SettingsCard>
-        )}
-      </Group>
       </>
       )}
+      {tab === 'server' && (addingServer ? (
+        <ServerForm onBack={() => { setAddingServer(false); requestAnimationFrame(() => serverAction.current?.focus()) }} />
+      ) : (
+        <SettingsCard icon="playlist" title={serverless || !client ? t('Музыка на устройстве') : client.credentials.account}
+          description={t('Личные файлы и плейлисты на компьютере доступны с сервером и без него.')}>
+          <button ref={serverAction} className="btn btn-accent" onClick={() => setAddingServer(true)}>{client ? t('Сменить сервер') : t('Подключить сервер')}</button>
+          {client && <button className="btn" onClick={() => void store.disconnect()}>{t('Отключить сервер')}</button>}
+        </SettingsCard>
+      ))}
       </div>
       </div>
     </div>

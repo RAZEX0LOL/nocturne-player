@@ -57,6 +57,7 @@ export function Start() {
     {
       id: 'local', title: words('Музыка с устройства', 'Music on your device'),
       body: <>
+        <p>{words('При первом запуске выбери «Начать без сервера». Добавляй музыку с устройства или по прямой ссылке. Плеер запомнит выбор. Если позже появится свой сервер, его можно подключить в настройках.', 'On first launch, choose “Start without a server”. Add music from this device or a direct audio link. The player remembers your choice. If you get a server later, connect it in Settings.')}</p>
         <p>{t('На Android открой «Медиатека → На телефоне» и нажми «Файлы» или «Папка». Выбранная музыка копируется в приложение и играет без интернета. Если сервер уже подключён, отключать его не нужно.')}</p>
         <p>{t('На iPhone и iPad открой раздел музыки на устройстве и добавь файлы или папку. Можно также отправить аудиофайл через «Поделиться → Nocturne Player». На компьютере добавь файлы или папку в локальную медиатеку.')}</p>
       </>,

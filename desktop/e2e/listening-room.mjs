@@ -1,3 +1,4 @@
+import { openServerForm } from './server-form.mjs'
 import assert from 'node:assert/strict'
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdir } from 'node:fs/promises'
@@ -41,6 +42,7 @@ try {
   const returnButton = () => room.getByRole('button', { name: 'Вернуться в плейлист «' + name + '»' })
   await page.goto(base)
   const login = async () => {
+    await openServerForm(page)
     const inputs = page.locator('form input')
     await inputs.nth(0).fill(server + '/room-' + platform)
     await inputs.nth(1).fill('test')

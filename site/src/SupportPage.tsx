@@ -14,8 +14,8 @@ export function Support() {
     }, {
       id: 'start', title: t('Первый запуск'),
       body: <>
-        <p>{words('Для подключения к Navidrome введи адрес сервера и данные учётной записи. Сервер можно запустить на домашнем компьютере, NAS или VPS.', 'To connect to Navidrome, enter the server address and your account credentials. You can host the server on a home computer, NAS or VPS.')}{' '}<a href={localizePath('/start#prepare')}>{words('Настроить Navidrome', 'Set up Navidrome')}</a>.</p>
-        <p>{words('Чтобы слушать без сервера, выбери музыку с устройства на экране входа и добавь свои файлы. На Android, iPhone, iPad и в версии для Mac из App Store есть ещё кнопка «Посмотреть демоверсию» со встроенными треками.', 'To listen without a server, choose music from your device on the sign-in screen and add your files. On Android, iPhone, iPad and the Mac App Store edition, “See the demo” also lets you try the player with built-in tracks.')}</p>
+        <p>{words('При первом запуске нажми «Начать без сервера», чтобы открыть свою медиатеку. Добавь файлы с устройства или вставь прямую ссылку на аудиофайл. В следующий раз плеер сразу откроет медиатеку.', 'On first launch, choose “Start without a server” to open your library. Add files from your device or paste a direct link to an audio file. Next time, the player opens your library immediately.')}</p>
+        <p>{words('Если у тебя уже есть Navidrome или Subsonic, нажми «Подключить сервер» и введи адрес, имя пользователя и пароль. Подключить сервер позже можно в настройках.', 'If you already use Navidrome or Subsonic, choose “Connect a server” and enter its address, your username and password. You can also connect later in Settings.')}{' '}<a href={localizePath('/start#prepare')}>{words('Настроить Navidrome', 'Set up Navidrome')}</a>.</p>
       </>,
     }, {
       id: 'local', title: words('Музыка с устройства', 'Music on your device'),

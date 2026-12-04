@@ -1,3 +1,4 @@
+import { openServerForm } from './server-form.mjs'
 // Всё из ТРИЗ-раунда: темы и кастомизация вида, палитра ⌘K, скорость, «Поделиться», история очереди,
 // пресеты эквалайзера, бесконечное воспроизведение, затухание. Mock с короткими треками:
 //   python3 ../shared/mock-server/mock_navidrome.py 8
@@ -16,6 +17,7 @@ const menu = (text) => page.evaluate((text) => window.__lastMenu.find((x) => x &
 const settings = () => page.evaluate(() => JSON.parse(localStorage.getItem('nocturne.settings') ?? '{}'))
 
 await page.goto(process.env.BASE ?? 'http://localhost:1431/'); await wait(700)
+await openServerForm(page)
 const inputs = page.locator('input')
 await inputs.nth(0).fill(process.env.SERVER ?? 'http://127.0.0.1:4533'); await inputs.nth(1).fill('test'); await inputs.nth(2).fill('demo')
 await page.locator('button[type=submit]').click()

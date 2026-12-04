@@ -62,7 +62,7 @@ const open = () => call((store) => store.open({ kind: 'album', album: { id: 'alb
 const rows = page.locator('main .song-row')
 try {
   await page.goto('http://localhost:1431/')
-  await page.locator('button[type=submit]').waitFor()
+  await page.getByRole('button', { name: 'Начать без сервера' }).waitFor()
   await bindStore()
   assert.equal(await page.evaluate(async () => (await import('/src/native.ts')).platformName), 'windows')
   await connect()
@@ -147,7 +147,7 @@ try {
   console.log('PASS: reopening an album revalidates its songs')
   await page.waitForTimeout(300)
   await page.reload()
-  await page.locator('button[type=submit]').waitFor()
+  await page.getByRole('button', { name: 'Настройки', exact: true }).waitFor()
   await bindStore()
   count = 4
   await connect()

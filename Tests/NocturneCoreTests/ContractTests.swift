@@ -44,6 +44,19 @@ private final class StubTransport: URLProtocol, @unchecked Sendable {
 }
 
 final class ContractTests: XCTestCase {
+    func testWebAudioAddressKeepsQueryAndCaseAndIgnoresFragment() throws {
+        let text = "https://music.example/Audio.wav?part=2&v=1"
+        let track = try XCTUnwrap(WebAudioAddress(" " + text + "#t=15 "))
+        XCTAssertEqual(track.url.absoluteString, text)
+        XCTAssertEqual(track.id, WebAudioAddress(text)?.id)
+        XCTAssertEqual(track.id.count, "local:web:".count + 64)
+        XCTAssertNotEqual(track.id, WebAudioAddress(text.lowercased())?.id)
+        XCTAssertNotEqual(track.id, WebAudioAddress(text + "0")?.id)
+        for invalid in ["file:///tmp/test", "https://user:pass@example.com/song", "https:///a", "/relative"] {
+            XCTAssertNil(WebAudioAddress(invalid))
+        }
+    }
+
     private func fixtureClient() throws -> NavidromeClient {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [StubTransport.self]

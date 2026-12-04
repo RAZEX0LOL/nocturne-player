@@ -12,6 +12,8 @@ export interface StoredCredentials {
 
 const ACCOUNT_KEY = 'nocturne.account'
 
+export const hasSavedAccount = () => Boolean(localStorage.getItem(ACCOUNT_KEY))
+
 const inTauri = () => typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
 
 async function invoke<T>(command: string, args: Record<string, unknown>): Promise<T> {
@@ -21,13 +23,12 @@ async function invoke<T>(command: string, args: Record<string, unknown>): Promis
 
 let memory: StoredCredentials | null = null
 
-export async function saveCredentials(account: string, credentials: StoredCredentials) {
+export async function saveCredentials(account: string, credentials: StoredCredentials, pending: () => boolean) {
+  if (inTauri()) await invoke('save_credentials', { account, credentials })
+  if (!pending()) return false
+  if (!inTauri()) memory = credentials
   localStorage.setItem(ACCOUNT_KEY, account)
-  if (!inTauri()) {
-    memory = credentials
-    return
-  }
-  await invoke('save_credentials', { account, credentials })
+  return true
 }
 
 export async function loadCredentials(): Promise<StoredCredentials | null> {

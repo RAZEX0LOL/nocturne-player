@@ -17,9 +17,14 @@ class CredentialVault(context: Context) {
     private val file = AtomicFile(File(context.noBackupFilesDir, "navidrome.bin"))
     private val flags = context.getSharedPreferences("vault", Context.MODE_PRIVATE)
 
-    /** Человек выбрал слушать только свою музыку — запоминаем, чтобы не показывать вход каждый раз. */
-    fun prefersOnDevice() = flags.getBoolean("onDevice", false)
-    fun rememberOnDevice(value: Boolean) = flags.edit().putBoolean("onDevice", value).apply()
+    enum class Mode { device, demo, server }
+    fun mode(): Mode? = flags.getString("mode", null)?.let { stored -> Mode.entries.firstOrNull { it.name == stored } }
+        ?: if (flags.contains("onDevice")) {
+            if (flags.getBoolean("onDevice", false)) Mode.device else Mode.server
+        } else null
+
+    fun prefersOnDevice() = mode() in setOf(Mode.device, Mode.demo)
+    fun rememberMode(mode: Mode) = flags.edit().putString("mode", mode.name).remove("onDevice").apply()
 
     private fun key(): SecretKey {
         val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }

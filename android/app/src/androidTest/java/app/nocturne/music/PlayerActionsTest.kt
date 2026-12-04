@@ -142,10 +142,9 @@ class PlayerActionsTest {
                     model.settings.chooseLanguage(AppLanguage.ru)
                     model.settings.useCoverSwipe(true)
                     model.settings.chooseRecordArtwork(true)
-                    model.showConnect()
                     model.connect(endpoint, "test", "demo") {}
                 }
-                compose.waitUntil(90_000) { model.albums.firstOrNull()?.id == "album" && !model.loading }
+                compose.waitUntil(90_000) { !model.connecting && model.albums.firstOrNull()?.id == "album" && !model.loading }
                 compose.onNodeWithTag("featured_artwork").performTouchInput { click(Offset(width * .15f, height * .13f)) }
                 compose.waitUntil(20_000) { model.detail?.id == "album" && model.detail?.songs?.size == 2 }
                 compose.onNodeWithContentDescription("Назад").performClick()
@@ -233,10 +232,9 @@ class PlayerActionsTest {
                     model.settings.chooseFadeSeconds(2f)
                     model.settings.enableEqualizer(false)
                     model.setSpeed(1f)
-                    model.showConnect()
                     model.connect(endpoint, "test", "demo") {}
                 }
-                compose.waitUntil(90_000) { model.albums.firstOrNull()?.id == "album" && !model.loading }
+                compose.waitUntil(90_000) { !model.connecting && model.albums.firstOrNull()?.id == "album" && !model.loading }
                 compose.onNodeWithTag("featured_play").performClick()
                 compose.waitUntil(20_000) { model.playback.playing && model.playback.duration > 23_000 }
                 val song = requireNotNull(model.playback.current)
@@ -309,13 +307,12 @@ class PlayerActionsTest {
                 val mediaController = controller.get(20, TimeUnit.SECONDS)
                 val endpoint = server.url("/").toString()
                 compose.runOnIdle {
-                    model.showConnect()
                     model.settings.chooseLanguage(AppLanguage.ru)
                     model.settings.chooseLyricsScale(1.2f)
                     model.settings.useLyricsCenter(true)
                     model.connect(endpoint, "test", "demo") {}
                 }
-                compose.waitUntil(90_000) { model.albums.firstOrNull()?.id == "album" && !model.loading }
+                compose.waitUntil(90_000) { !model.connecting && model.albums.firstOrNull()?.id == "album" && !model.loading }
                 compose.onNodeWithTag("featured_play").performClick()
                 compose.waitUntil(20_000) { model.playback.playing && model.playback.position > 0 }
                 compose.runOnIdle { model.toggle() }

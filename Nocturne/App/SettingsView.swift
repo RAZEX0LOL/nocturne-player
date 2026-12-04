@@ -112,7 +112,7 @@ struct SettingsView: View {
 
     private func searchTerms(for group: GroupName) -> [String] {
         let terms: [String.LocalizationValue] = switch group {
-        case .servers: ["Подключить Navidrome", "Добавить сервер", "Отключить текущий сервер"]
+        case .servers: ["Подключить Navidrome", "Добавить сервер", "Подключить сервер", "Демоверсия", "Отключить текущий сервер"]
         case .streaming: ["Wi-Fi", "Сотовая сеть", "Качество"]
         case .downloads: ["Качество загрузок", "Готовить очередь для офлайна", "Скачивать любимые треки", "Лимит места", "Удалить все загрузки", "Скачано"]
         case .sound: ["Эквалайзер", "ReplayGain", "Выравнивание громкости", "Затухание между треками", "Бесконечное воспроизведение"]
@@ -130,7 +130,7 @@ struct SettingsView: View {
 
     private func summary(for group: GroupName) -> String {
         switch group {
-        case .servers: library.client?.credentials.server.host() ?? "Navidrome"
+        case .servers: library.client?.credentials.server.host() ?? (library.isDemo ? String(localized: "Демоверсия") : String(localized: "Только на устройстве"))
         case .streaming: wifiQuality.title
         case .downloads: ByteCountFormatter.string(fromByteCount: Int64(downloads.totalSize), countStyle: .file)
         case .sound: String(localized: "Эквалайзер") + " · ReplayGain"
@@ -220,7 +220,10 @@ struct SettingsView: View {
             .onChange(of: fade) { player.refreshAudioEffects() }
             .onChange(of: replayGain) { player.applyReplayGain() }
             .onChange(of: library.isConnected) { _, connected in if !connected && !library.isDemo { dismiss() } }
-            .sheet(isPresented: $connection) { ConnectionView(isInitial: false, adding: true) }
+            .sheet(isPresented: $connection) {
+                NavigationStack { ConnectionView() }
+                    .appStores(library, player, downloads)
+            }
             .confirmationDialog(String(localized: "Отключить сервер?"), isPresented: $confirmDisconnect, titleVisibility: .visible) {
                 Button(String(localized: "Отключить"), role: .destructive) {
                     player.stop()
@@ -265,7 +268,15 @@ struct SettingsView: View {
                 } else if library.onDeviceOnly {
                     Label(String(localized: "Только на устройстве"), systemImage: Device.icon).foregroundStyle(Theme.primary)
                 }
-                Button(library.isConnected ? String(localized: "Добавить сервер") : String(localized: "Подключить Navidrome")) { connection = true }
+                Button(library.isConnected ? String(localized: "Добавить сервер") : String(localized: "Подключить сервер")) { connection = true }
+                    .accessibilityIdentifier("settings.connect-server")
+                if library.isDemo {
+                    Button(String(localized: "Перейти к своей музыке")) { player.stop(); library.useOnDevice(); dismiss() }
+                        .accessibilityIdentifier("settings.exit-demo")
+                } else if library.onDeviceOnly {
+                    Button(String(localized: "Посмотреть демоверсию")) { player.stop(); library.useDemo(); dismiss() }
+                        .accessibilityIdentifier("settings.demo")
+                }
                 if library.isConnected {
                     Button(String(localized: "Отключить текущий сервер"), role: .destructive) { confirmDisconnect = true }
                 }

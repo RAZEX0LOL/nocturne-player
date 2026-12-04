@@ -32,6 +32,9 @@ export function Privacy() {
         <li>
           {t('Встроенное окно браузера (добавление музыки из интернета) открывает те сайты, которые ты сам в нём открываешь, и ведёт себя как обычный браузер.')}
         </li>
+        <li>
+          {words('Когда ты слушаешь или скачиваешь аудио по ссылке, плеер запрашивает файл у сайта, на который ведёт ссылка. Адрес трека и история его загрузки сохраняются на устройстве.', 'When you stream or download audio from a link, the player requests the file from the linked site. The track address and its download history are stored on your device.')}
+        </li>
       </ul>,
     },
     {
@@ -62,6 +65,6 @@ export function Privacy() {
     },
   ]
   return <GuideLayout page="privacy" title={t('Политика конфиденциальности')}
-    lead={t('Коротко: Nocturne Player не собирает о тебе никаких данных. У приложения нет серверов, аккаунтов, аналитики и рекламы. Музыка и всё, что с ней связано, остаются между твоим устройством и твоим сервером.')}
-    meta={<time dateTime="2026-12-01">{words('Обновлено 1 декабря 2026 года.', 'Updated 1 December 2026.')}</time>} sections={sections} />
+    lead={words('Nocturne Player хранит личную медиатеку на устройстве. За музыкой плеер обращается к твоему серверу или к выбранному тобой источнику. В приложении нет рекламы и аналитики.', 'Nocturne Player stores your personal library on your device. To play online music, it contacts your server or a source you choose. The app has no ads or analytics.')}
+    meta={<time dateTime="2026-12-04">{words('Обновлено 4 декабря 2026 года.', 'Updated 4 December 2026.')}</time>} sections={sections} />
 }

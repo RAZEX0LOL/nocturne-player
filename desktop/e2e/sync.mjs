@@ -1,3 +1,4 @@
+import { openServerForm } from './server-form.mjs'
 // Проверяем передачу между установками одной платформы и старым Subsonic-клиентом.
 import assert from 'node:assert/strict'
 import { createHash, randomUUID } from 'node:crypto'
@@ -49,6 +50,7 @@ async function checkTransfer(indexed) {
       })
     }
     await page.goto(app)
+    await openServerForm(page)
     await page.getByLabel('Адрес сервера').fill(server)
     await page.getByLabel('Логин').fill('test')
     await page.getByLabel('Пароль', {exact: true}).fill('demo')

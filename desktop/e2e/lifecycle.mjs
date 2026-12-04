@@ -21,7 +21,7 @@ const storeCall = (fn, arg) => page.evaluate(async ({ fn, arg }) => {
 const connect = (user = 'a') => storeCall((store, user) => store.connect('http://127.0.0.1:4533', user, 'demo'), user)
 try {
   await page.goto('http://localhost:1431/')
-  await page.locator('button[type=submit]').waitFor()
+  await page.getByRole('button', { name: 'Начать без сервера' }).waitFor()
   await connect()
   await storeCall(async (store) => {
     await store.play([{ id: 't0', title: 'Session test', duration: 300, albumId: 'al-1' }], 0)
@@ -34,7 +34,7 @@ try {
   const saved = await page.evaluate(() => Object.entries(localStorage).filter(([key]) => key.includes('v2.queue.')).map(([, value]) => JSON.parse(value)).find((one) => one.account.startsWith('a@'))?.data)
   check(saved?.listening?.submitted === true && saved.listening.startedAt === Number(marks[0]?.time), 'снимок сохраняет playId, исходное время и отправленную отметку')
   await page.reload()
-  await page.locator('button[type=submit]').waitFor()
+  await page.getByRole('button', { name: 'Настройки', exact: true }).waitFor()
   await connect()
   check(await storeCall((store) => store.snapshot().queue?.current?.song.id) === initial, 'очередь восстановилась после перезапуска')
   await storeCall((store) => { store.pause(); window.__engine.onTimeUpdate(152, 300) })

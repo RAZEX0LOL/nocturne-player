@@ -1,3 +1,4 @@
+import { openServerForm } from './server-form.mjs'
 // Сквозная проверка медиатеки (этап 2): выделение, меню, плейлисты, перетаскивание, оценки,
 // жанры, радио, страница исполнителя, очередь. Условия те же, что у smoke.mjs.
 import { chromium } from 'playwright-core'
@@ -44,6 +45,7 @@ async function dragTo(from, to, toPosition = 'center') {
 const titles = () => page.locator('main .song-row .block.truncate:not(.text-xs)').allInnerTexts()
 
 await page.goto(process.env.BASE ?? 'http://localhost:1431/'); await wait(700)
+await openServerForm(page)
 const inputs = page.locator('input')
 await inputs.nth(0).fill(process.env.SERVER ?? `http://127.0.0.1:4533/library-${Date.now()}`); await inputs.nth(1).fill('test'); await inputs.nth(2).fill('demo')
 await page.locator('button[type=submit]').click()

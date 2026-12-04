@@ -1,3 +1,4 @@
+import { openServerForm } from './server-form.mjs'
 import assert from 'node:assert/strict'
 import { createHash, randomUUID } from 'node:crypto'
 import { chromium } from 'playwright-core'
@@ -28,6 +29,7 @@ const snapshot = () => page.evaluate(async () => {
 })
 try {
   await page.goto('http://localhost:1431/')
+  await openServerForm(page)
   await page.locator('input').nth(0).fill('http://127.0.0.1:4533/desktop-playlist-order')
   await page.locator('input').nth(1).fill('test')
   await page.locator('input').nth(2).fill('demo')

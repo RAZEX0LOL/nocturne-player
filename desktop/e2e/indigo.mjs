@@ -1,3 +1,4 @@
+import { openServerForm } from './server-form.mjs'
 import assert from 'node:assert/strict'
 import { mkdir } from 'node:fs/promises'
 import { chromium } from 'playwright-core'
@@ -19,6 +20,7 @@ const nav = (name) => page.getByRole('navigation').getByRole('button', { name, e
 const albumName = process.env.ALBUM ?? 'Mock Album'
 try {
   await page.goto(process.env.BASE ?? 'http://localhost:1431/')
+  await openServerForm(page)
   const inputs = page.locator('form input')
   await inputs.nth(0).fill(process.env.SERVER ?? 'http://127.0.0.1:4533/indigo-desktop')
   await inputs.nth(1).fill('test')

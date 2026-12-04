@@ -1,3 +1,4 @@
+import { isWebTrack } from '../core/web-track'
 import type { Song } from '../core/models'
 import { replayGainVolume, type ReplayGainMode } from '../core/replaygain'
 import { debugLog } from '../debug'
@@ -242,7 +243,7 @@ export class AudioEngine {
       if (!element.error) return
       deck.discardFailedSource()
       if (!mine()) return
-      this.onError?.(t('Не удалось воспроизвести трек. Проверь связь с сервером.'))
+      this.onError?.(deck.songID && isWebTrack(deck.songID) ? t('Не удалось открыть аудиофайл. Проверьте ссылку и подключение к интернету.') : t('Не удалось воспроизвести трек. Проверь связь с сервером.'))
     })
   }
 
@@ -255,7 +256,7 @@ export class AudioEngine {
     return this.decks[this.active === 0 ? 1 : 0]!
   }
 
-  private static readonly RADIO = 2
+  private static readonly DIRECT = 2
 
   private get element() {
     return this.deck.element
@@ -287,7 +288,7 @@ export class AudioEngine {
     analyser.connect(context.destination)
     // Оба элемента идут в один эквалайзер, но каждый — через свою громкость: на кроссфейде
     // один затихает, другой нарастает.
-    for (const deck of this.decks.slice(0, AudioEngine.RADIO)) {
+    for (const deck of this.decks.slice(0, AudioEngine.DIRECT)) {
       deck.level = context.createGain()
       deck.level.gain.value = deck.trackVolume
       context.createMediaElementSource(deck.element).connect(deck.level)
@@ -295,7 +296,7 @@ export class AudioEngine {
     }
     context.onstatechange = () => {
       debugLog(`context ${context.state}`)
-      if (!this.pausedOnPurpose && this.active !== AudioEngine.RADIO && context.state !== 'running' && context.state !== 'closed') {
+      if (!this.pausedOnPurpose && this.active !== AudioEngine.DIRECT && context.state !== 'running' && context.state !== 'closed') {
         void context.resume().catch(() => {})
       }
     }
@@ -303,7 +304,7 @@ export class AudioEngine {
     this.applyEq()
   }
 
-  async load(url: string, song: Song, mode: ReplayGainMode, autoplay: boolean) {
+  async load(url: string, song: Song, mode: ReplayGainMode, autoplay: boolean, external = false) {
     // Переход уже запустил этот трек заранее — он играет, трогать его не нужно.
     if (this.transition && this.deck.songID === song.id && !this.element.paused) {
       this.deck.trackVolume = replayGainVolume(mode, song)
@@ -311,11 +312,11 @@ export class AudioEngine {
     }
     this.finishTransition()
     this.pausedOnPurpose = true
-    const radio = song.id.startsWith('radio:')
-    if (radio || this.active === AudioEngine.RADIO) {
-      // Переход на радио или с него: прежний элемент замолкает, новый начинает с чистого листа.
+    // Чужой сайт может отдавать музыку без CORS. В Web Audio такой поток был бы беззвучным.
+    const direct = external || song.id.startsWith('radio:')
+    if (direct || this.active === AudioEngine.DIRECT) {
       this.deck.release()
-      this.active = radio ? AudioEngine.RADIO : 0
+      this.active = direct ? AudioEngine.DIRECT : 0
       this.deck.hold(song.id, url)
     } else if (this.spare.songID === song.id) {
       // Трек уже скачан во второй элемент — играем его, а не начинаем загрузку заново.
@@ -346,7 +347,7 @@ export class AudioEngine {
 
   private tick() {
     const element = this.element
-    if (this.context?.state !== 'running' || this.active === AudioEngine.RADIO || element.paused || this.transition || this.startingTransition) return
+    if (this.context?.state !== 'running' || this.active === AudioEngine.DIRECT || element.paused || this.transition || this.startingTransition) return
     const duration = element.duration
     if (!Number.isFinite(duration) || duration <= 0) return
     const remaining = (duration - element.currentTime) / this.rate
@@ -456,8 +457,8 @@ export class AudioEngine {
   private pendingPrepare?: { url: string; song: Song; mode: ReplayGainMode }
 
   /** Готовит следующий трек заранее; повторный вызов с тем же треком ничего не делает. */
-  prepare(url: string, song: Song, mode: ReplayGainMode) {
-    if (this.active === AudioEngine.RADIO || song.id.startsWith('radio:')) return
+  prepare(url: string, song: Song, mode: ReplayGainMode, external = false) {
+    if (this.active === AudioEngine.DIRECT || external || song.id.startsWith('radio:')) return
     if (this.transition) {
       this.pendingPrepare = { url, song, mode }
       return
@@ -487,7 +488,7 @@ export class AudioEngine {
 
   outputInfo(songID: string) {
     if (this.deck.songID !== songID) return undefined
-    const direct = this.active === AudioEngine.RADIO
+    const direct = this.active === AudioEngine.DIRECT
     return {
       route: 'system-default', path: direct ? 'direct' : 'web-audio',
       contextState: direct ? undefined : this.context?.state,
@@ -500,15 +501,15 @@ export class AudioEngine {
     const { sourceURL, trackVolume } = this.deck
     if (this.deck.songID !== songID || !sourceURL) return false
     const autoplay = !this.pausedOnPurpose && !this.element.ended
-    const radio = this.active === AudioEngine.RADIO
-    const position = radio ? 0 : this.position
+    const direct = this.active === AudioEngine.DIRECT
+    const position = songID.startsWith('radio:') ? 0 : this.position
     // Узел MediaElementSource связан с одним элементом навсегда. Для нового графа нужны новые элементы.
     const previousDecks = this.decks
     this.stopClock()
     this.pendingPrepare = undefined
     this.finishTransition()
     this.decks = [new Deck(), new Deck(), new Deck(false)]
-    this.active = radio ? AudioEngine.RADIO : 0
+    this.active = direct ? AudioEngine.DIRECT : 0
     previousDecks.forEach(deck => deck.release())
     if (this.context) {
       this.context.onstatechange = null
@@ -532,13 +533,13 @@ export class AudioEngine {
     const songID = deck.songID
     const ready = deck.readyForPlay()
     this.pausedOnPurpose = false
-    if (this.active === AudioEngine.RADIO) this.stopClock()
+    if (this.active === AudioEngine.DIRECT) this.stopClock()
     else {
       this.ensureGraph()
       this.startClock()
     }
     if (ready && deck.fetching) this.onStateChange?.(true, true)
-    if (this.active !== AudioEngine.RADIO && this.context && this.context.state !== 'running') {
+    if (this.active !== AudioEngine.DIRECT && this.context && this.context.state !== 'running') {
       try { await this.context.resume() } catch {
         if (deck === this.deck && !this.pausedOnPurpose) this.onError?.(t('Не удалось начать воспроизведение.'))
         return
@@ -613,8 +614,8 @@ export class AudioEngine {
   fadeOutAndPause(seconds: number): Promise<void> {
     const deck = this.deck
     if (this.element.paused) return Promise.resolve()
-    if (this.active === AudioEngine.RADIO || !deck.level) {
-      // Радио идёт мимо Web Audio — затухаем громкостью самого элемента.
+    if (this.active === AudioEngine.DIRECT || !deck.level) {
+      // Внешний поток идёт мимо Web Audio — затухаем громкостью самого элемента.
       const element = this.element
       const start = element.volume
       const steps = Math.max(1, Math.round(seconds * 10))
@@ -666,10 +667,10 @@ export class AudioEngine {
 
   /**
    * Спектр на выходе эквалайзера для визуализатора: громкость по частотам, 0–255.
-   * Радио идёт мимо Web Audio, и для него спектра нет — тогда false.
+   * Внешний поток идёт мимо Web Audio, и для него спектра нет — тогда false.
    */
   readSpectrum(into: Uint8Array<ArrayBuffer>): boolean {
-    if (!this.analyser || this.active === AudioEngine.RADIO || this.element.paused) return false
+    if (!this.analyser || this.active === AudioEngine.DIRECT || this.element.paused) return false
     this.analyser.getByteFrequencyData(into)
     return true
   }

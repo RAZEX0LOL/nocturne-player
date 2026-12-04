@@ -1,3 +1,4 @@
+import { makeWebTrack, isWebTrack, probeWebTrack, WEB_DOWNLOAD_OWNER, type WebTrack } from '../core/web-track'
 import { useSyncExternalStore } from 'react'
 import { AudioEngine, EQ_PRESETS, type EqSettings } from '../audio/engine'
 import { setLanguage, t, type Language } from '../i18n'
@@ -25,7 +26,7 @@ import { recoverListening, claimListening, type ListeningSession, keepScrobble, 
 import { chooseSource, isLocalId, offlinePreparation, type Availability } from '../core/source'
 import * as platform from '../platform'
 import { AccountRepository, SessionEpoch } from './persistence'
-import { forgetCredentials, loadCredentials, saveCredentials } from './vault'
+import { forgetCredentials, hasSavedAccount, loadCredentials, saveCredentials } from './vault'
 
 export interface Shelves {
   played: Album[]
@@ -144,6 +145,7 @@ export interface State {
   /** Сервер сохранён, но сейчас недоступен: работаем с тем, что есть на диске. */
   offline: boolean
   /** Человек пользуется только своей музыкой, сервер не подключён вовсе. */
+  networkAvailable: boolean
   serverless: boolean
   error?: string
   notice?: string
@@ -165,6 +167,7 @@ export interface State {
   artists: Artist[]
   playlists: Playlist[]
   savedPlaylists: Record<string, SavedPlaylist>
+  webTracks: Record<string, WebTrack>
   deviceCollection: DeviceCollection
   albumChecks: Record<string, AlbumCheck>
   /** Оценки, поставленные в этом сеансе: поверх userRating из списков, чтобы звёзды менялись сразу. */
@@ -230,6 +233,7 @@ const SETTINGS_KEY = 'nocturne.settings'
 const QUEUE_KEY = 'nocturne.queue'
 const SLEEP_FADE_SECONDS = 30
 const SERVERLESS_KEY = 'nocturne.serverless'
+const STARTED_KEY = 'nocturne.started'
 const PAGE = 60
 
 const defaultSettings: Settings = {
@@ -320,6 +324,7 @@ class Store {
   private repository(account = this.queueOwner) { return account ? new AccountRepository(localStorage, account) : undefined }
 
   private activate(client?: NavidromeClient) {
+    this.saveQueue()
     this.persistCatalog()
     clearTimeout(this.catalogTimer)
     this.epoch.next()
@@ -338,7 +343,7 @@ class Store {
     this.palettes.clear()
     this.measuredCopies.clear()
     this.diskDownloads = []
-    this.patch({ client, queue: undefined, remoteQueue: undefined, palette: undefined, lyrics: undefined,
+    this.patch({ client, serverless: !client, queue: undefined, remoteQueue: undefined, palette: undefined, lyrics: undefined,
       position: 0, duration: 0, songs: {}, artistAlbums: {}, artistExtras: {}, albumNotes: {}, genreAlbums: {},
       albums: [], albumsComplete: false, artists: [], playlists: [], genres: [], ratings: {}, smartIds: new Set(),
       recent: [], newestSongs: [], newestCheckedAt: undefined, newestFailed: false, newestChecking: false, catalogCheckedAt: undefined, catalogRefresh: 'idle', shelves: { played: [], frequent: [], random: [], loaded: false }, starred: [], starredAlbums: undefined, starredIds: new Set(),
@@ -366,6 +371,7 @@ class Store {
   private state: State = {
     status: 'connecting',
     offline: false,
+    networkAvailable: navigator.onLine,
     serverless: false,
     view: { kind: 'home' },
     history: [],
@@ -378,6 +384,7 @@ class Store {
     artists: [],
     playlists: [],
     savedPlaylists: {},
+    webTracks: deviceRepository.read<Record<string, WebTrack>>('webTracks') ?? {},
     deviceCollection: deviceRepository.read<DeviceCollection>('localCollections') ?? { favorites: [], lists: {} },
     albumChecks: {},
     ratings: {},
@@ -413,6 +420,9 @@ class Store {
   private engine = new AudioEngine()
   /** Пути своих файлов по id: в состоянии окна они не нужны, только плееру. */
   deviceLibrary = indexDeviceAlbums([], [])
+  private webCopies = new Map<string, platform.DownloadedTrack>()
+  private webDownloadTasks = new Set<string>()
+  private webRevision = 0
   private localPaths = new Map<string, string>()
   /** Время начала прослушивания: по нему отправляется отметка, как требует протокол. */
   private startedAt = 0
@@ -453,7 +463,8 @@ class Store {
     this.engine.onError = (message) => this.patch({ error: message })
     this.applySettings()
     if (platform.isDesktop()) setInterval(() => { void this.processDownloads(); void this.prepareOffline() }, 30_000)
-    window.addEventListener('online', () => void this.reconnect())
+    window.addEventListener('online', () => { this.patch({ networkAvailable: true }); void this.reconnect() })
+    window.addEventListener('offline', () => this.patch({ networkAvailable: false }))
     this.installMediaKeys()
     // Вернулись к окну — может, за это время слушали на телефоне.
     if (typeof document !== 'undefined')
@@ -607,25 +618,29 @@ class Store {
 
   // MARK: - Подключение
 
-  async restore() {
+  private restoring?: Promise<void>
+
+  restore() {
+    this.restoring ??= this.restoreSession().finally(() => { this.restoring = undefined })
+    return this.restoring
+  }
+
+  private async restoreSession() {
     const saved = await loadCredentials()
     if (!saved) {
-      if (localStorage.getItem(SERVERLESS_KEY)) {
-        this.patch({ status: 'ready', serverless: true, view: { kind: 'local' } })
-        this.activate()
-        await this.loadOnDisk()
-        await this.restoreQueue()
-      } else {
-        this.patch({ status: 'signed-out' })
-      }
+      const previous = hasSavedAccount() || localStorage.getItem(STARTED_KEY) || localStorage.getItem(SERVERLESS_KEY)
+        || deviceRepository.read('localCollections') || Object.keys(this.state.webTracks).length
+      if (previous || (await platform.localLibrary().catch(() => undefined))?.tracks.length) await this.useOnDevice()
+      else this.patch({ status: 'signed-out' })
       return
     }
     let client: NavidromeClient
     try {
       client = new NavidromeClient(new Credentials(saved.server, saved.username, saved.password))
     } catch {
-      return this.patch({ status: 'signed-out' })
+      return this.useOnDevice()
     }
+    localStorage.setItem(STARTED_KEY, '1')
     // Недоступный сервер — не повод выкидывать на экран входа: работаем с тем, что на диске.
     this.activate(client)
     this.patch({ status: 'ready' })
@@ -686,72 +701,46 @@ class Store {
     }
   }
 
-  async connect(server: string, username: string, password: string) {
+  async connect(server: string, username: string, password: string, signal?: AbortSignal) {
     const attempt = ++this.connectAttempt
+    const pending = () => !signal?.aborted && attempt === this.connectAttempt
     try {
       const client = new NavidromeClient(new Credentials(server, username, password))
       await client.ping()
-      if (attempt !== this.connectAttempt) return
-      await saveCredentials(client.credentials.account, { server, username, password })
+      if (!pending()) return
+      if (!await saveCredentials(client.credentials.account, { server, username, password }, pending)) return
+      localStorage.setItem(STARTED_KEY, '1')
       localStorage.removeItem(SERVERLESS_KEY)
       this.activate(client)
+      const current = this.epoch.capture()
+      this.patch({ status: 'ready', offline: false, error: undefined, view: { kind: 'home' }, history: [] })
       await this.loadOnDisk()
-      this.patch({ status: 'ready', offline: false, serverless: false, error: undefined, view: { kind: 'home' }, history: [] })
+      if (!current()) return
       await this.restoreQueue()
+      if (!current()) return
       await this.refresh()
+      if (!current()) return
       void this.flushScrobbles()
       void this.processDownloads()
     } catch (error) {
-      if (attempt !== this.connectAttempt) return
-      this.patch({ error: error instanceof MusicError ? error.message : t('Не удалось подключиться.') })
+      if (pending()) return error instanceof MusicError ? error.message : t('Не удалось подключиться.')
     }
   }
 
   /** Режим без сервера: только своя музыка с этого компьютера. */
   async useOnDevice() {
-    localStorage.setItem(SERVERLESS_KEY, '1')
+    localStorage.setItem(STARTED_KEY, '1')
     this.activate()
+    this.patch({ status: 'ready', offline: false, error: undefined, view: { kind: 'local' }, history: [] })
     await this.loadOnDisk()
-    this.patch({ status: 'ready', serverless: true, error: undefined, view: { kind: 'local' }, history: [] })
-  }
-
-  /** Из режима без сервера — на экран подключения. */
-  showConnect() {
-    this.connectAttempt += 1
-    this.activate()
-    this.engine.pause()
-    this.patch({ status: 'signed-out', serverless: false })
+    await this.restoreQueue()
   }
 
   async disconnect() {
     this.connectAttempt += 1
-    this.persistCatalog()
-    this.activate()
-    this.engine.pause()
     await forgetCredentials()
     localStorage.removeItem(QUEUE_KEY)
-    localStorage.removeItem(SERVERLESS_KEY)
-    this.patch({
-      client: undefined,
-      status: 'signed-out',
-      offline: false,
-      serverless: false,
-      recent: [],
-      shelves: { played: [], frequent: [], random: [], loaded: false },
-      palette: undefined,
-      albums: [],
-      albumsComplete: false,
-      artists: [],
-      playlists: [],
-      starred: [],
-      starredAlbums: undefined,
-      starredIds: new Set(),
-      songs: {},
-      artistAlbums: {},
-      queue: undefined,
-      view: { kind: 'home' },
-      history: [],
-    })
+    await this.useOnDevice()
   }
 
   // MARK: - Навигация
@@ -1540,9 +1529,23 @@ class Store {
   async loadOnDisk() {
     const current = this.epoch.capture()
     const account = this.state.client?.credentials.account
+    const webRevision = this.webRevision
     try {
-      const [library, downloaded] = await Promise.all([platform.localLibrary(), account ? platform.downloads(account) : Promise.resolve([])])
+      const [library, downloaded, webCopies] = await Promise.all([
+        platform.localLibrary(), account ? platform.downloads(account) : Promise.resolve([]),
+        Object.keys(this.state.webTracks).length ? platform.downloads(WEB_DOWNLOAD_OWNER) : Promise.resolve([]),
+      ])
       if (!current()) return
+      if (webRevision === this.webRevision) {
+        this.webCopies = new Map(webCopies.filter(copy => isWebTrack(copy.id)).map(copy => [copy.id, copy]))
+        for (const track of Object.values(this.state.webTracks)) {
+          if (!track.transfer || this.webDownloadTasks.has(track.song.id)) continue
+          const copy = this.webCopies.get(track.song.id)
+          const state = copy ? 'ready' : 'failed'
+          if (state !== track.transfer.state) this.writeWebTrack({ ...track, saved: track.saved || !!copy,
+            song: { ...track.song, duration: copy?.measuredDuration ?? track.song.duration }, transfer: { ...track.transfer, state } })
+        }
+      }
       this.measuredCopies = new Map(downloaded.map((copy) => [copy.id, copy]))
       this.diskDownloads = downloaded
       this.localPaths = new Map(library.tracks.map((track) => [track.id, track.path]))
@@ -1561,7 +1564,7 @@ class Store {
       this.deviceLibrary = indexDeviceAlbums(library.tracks, local, library.folder)
       const jobs = this.repository()?.read<DownloadJob[]>('downloads') ?? []
       this.patch({
-        local, failedDownloads: jobs.filter((job) => job.failed).map((job) => job.song.id),
+        local: this.withWebSongs(local), failedDownloads: jobs.filter((job) => job.failed).map((job) => job.song.id),
         downloading: Object.fromEntries(jobs.map((job) => [job.song.id, true as const])),
         musicFolder: library.folder,
         downloads: Object.fromEntries(downloaded.map((item) => [item.id, item.path])),
@@ -1574,6 +1577,74 @@ class Store {
     } catch (error) {
       this.patch({ error: t('Не удалось прочитать папку музыки: {error}', { error: String(error) }) })
     }
+  }
+
+  private withWebSongs(physical: Song[], tracks = this.state.webTracks) {
+    return [...physical.filter(song => !isWebTrack(song.id)), ...Object.values(tracks).filter(track => track.saved).map(track => track.song)]
+      .sort(byAlbumThenTrack)
+  }
+
+  private writeWebTrack(track: WebTrack) {
+    const tracks = { ...this.state.webTracks, [track.song.id]: track }
+    if (!deviceRepository.write('webTracks', tracks)) return false
+    this.webRevision++
+    this.patch({ webTracks: tracks, local: this.withWebSongs(this.state.local, tracks) })
+    return true
+  }
+
+  async addWebTrack(input: string, action: 'play' | 'queue' | 'download') {
+    const parsed = await makeWebTrack(input)
+    if (!parsed) return t('Введите прямую HTTP(S)-ссылку на аудиофайл.')
+    let track = this.state.webTracks[parsed.song.id] ?? parsed
+    if (action === 'download') return this.downloadWebTrack(track)
+    if (!track.saved) {
+      let duration: number
+      try { duration = await probeWebTrack(track.url) }
+      catch { return t('Не удалось открыть аудиофайл. Проверьте ссылку и подключение к интернету.') }
+      track = { ...(this.state.webTracks[parsed.song.id] ?? track), saved: true, song: { ...track.song, duration } }
+      if (!this.writeWebTrack(track)) return t('Не удалось сохранить изменения на устройстве.')
+    }
+    if (!this.isPlayable(track.song)) return t('Трек не скачан — недоступен без сети')
+    if (action === 'play') await this.play([track.song], 0)
+    else if (this.state.queue) this.append([track.song])
+    else {
+      this.patch({ queue: new PlaybackQueue([track.song], 0, false) })
+      this.touchQueue()
+      await this.startCurrent(false)
+      this.showNotice(t('Добавлено в очередь'))
+    }
+  }
+
+  async downloadWebTrack(track: WebTrack) {
+    const id = track.song.id
+    if (this.webCopies.has(id) || this.webDownloadTasks.has(id)) return
+    const at = Date.now()
+    if (!this.writeWebTrack({ ...track, transfer: { at, state: 'loading' } })) return t('Не удалось сохранить изменения на устройстве.')
+    this.webDownloadTasks.add(id)
+    try {
+      const copy = await platform.downloadTrack(track.url, track.song, WEB_DOWNLOAD_OWNER)
+      this.webCopies.set(id, copy)
+      const latest = this.state.webTracks[id]!
+      if (!this.writeWebTrack({ ...latest, saved: true, song: { ...latest.song, duration: copy.measuredDuration ?? latest.song.duration }, transfer: { at, state: 'ready' } })) return t('Не удалось сохранить изменения на устройстве.')
+      this.showNotice(t('Доступно без сети'))
+    } catch {
+      this.writeWebTrack({ ...this.state.webTracks[id]!, transfer: { at, state: 'failed' } })
+      return t('Не удалось скачать аудиофайл. Проверьте ссылку и повторите загрузку.')
+    } finally { this.webDownloadTasks.delete(id) }
+  }
+
+  async removeWebTrack(track: WebTrack) {
+    const id = track.song.id
+    if (this.webDownloadTasks.has(id)) return
+    try {
+      if (this.webCopies.has(id)) await platform.removeDownload(id, WEB_DOWNLOAD_OWNER)
+      this.webCopies.delete(id)
+      const tracks = { ...this.state.webTracks }
+      delete tracks[id]
+      if (!deviceRepository.write('webTracks', tracks)) throw new Error()
+      this.webRevision++
+      this.patch({ webTracks: tracks, local: this.withWebSongs(this.state.local, tracks) })
+    } catch { this.patch({ error: t('Не удалось сохранить изменения на устройстве.') }) }
   }
 
   async importMusic(kind: 'files' | 'folder') {
@@ -1816,7 +1887,7 @@ class Store {
 
   /** Можно ли сыграть трек прямо сейчас — по правилу из shared/cases/source.json. */
   localAudioPath(id: string) {
-    return this.localPaths.get(id) ?? this.state.downloads[id]
+    return this.localPaths.get(id) ?? this.webCopies.get(id)?.path ?? this.state.downloads[id]
   }
 
   isPlayable(song: Song) {
@@ -1826,6 +1897,10 @@ class Store {
   private availability?: Availability
 
   private sourceOf(id: string) {
+    if (isWebTrack(id)) {
+      if (this.webCopies.has(id)) return 'download'
+      return this.state.webTracks[id]?.saved && this.state.networkAvailable ? 'stream' : 'unavailable'
+    }
     this.availability ??= {
       local: new Set(this.localPaths.keys()),
       downloaded: new Set(Object.keys(this.state.downloads)),
@@ -1904,8 +1979,9 @@ class Store {
       case 'local':
         return platform.fileSource(this.localPaths.get(song.id)!)
       case 'download':
-        return platform.fileSource(this.state.downloads[song.id]!)
+        return platform.fileSource(this.webCopies.get(song.id)?.path ?? this.state.downloads[song.id]!)
       case 'stream':
+        if (isWebTrack(song.id)) return this.state.webTracks[song.id]?.url
         return this.state.client!.stream(song.id, this.state.settings.quality)
       case 'unavailable':
         return undefined
@@ -1929,7 +2005,7 @@ class Store {
     this.scrobbled = restoredListening?.submitted ?? false
     this.listening = restoredListening ?? { account: this.queueOwner ?? 'on-device', songId: song.id, playId: crypto.randomUUID(), startedAt: this.startedAt, submitted: false }
     this.currentSource = { entryId: queue!.current!.id, source }
-    await this.engine.load(url, song, this.replayGainFor(queue!.position), autoplay)
+    await this.engine.load(url, song, this.replayGainFor(queue!.position), autoplay, isWebTrack(song.id) && source === 'stream')
     if (!current() || this.state.queue !== queue || attempt !== this.loadAttempt) return
     if (from > 0) this.engine.seek(from)
     this.patch({ position: from, duration: Number.isFinite(this.engine.duration) && this.engine.duration > 0 ? this.engine.duration : song.duration ?? 0 })
@@ -1982,7 +2058,7 @@ class Store {
     if (this.state.queue !== queue || queue.current !== entry || this.state.client !== client) return
     const latest = queue.nextPosition(true)
     if (latest === null || queue.items[latest]?.song.id !== song.id) return
-    if (url) this.engine.prepare(url, song, this.replayGainFor(next))
+    if (url) this.engine.prepare(url, song, this.replayGainFor(next), isWebTrack(song.id) && this.sourceOf(song.id) === 'stream')
   }
 
   /** Явные «играть» и «пауза» — для системных кнопок: им нужен не переключатель, а команда. */

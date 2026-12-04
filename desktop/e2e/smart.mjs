@@ -1,3 +1,4 @@
+import { openServerForm } from './server-form.mjs'
 // Умные плейлисты: создание по правилам, сборка сервером, правка правил. Условия — как у smoke.mjs.
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
@@ -23,6 +24,7 @@ const seeded = await fetch(mock + '/api/playlist', {method:'POST', headers, body
 assert.equal(seeded.status, 200)
 const {id} = await seeded.json()
 await page.goto(app); await wait(700)
+await openServerForm(page)
 const inputs = page.locator('input')
 await inputs.nth(0).fill(mock); await inputs.nth(1).fill('test'); await inputs.nth(2).fill('demo')
 await page.locator('button[type=submit]').click()

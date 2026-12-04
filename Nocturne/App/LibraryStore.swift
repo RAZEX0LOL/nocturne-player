@@ -18,7 +18,10 @@ final class LibraryStore {
     @ObservationIgnored private var newTracksTask: Task<Void, Never>?
     var frequent: [Album] = []
     var discover: [Album] = []
-    var isDemo = false
+    enum StartMode: String { case welcome, device, server, demo }
+    private static let startModeKey = "library.startMode"
+    private(set) var startMode = StartMode.welcome
+    var isDemo: Bool { startMode == .demo }
     var isLoading = false
     var error: String?
     private(set) var lastLibraryRefresh: Date?
@@ -29,8 +32,7 @@ final class LibraryStore {
     /// Server can't be reached although credentials exist (no network, server down).
     private(set) var serverUnreachable = false
     var isOffline: Bool { client != nil && (!NetworkMonitor.shared.isOnline || serverUnreachable) }
-    /// Using only music stored on the iPhone, without any server.
-    var onDeviceOnly: Bool { didSet { UserDefaults.standard.set(onDeviceOnly, forKey: "library.onDeviceOnly") } }
+    var onDeviceOnly: Bool { startMode == .device }
     /// Track lists of albums opened before, so they can be browsed offline.
     private(set) var albumSongs: [String: [Song]] = [:]
     private(set) var albumChecked: [String: Date] = [:]
@@ -41,26 +43,47 @@ final class LibraryStore {
     private(set) var accounts: [String] = []
 
     init() {
-        onDeviceOnly = UserDefaults.standard.bool(forKey: "library.onDeviceOnly")
         CredentialVault.migrate()
         accounts = CredentialVault.accounts
-        if let credentials = CredentialVault.load() { client = NavidromeClient(credentials: credentials); loadCache() }
+        let defaults = UserDefaults.standard
+        let savedMode = defaults.string(forKey: Self.startModeKey).flatMap(StartMode.init(rawValue:))
+        if savedMode == .demo { useDemo(remember: false) }
+        else if let savedMode, savedMode != .server { startMode = savedMode }
+        else if let credentials = CredentialVault.load() {
+            client = NavidromeClient(credentials: credentials)
+            remember(.server)
+            loadCache()
+        } else if savedMode == .server || !accounts.isEmpty {
+            // Связка ключей может быть временно недоступна до разблокировки.
+            startMode = .device
+        } else if defaults.object(forKey: "library.onDeviceOnly") != nil {
+            // Старая версия сохраняла false при открытии демо и при подключении сервера.
+            if !defaults.bool(forKey: "library.onDeviceOnly") && defaults.object(forKey: "servers.accounts") == nil { useDemo() }
+            else { remember(.device) }
+        } else if !LocalLibrary.shared.tracks.isEmpty {
+            remember(.device)
+        }
         NetworkMonitor.shared.onChange.append { [weak self] in
             guard let self, NetworkMonitor.shared.isOnline, self.serverUnreachable else { return }
             Task { await self.refresh() }
         }
-        if ProcessInfo.processInfo.arguments.contains("--demo") { useDemo() }
+        if ProcessInfo.processInfo.arguments.contains("--demo") { useDemo(remember: false) }
         #if DEBUG
         // Test hook: `--connect <server> <user> <password>` (simulator keyboards may not type URLs reliably).
         let arguments = ProcessInfo.processInfo.arguments
         if let flag = arguments.firstIndex(of: "--connect"), arguments.count > flag + 3,
            let credentials = try? Credentials(server: arguments[flag + 1], username: arguments[flag + 2], password: arguments[flag + 3]) {
-            clearSections(); isDemo = false; onDeviceOnly = false
+            clearSections(); startMode = .server
             client = NavidromeClient(credentials: credentials)
             if !accounts.contains(credentials.account) { accounts.append(credentials.account) }
             loadCache()
         }
         #endif
+    }
+
+    private func remember(_ mode: StartMode) {
+        startMode = mode
+        UserDefaults.standard.set(mode.rawValue, forKey: Self.startModeKey)
     }
 
     func connect(server: String, username: String, password: String) async throws {
@@ -74,7 +97,7 @@ final class LibraryStore {
         client = candidate
         PlayerStore.shared.use(candidate)
         DownloadStore.shared.use(candidate)
-        isDemo = false; onDeviceOnly = false
+        remember(.server)
         clearSections()
         loadCache()
         await refresh()
@@ -83,15 +106,15 @@ final class LibraryStore {
     /// Library of files stored on the iPhone only; no server needed.
     func useOnDevice() {
         generation = UUID()
-        client = nil; isDemo = false; onDeviceOnly = true
+        client = nil
+        remember(.device)
         clearSections(); error = nil; isLoading = false
     }
 
-    func useDemo() {
+    func useDemo(remember selection: Bool = true) {
         generation = UUID()
         client = nil
-        isDemo = true
-        onDeviceOnly = false
+        if selection { remember(.demo) } else { startMode = .demo }
         clearSections()
         albums = DemoLibrary.albums
         favorites = Array(DemoLibrary.albums.suffix(2))
@@ -108,7 +131,8 @@ final class LibraryStore {
         guard let account = client?.credentials.account else { return }
         let next = CredentialVault.delete(account)
         accounts = CredentialVault.accounts
-        activate(next.flatMap { CredentialVault.load($0) })
+        if let next, let credentials = CredentialVault.load(next) { activate(credentials) }
+        else { useOnDevice() }
     }
 
     func switchTo(_ account: String) async {
@@ -119,10 +143,11 @@ final class LibraryStore {
         await refresh()
     }
 
-    private func activate(_ credentials: Credentials?) {
+    private func activate(_ credentials: Credentials) {
         generation = UUID()
-        client = credentials.map { NavidromeClient(credentials: $0) }
-        isDemo = false; clearSections()
+        client = NavidromeClient(credentials: credentials)
+        remember(.server)
+        clearSections()
         isLoading = false; error = nil
         loadCache()
     }

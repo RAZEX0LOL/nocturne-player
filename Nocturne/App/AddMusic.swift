@@ -19,7 +19,7 @@ struct AddMusicMenu: View {
             Button { AddMusicCoordinator.shared.request = .files } label: { Label(String(localized: "Файлы с \(Device.name)"), systemImage: "doc.badge.plus") }
             Button { AddMusicCoordinator.shared.request = .folder } label: { Label(String(localized: "Папка целиком"), systemImage: "folder.badge.plus") }
             Divider()
-            Button { AddMusicCoordinator.shared.request = .link } label: { Label(String(localized: "Скачать по ссылке"), systemImage: "link.badge.plus") }
+            Button { AddMusicCoordinator.shared.request = .link } label: { Label(String(localized: "По ссылке"), systemImage: "link.badge.plus") }
             Button { AddMusicCoordinator.shared.request = .browser } label: { Label(String(localized: "Браузер"), systemImage: "safari") }
         } label: {
             HStack(spacing: 12) {
@@ -31,6 +31,8 @@ struct AddMusicMenu: View {
 }
 
 struct AddMusicPresenter: ViewModifier {
+    // Загрузка должна закончиться и после закрытия окна браузера.
+    @State private var browser = BrowserModel()
     @Environment(PlayerStore.self) private var player
     @Environment(LibraryStore.self) private var library
     @Environment(DownloadStore.self) private var downloads
@@ -54,7 +56,7 @@ struct AddMusicPresenter: ViewModifier {
                 LinkImportView().appStores(library, player, downloads)
             }
             .fullScreenCover(isPresented: Binding(get: { coordinator.request == .browser }, set: { if !$0 { coordinator.request = nil } })) {
-                BrowserView().appStores(library, player, downloads)
+                BrowserView(model: browser).appStores(library, player, downloads)
             }
     }
 }

@@ -130,6 +130,7 @@ final class PlayerStore {
     /// Without a server (offline or on-device mode) only local and downloaded tracks can play.
     private var offlineOnly: Bool { client == nil || LibraryStore.shared.isOffline }
     func isPlayable(_ song: Song) -> Bool {
+        if LocalLibrary.shared.tracks[song.id]?.web != nil { return network.isOnline || localFile?(song.id) != nil }
         if LibraryStore.shared.isDemo, DemoLibrary.audioAsset(for: song.id) != nil { return true }
         return !offlineOnly || localFile?(song.id) != nil || directStreams[song.id] != nil
     }
@@ -170,8 +171,14 @@ final class PlayerStore {
         show(songs.count == 1 ? String(localized: "Сыграет следующим") : String(localized: "Сыграют следующими: \(songs.count)"))
     }
 
-    func addToQueue(_ songs: [Song], client: NavidromeClient?) {
-        guard current != nil else { play(songs, client: client); return }
+    func addToQueue(_ songs: [Song], client: NavidromeClient?, playWhenEmpty: Bool = true) {
+        guard !songs.isEmpty else { return }
+        if current == nil {
+            if playWhenEmpty { play(songs, client: client); return }
+            self.client = client
+            elapsed = 0
+            duration = songs[0].duration ?? 0
+        }
         queue.append(songs)
         queueDidChange()
         show(songs.count == 1 ? String(localized: "Добавлено в очередь") : String(localized: "Добавлено в очередь: \(songs.count)"))
@@ -491,6 +498,9 @@ final class PlayerStore {
     }
 
     func playbackSource(for song: Song) -> String {
+        if LocalLibrary.shared.tracks[song.id]?.web != nil {
+            return localFile?(song.id) == nil ? String(localized: "По ссылке") : String(localized: "Скачанная копия")
+        }
         if LocalLibrary.isLocal(song.id) { return String(localized: "Локальный файл") }
         if current?.id == song.id, let url = (currentItem?.asset as? AVURLAsset)?.url {
             return url.isFileURL ? String(localized: "Скачанная копия") : String(localized: "Сервер")
@@ -612,6 +622,7 @@ final class PlayerStore {
     }
 
     private func streamURL(for song: Song) -> URL? {
+        if LocalLibrary.isLocal(song.id) { return LocalLibrary.shared.tracks[song.id]?.web?.url }
         guard let client else { return nil }
         let quality = PlaybackSettings.quality(expensive: network.isExpensive)
         let parameters = quality.streamParameters.merging(["id": song.id]) { $1 }
@@ -761,7 +772,11 @@ final class PlayerStore {
         guard retryCount < 4 else {
             Log.player.error("Giving up after \(self.retryCount, privacy: .public) retries")
             pause()
-            error = String(localized: "Не удалось воспроизвести трек. Проверь сеть, формат файла и транскодирование в Navidrome.")
+            if let id = current?.id, LocalLibrary.shared.tracks[id]?.web != nil {
+                error = String(localized: "Ссылка недоступна. Проверь сеть или открой исходную страницу.")
+            } else {
+                error = String(localized: "Не удалось воспроизвести трек. Проверь сеть, формат файла и транскодирование в Navidrome.")
+            }
             return
         }
         retryCount += 1

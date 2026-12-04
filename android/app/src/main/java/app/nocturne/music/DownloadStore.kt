@@ -178,7 +178,7 @@ class DownloadStore private constructor(private val context: Context) {
                     check(!mime.startsWith("text/") && !mime.contains("json"))
                     val body = checkNotNull(response.body)
                     val oldSize = paths[song.id]?.let { File(it).length() } ?: 0L
-                    val otherSize = folder.listFiles().orEmpty().sumOf { it.length() } - oldSize
+                    val otherSize = folder.listFiles().orEmpty().sumOf { it.length() } + WebTracks.get(context).bytes() - oldSize
                     val available = if (settings.downloadLimitMB > 0) settings.downloadLimitMB.toLong() * 1024 * 1024 - otherSize else Long.MAX_VALUE
                     var copied = 0L
                     partial.outputStream().use { output -> body.byteStream().use { input ->
@@ -224,7 +224,7 @@ class DownloadStore private constructor(private val context: Context) {
             val job = pending.firstOrNull { !it.automatic } ?: pending.firstOrNull() ?: break
             if (!allowedNetwork(settings, job.automatic)) break
             val folder = folder(owner)
-            val total = folder.listFiles().orEmpty().sumOf { it.length() }
+            val total = folder.listFiles().orEmpty().sumOf { it.length() } + WebTracks.get(context).bytes()
             val cacheBytes = folder.listFiles().orEmpty().filter { it.extension == "json" && it.name != "queue.json" }.sumOf { meta ->
                 val automatic = runCatching { Json.parseToJsonElement(meta.readText()).jsonObject["_automatic"]?.jsonPrimitive?.booleanOrNull }.getOrNull() == true
                 if (automatic) folder.listFiles().orEmpty().filter { it.nameWithoutExtension == meta.nameWithoutExtension }.sumOf { it.length() } else 0L
@@ -301,7 +301,9 @@ class DownloadStore private constructor(private val context: Context) {
         }
     }
 
-    suspend fun totalBytes(): Long = withContext(Dispatchers.IO) { account?.let { folder(it).listFiles().orEmpty().sumOf(File::length) } ?: 0 }
+    suspend fun totalBytes(): Long = withContext(Dispatchers.IO) {
+        (account?.let { folder(it).listFiles().orEmpty().sumOf(File::length) } ?: 0L) + WebTracks.get(context).bytes()
+    }
 
     companion object {
         @Volatile private var instance: DownloadStore? = null

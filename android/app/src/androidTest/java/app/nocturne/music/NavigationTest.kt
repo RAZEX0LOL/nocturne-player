@@ -2,6 +2,7 @@ package app.nocturne.music
 
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
 import android.graphics.Bitmap
@@ -33,6 +34,70 @@ class NavigationTest {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val file = File(instrumentation.targetContext.getExternalFilesDir(null), "listening-$name.png")
         file.outputStream().use { instrumentation.uiAutomation.takeScreenshot().compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
+
+    @Test fun sourceChoiceIsRememberedAndOpeningTheServerFormIsReversible() {
+        val model = compose.runOnIdle { ViewModelProvider(compose.activity)[MusicViewModel::class.java] }
+        compose.waitUntil(30_000) { !model.checkingFirstLaunch }
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val vault = CredentialVault(context)
+        if (model.client == null && !model.demo && !model.onDeviceOnly) {
+            compose.onNodeWithText(tr("Начать без сервера")).assertIsDisplayed()
+            compose.onNodeWithText(tr("Адрес сервера")).assertDoesNotExist()
+            File(context.getExternalFilesDir(null), "listening-first-launch.png").outputStream().use { output ->
+                compose.onRoot().captureToImage().asAndroidBitmap().compress(Bitmap.CompressFormat.PNG, 100, output)
+            }
+            compose.onNodeWithText(tr("Подключить свой сервер")).performScrollTo().performClick()
+            compose.onNodeWithText(tr("Адрес сервера")).assertExists()
+            compose.onNodeWithText(tr("Назад")).performClick()
+            compose.onNodeWithText(tr("Начать без сервера")).performScrollTo().performClick()
+            compose.runOnIdle { assertTrue(model.onDeviceOnly); assertEquals(CredentialVault.Mode.device, vault.mode()) }
+        }
+        val previous = model.client
+        val mode = vault.mode()
+        compose.onNodeWithContentDescription(tr("Настройки")).performClick()
+        compose.onNodeWithTag("settings_connection").performScrollTo().performClick()
+        compose.onNodeWithText(tr(if (previous == null) "Подключить свой сервер" else "Сменить сервер")).performScrollTo().performClick()
+        compose.onNodeWithText(tr("Адрес сервера")).assertExists()
+        compose.onNodeWithText(tr("Назад")).performClick()
+        compose.runOnIdle { assertTrue(previous === model.client); assertEquals(mode, vault.mode()) }
+        if (model.onDeviceOnly) {
+            compose.onNodeWithText(tr("Посмотреть демоверсию")).performScrollTo().performClick()
+            compose.runOnIdle { assertTrue(model.demo); assertEquals(CredentialVault.Mode.demo, vault.mode()) }
+            compose.onNodeWithContentDescription(tr("Настройки")).performClick()
+            compose.onNodeWithTag("settings_connection").performScrollTo().performClick()
+            compose.onNode(hasText(tr("Перейти к своей музыке")) and hasAnyAncestor(hasTestTag("settings_page"))).performScrollTo().performClick()
+            compose.runOnIdle { assertTrue(model.onDeviceOnly); assertEquals(CredentialVault.Mode.device, vault.mode()) }
+        }
+    }
+
+    @Test fun serverSettingsKeepLocalMusicAfterDisconnect() {
+        val model = compose.runOnIdle { ViewModelProvider(compose.activity)[MusicViewModel::class.java] }
+        val host = InstrumentationRegistry.getArguments().getString("mockServer", "http://10.0.2.2:4533")
+        val address = "$host/device-mode-" + java.util.UUID.randomUUID()
+        val vault = CredentialVault(InstrumentationRegistry.getInstrumentation().targetContext)
+        compose.runOnIdle { model.useOnDevice() }
+        fun settings() {
+            compose.onNodeWithContentDescription(tr("Настройки")).performClick()
+            compose.onNodeWithTag("settings_connection").performScrollTo().performClick()
+        }
+        settings()
+        compose.onNodeWithText(tr("Подключить свой сервер")).performScrollTo().performClick()
+        compose.onNodeWithText(tr("Адрес сервера")).performTextReplacement(address)
+        compose.onNodeWithText(tr("Логин")).performTextInput("test")
+        compose.onNodeWithText(tr("Пароль")).performTextInput("demo")
+        compose.onNodeWithText(tr("Подключиться")).performScrollTo().performClick()
+        compose.waitUntil(45_000) { model.client != null && !model.connecting }
+        val connected = model.client
+        assertEquals(CredentialVault.Mode.server, vault.mode())
+        settings()
+        compose.onNodeWithText(tr("Сменить сервер")).performScrollTo().performClick()
+        compose.onNodeWithText(tr("Назад")).performClick()
+        compose.runOnIdle { assertTrue(connected === model.client) }
+        compose.onNodeWithText(tr("Отключить сервер")).performScrollTo().performClick()
+        compose.onNode(hasText(tr("Отключить сервер")) and !hasAnyAncestor(hasTestTag("settings_page"))).performClick()
+        compose.runOnIdle { assertTrue(model.onDeviceOnly); assertEquals(CredentialVault.Mode.device, vault.mode()); assertNull(vault.load()) }
+        compose.onNodeWithText(tr("Моя музыка")).assertExists()
     }
 
     @Test fun listeningRoomReturnsToDuplicateAfterQueueMove() {
@@ -281,9 +346,9 @@ class NavigationTest {
             compose.waitUntil(15_000) { compose.onAllNodesWithText(value).fetchSemanticsNodes(atLeastOneRootRequired = false).isNotEmpty() }
         }
         waitText(tr("Подключиться"))
-        compose.onNodeWithText(tr("Адрес сервера")).performTextInput("http://10.0.2.2:4533/android-playlist-order")
-        compose.onNodeWithText(tr("Логин")).performTextInput("test")
-        compose.onNodeWithText(tr("Пароль Navidrome")).performTextInput("demo")
+        compose.onNodeWithText(tr("Адрес сервера")).performTextReplacement("http://10.0.2.2:4533/android-playlist-order")
+        compose.onNodeWithText(tr("Логин")).performTextReplacement("test")
+        compose.onNodeWithText(tr("Пароль")).performTextInput("demo")
         compose.onNodeWithText(tr("Подключиться")).performClick()
         waitText(tr("Недавно добавлено"))
         val name = "Android ordered playlist " + java.util.UUID.randomUUID().toString().take(8)
@@ -482,9 +547,9 @@ class NavigationTest {
             compose.waitUntil(timeout) { compose.onAllNodesWithText(value).fetchSemanticsNodes(atLeastOneRootRequired = false).isNotEmpty() }
         }
         waitText(tr("Подключиться"))
-        compose.onNodeWithText(tr("Адрес сервера")).performTextInput("http://10.0.2.2:4533")
-        compose.onNodeWithText(tr("Логин")).performTextInput("test")
-        compose.onNodeWithText(tr("Пароль Navidrome")).performTextInput("demo")
+        compose.onNodeWithText(tr("Адрес сервера")).performTextReplacement("http://10.0.2.2:4533")
+        compose.onNodeWithText(tr("Логин")).performTextReplacement("test")
+        compose.onNodeWithText(tr("Пароль")).performTextInput("demo")
         compose.onNodeWithText(tr("Подключиться")).performClick()
         waitText(tr("Недавно добавлено"))
         compose.onNodeWithTag("tab_1").performClick()
@@ -548,9 +613,9 @@ class NavigationTest {
 
     @Test fun demoLibraryAlbumAndSearch() {
         val demo = compose.runOnIdle { ViewModelProvider(compose.activity)[MusicViewModel::class.java] }
-        compose.runOnIdle { demo.settings.chooseLanguage(AppLanguage.ru); demo.showConnect() }
-        compose.waitUntil(15_000) { compose.onAllNodesWithText(tr("Подключиться")).fetchSemanticsNodes(atLeastOneRootRequired = false).isNotEmpty() }
-        compose.onNodeWithText(tr("Подключиться")).assertIsNotEnabled()
+        compose.runOnIdle { demo.settings.chooseLanguage(AppLanguage.ru); demo.useOnDevice() }
+        compose.onNodeWithContentDescription(tr("Настройки")).performClick()
+        compose.onNodeWithTag("settings_connection").performScrollTo().performClick()
         compose.onNodeWithText(tr("Посмотреть демоверсию")).performScrollTo().performClick()
         compose.onNodeWithText(tr("Недавно добавлено")).assertIsDisplayed()
         compose.onNodeWithTag("recent_albums").assertIsDisplayed()

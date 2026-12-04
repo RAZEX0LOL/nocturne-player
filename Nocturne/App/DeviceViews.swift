@@ -103,7 +103,8 @@ struct OnDeviceHomeSection: View {
     private var local: LocalLibrary { .shared }
 
     var body: some View {
-        let songs = local.songs + downloads.songs
+        let deviceSongs = library.isOffline ? local.songs.filter { local.url(for: $0.id) != nil } : local.songs
+        let songs = deviceSongs + downloads.songs
         VStack(alignment: .leading, spacing: 18) {
             if library.isOffline {
                 HStack(spacing: 10) {
@@ -122,12 +123,10 @@ struct OnDeviceHomeSection: View {
                     ContentUnavailableView {
                         Label(String(localized: "Добавь свою музыку"), systemImage: "music.note.house")
                     } description: {
-                        Text(String(localized: "Выбери аудиофайлы или папку на устройстве."))
+                        Text(String(localized: "Открой файлы на устройстве или вставь ссылку на аудиофайл."))
                     } actions: {
-                        HStack {
-                            Button(String(localized: "Файлы")) { AddMusicCoordinator.shared.request = .files }
-                            Button(String(localized: "Папка")) { AddMusicCoordinator.shared.request = .folder }
-                        }.buttonStyle(.bordered)
+                        AddMusicMenu(showsTitle: true)
+                            .frame(maxWidth: 240).buttonStyle(.bordered)
                     }
                 }
             } else {

@@ -12,6 +12,7 @@ import kotlinx.coroutines.*
 class DownloadService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var worker: Job? = null
+    @Volatile private var lastStart = 0
 
     override fun onCreate() {
         super.onCreate()
@@ -22,20 +23,33 @@ class DownloadService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        lastStart = startId
         if (worker?.isActive != true) worker = scope.launch {
             val store = DownloadStore.get(this@DownloadService)
+            val web = WebTracks.get(this@DownloadService)
+            val vault = CredentialVault(this@DownloadService)
             while (isActive) {
-                val vault = CredentialVault(this@DownloadService)
-                if (vault.prefersOnDevice()) break
-                val credentials = runCatching { vault.load() }.getOrNull() ?: break
-                store.restoreOwner(credentials.account)
-                if (store.activeAccount() != credentials.account) break
-                if (store.jobs(credentials.account).isEmpty()) break
-                store.run(NavidromeClient(credentials), Settings(this@DownloadService))
-                if (store.jobs(credentials.account).isEmpty()) break
-                delay(15_000)
+                val started = lastStart
+                val settings = Settings(this@DownloadService)
+                web.run(store, settings)
+                val credentials = if (vault.prefersOnDevice()) null else runCatching { vault.load() }.getOrNull()
+                if (credentials != null) {
+                    store.restoreOwner(credentials.account)
+                    if (store.activeAccount() == credentials.account && store.jobs(credentials.account).isNotEmpty())
+                        store.run(NavidromeClient(credentials), settings)
+                }
+                if (started != lastStart) continue
+                val serverPending = credentials != null && store.activeAccount() == credentials.account && store.jobs(credentials.account).isNotEmpty()
+                if (!serverPending && !web.hasJobs()) {
+                    val finished = withContext(Dispatchers.Main.immediate) {
+                        if (lastStart != started) false else {
+                            worker = null
+                            stopSelfResult(started)
+                        }
+                    }
+                    if (finished) break
+                } else delay(15_000)
             }
-            stopSelf()
         }
         return START_STICKY
     }

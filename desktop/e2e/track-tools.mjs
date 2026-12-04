@@ -1,3 +1,4 @@
+import { openServerForm } from './server-form.mjs'
 import { chromium } from 'playwright-core'
 import assert from 'node:assert/strict'
 const executablePath = process.env.CHROME ?? `${process.env.HOME}/Library/Caches/ms-playwright/chromium-1228/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing`
@@ -8,6 +9,7 @@ const errors = []
 page.on('pageerror', (e) => errors.push(e.message))
 try {
  await page.goto('http://localhost:1431/')
+ await openServerForm(page)
  await page.locator('input').nth(0).fill('http://127.0.0.1:4533')
  await page.locator('input').nth(1).fill('test')
  await page.locator('input').nth(2).fill('demo')

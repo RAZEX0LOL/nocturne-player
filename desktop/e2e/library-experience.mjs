@@ -99,7 +99,7 @@ const installDisk = async () => page.evaluate(() => {
 })
 try {
   await page.goto(process.env.APP_URL ?? 'http://localhost:1431/')
-  await page.getByRole('button', { name: 'Слушать музыку с компьютера — без сервера' }).click()
+  await page.getByRole('button', { name: 'Начать без сервера' }).click()
   const settings = page.getByRole('button', { name: 'Настройки', exact: true })
   await settings.focus()
   await page.keyboard.press('Space')
@@ -194,7 +194,7 @@ try {
   await page.getByText('Готово 3 из 4').waitFor()
   disconnected = true
   await page.reload()
-  await page.getByRole('button', { name: 'Подключиться', exact: true }).waitFor()
+  await page.getByRole('button', { name: 'Настройки', exact: true }).waitFor()
   await installDisk()
   await call((store) => store.restore())
   await page.getByRole('button', { name: 'Плейлисты', exact: true }).click()

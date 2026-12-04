@@ -254,7 +254,7 @@ private fun pageSummary(page: SettingsPage, vm: MusicViewModel): String {
                 Choices(tr("Лимит места"), listOf(0, 1024, 2048, 5120, 10240), s.downloadLimitMB,
                     { if (it == 0) tr("Без лимита") else tr("{n} ГБ", "n" to it / 1024) }, "storage", s::limitDownloadSpace)
                 val store = remember(context) { DownloadStore.get(context) }
-                val bytes by produceState<Long?>(null, vm.client, vm.downloaded, vm.downloading) { value = store.totalBytes() }
+                val bytes by produceState<Long?>(null, vm.client, vm.downloaded, vm.downloading, vm.webEntries) { value = store.totalBytes() }
                 bytes?.let { Text(tr("На устройстве: {size}", "size" to android.text.format.Formatter.formatFileSize(context, it)), color = Muted) }
             }
         }
@@ -263,9 +263,12 @@ private fun pageSummary(page: SettingsPage, vm: MusicViewModel): String {
                 val client = vm.client
                 if (client == null) {
                     Text(tr(if (vm.demo) "Демоверсия" else "На телефоне"), color = Muted)
-                    Button(onClick = { vm.showConnect(); close() }) { Text(tr("Подключить Navidrome")) }
+                    Button(onClick = vm::showConnect) { Text(tr("Подключить свой сервер")) }
+                    if (vm.demo) OutlinedButton(onClick = { vm.useOnDevice(); close() }) { Text(tr("Перейти к своей музыке")) }
+                    else TextButton(onClick = { vm.useDemo(); close() }) { Text(tr("Посмотреть демоверсию")) }
                 } else {
                     Text(client.credentials.account)
+                    Button(onClick = vm::showConnect) { Text(tr("Сменить сервер")) }
                     var disconnect by rememberSaveable { mutableStateOf(false) }
                     OutlinedButton(onClick = { disconnect = true }) { Text(tr("Отключить сервер")) }
                     if (disconnect) AlertDialog(onDismissRequest = { disconnect = false }, title = { Text(tr("Отключить сервер?")) },

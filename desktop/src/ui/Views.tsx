@@ -1,3 +1,5 @@
+import { WebTrackForm, WebDownloadHistory } from './WebTracks'
+import { isWebTrack } from '../core/web-track'
 import { playlistTrackIndex, playlistTracks, type PlaylistTrack } from '../core/queue'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { Album, Artist, Playlist, Song } from '../core/models'
@@ -817,7 +819,12 @@ function LocalEmpty() {
 }
 
 export function LocalView() {
-  const { local, importing, failedImportSources } = useStore()
+  const { local, webTracks, importing, failedImportSources } = useStore()
+  const [addingLink, setAddingLink] = useState(false)
+  const linkButton = useRef<HTMLButtonElement>(null)
+  const closeLink = () => { setAddingLink(false); requestAnimationFrame(() => linkButton.current?.focus()) }
+  const physical = local.filter(song => !isWebTrack(song.id))
+  const links = local.filter(song => isWebTrack(song.id))
   const [showAlbums, setShowAlbums] = useState(false)
   const groups = store.deviceLibrary.albums
   const button = 'btn'
@@ -833,6 +840,7 @@ export function LocalView() {
           <Icon name="folder" size={14} />
           {t('Добавить папку')}
         </button>
+        <button ref={linkButton} aria-expanded={addingLink} className={button} onClick={() => setAddingLink(value => !value)}>{t('Добавить по ссылке')}</button>
         {!!failedImportSources.length && <button onClick={() => { store.dismissError(); void store.importPaths(failedImportSources) }} disabled={importing} className={button}>{t('Повторить импорт')}</button>}
         <button onClick={() => store.openMusicFolder()} className={button}>
           <Icon name="folderOpen" size={14} />
@@ -843,35 +851,43 @@ export function LocalView() {
           {t('Пересканировать')}
         </button>
       </div>
+      {addingLink && <WebTrackForm onClose={closeLink} />}
       {importing && <p className="text-sm text-secondary">{t('Добавляю музыку…')}</p>}
       {groups.size > 0 && <div role="group" aria-label={t('На компьютере')} className="device-library-tabs">
         <button aria-pressed={!showAlbums} onClick={() => setShowAlbums(false)}>{t('Треки')}</button>
         <button aria-pressed={showAlbums} onClick={() => setShowAlbums(true)}>{t('Альбомы')}</button>
       </div>}
-      {showAlbums && groups.size > 0 ? <AlbumGrid albums={[...groups.values()].map(group => group.album)} device /> : local.length ? (
+      {showAlbums && groups.size > 0 ? <AlbumGrid albums={[...groups.values()].map(group => group.album)} device /> : physical.length ? (
         <>
-          <p className="text-xs text-secondary">{t('Треков: {n}', { n: local.length })}</p>
-          <SongList songs={local} showAlbum onRemove={async (selected) => {
+          <p className="text-xs text-secondary">{t('Треков: {n}', { n: physical.length })}</p>
+          <SongList songs={physical} showAlbum onRemove={async (selected) => {
             if (await confirmAction(t('Переместить в корзину?'), t('Выбрано файлов: {n}. Их можно восстановить из системной корзины.', { n: selected.length }), { confirm: t('В корзину'), danger: true }))
               await store.trashLocal(selected)
           }} removeLabel={t('В корзину')} />
         </>
       ) : (
-        <LocalEmpty />
+        links.length ? null : <LocalEmpty />
       )}
+      {!!links.length && <section className="space-y-2" aria-label={t('Музыка по ссылкам')}>
+        <h2 className="section-title">{t('Музыка по ссылкам')}</h2>
+        <SongList songs={links} onRemove={async selection => {
+          if (await confirmAction(t('Удалить из медиатеки?'), t('Ссылки и их скачанные копии будут удалены с этого устройства.'), { confirm: t('Удалить'), danger: true }))
+            for (const song of selection) if (webTracks[song.id]) await store.removeWebTrack(webTracks[song.id]!)
+        }} />
+      </section>}
     </div>
   )
 }
 
 export function DownloadsView() {
-  const { downloadedSongs, downloading, savedPlaylists, downloads, offline, activeDownload, downloadWait, failedDownloads } = useStore()
+  const { serverless, downloadedSongs, downloading, savedPlaylists, downloads, offline, activeDownload, downloadWait, failedDownloads, webTracks } = useStore()
   const pending = Object.keys(downloading).length
   return (
     <div className="space-y-6">
       <Title action={<PlayButtons songs={downloadedSongs} />}>{t('Загрузки')}</Title>
-      <p className="text-sm text-secondary">
-        {t('Треки с сервера, сохранённые для прослушивания без сети.')}
-      </p>
+      <WebDownloadHistory />
+      {!serverless && <p className="text-sm text-secondary">{t('Треки с сервера, сохранённые для прослушивания без сети.')}</p>}
+      {serverless && !Object.values(webTracks).some(track => track.transfer) && <p className="text-sm text-secondary">{t('Здесь появятся аудиофайлы, которые вы скачаете по ссылке.')}</p>}
       {Object.values(savedPlaylists).map(({ playlist, songs }) => <button key={playlist.id} className="card list-row flex w-full items-center justify-between p-3" onClick={() => store.open({ kind: 'playlist', playlist })}>
         <strong>{playlist.name}</strong><span>{t('Готово {ready} из {total}', { ready: songs.filter((song) => downloads[song.id]).length, total: songs.length })}</span>
       </button>)}
@@ -884,7 +900,7 @@ export function DownloadsView() {
           {!activeDownload && <button className="btn btn-subtle" onClick={() => void store.processDownloads()}>{t('Повторить')}</button>}
         </>}
       </div>}
-      <SongList songs={downloadedSongs} showAlbum onRemove={(songs) => songs.forEach((song) => void store.removeDownload(song))} removeLabel={t('Удалить загрузку')} />
+      {!serverless && <SongList songs={downloadedSongs} showAlbum onRemove={(songs) => songs.forEach((song) => void store.removeDownload(song))} removeLabel={t('Удалить загрузку')} />}
     </div>
   )
 }

@@ -1,3 +1,4 @@
+import { openServerForm } from './server-form.mjs'
 import assert from 'node:assert/strict'
 import { mkdir } from 'node:fs/promises'
 import { chromium, webkit } from 'playwright-core'
@@ -31,6 +32,7 @@ try {
     await route.fulfill({ json: { 'subsonic-response': { status: 'ok', version: '1.16.1', ...lyric } } })
   })
   await page.goto(base)
+  await openServerForm(page)
   const inputs = page.locator('form input')
   await inputs.nth(0).fill(server)
   await inputs.nth(1).fill('test')

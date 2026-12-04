@@ -1,3 +1,4 @@
+import { openServerForm } from './server-form.mjs'
 import { chromium } from 'playwright-core'
 // Сквозная проверка интерфейса как пользователь: разделы, плеер, повтор, очередь, текст,
 // полноэкранный плеер, поиск, «назад», настройки и перевод. Нужны запущенные mock-сервер и vite:
@@ -20,6 +21,7 @@ const wait = (ms) => page.waitForTimeout(ms)
 const pressed = (loc) => loc.getAttribute('aria-pressed')
 
 await page.goto(process.env.BASE ?? 'http://localhost:1431/'); await wait(700)
+await openServerForm(page)
 const inputs = page.locator('input')
 await inputs.nth(0).fill(process.env.SERVER ?? 'http://127.0.0.1:4533'); await inputs.nth(1).fill('test'); await inputs.nth(2).fill('demo')
 await page.locator('button[type=submit]').click()

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { playlistTrackIndex, playlistTracks, type PlaylistTrack } from '../core/queue'
 import type { Song } from '../core/models'
+import { isWebTrack } from '../core/web-track'
 import { isLocalId } from '../core/source'
 import { store, useStore, useTransport } from '../state/store'
 import { popupMenu, type MenuEntry } from '../shell'
@@ -48,7 +49,7 @@ function TrackInformation({ song, version }: { song: Song; version?: string }) {
   useTransport()
   const [copied, setCopied] = useState(false)
   const data = store.trackDiagnostics(song)
-  const source = data.source === 'local' ? t('Локальный файл') : data.source === 'download' ? t('Скачанная копия') : t('Сервер')
+  const source = data.source === 'local' ? t('Локальный файл') : data.source === 'download' ? t('Скачанная копия') : isWebTrack(song.id) ? t('Ссылка на аудиофайл') : t('Сервер')
   const rows = [
     [t('Название'), song.title], [t('Исполнитель'), song.artist ?? '—'],
     [t('Источник'), source], [t('Длительность в каталоге'), formatTime(song.duration) || '—'],
@@ -144,6 +145,9 @@ export function songMenu(songs: Song[], options: { onRemove?: () => void; remove
           { text: t('Без оценки'), action: () => void store.setRating(server, 0) },
         ],
       },
+    single && state.webTracks[single.id] && state.webTracks[single.id]?.transfer?.state !== 'ready' && {
+      text: t('Скачать для прослушивания без сети'), action: () => void store.downloadWebTrack(state.webTracks[single.id]!),
+    },
     online &&
       server.some((song) => !state.downloads[song.id]) && {
         text: t('Скачать для прослушивания без сети'),
@@ -457,7 +461,7 @@ export function SongList({
           const current = song.id === currentId && (currentIndex === undefined || currentIndex === index)
           const starred = store.isFavorite(song)
           const local = isLocalId(song.id)
-          const downloaded = !!downloads[song.id]
+          const downloaded = !!downloads[song.id] || store.snapshot().webTracks[song.id]?.transfer?.state === 'ready'
           const playable = store.isPlayable(song)
           const isSelected = selected.has(position)
           return (

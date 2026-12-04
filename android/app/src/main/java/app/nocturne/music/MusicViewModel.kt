@@ -58,17 +58,25 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
     /** Человек выбрал обходиться без сервера вовсе. */
     var onDeviceOnly by mutableStateOf(false); private set
 
+    var connectionFormOpen by mutableStateOf(false); private set
+    var checkingFirstLaunch by mutableStateOf(false); private set
+
     var albums by mutableStateOf(emptyList<Album>()); private set
     var recentlyPlayed by mutableStateOf<Album?>(null); private set
     var favorites by mutableStateOf(emptyList<Album>()); private set
     var starred by mutableStateOf(emptyList<Song>()); private set
     var artists by mutableStateOf(emptyList<Artist>()); private set
     var playlists by mutableStateOf(emptyList<Playlist>()); private set
-    var local by mutableStateOf(emptyList<Song>()); private set
+    private val webTracks = WebTracks.get(application)
+    var webEntries by mutableStateOf(webTracks.entries.value); private set
+    var sharedAudioLink by mutableStateOf<String?>(null)
+    var checkingWebLink by mutableStateOf(false); private set
+    private var deviceFiles by mutableStateOf(emptyList<Song>())
+    val local by androidx.compose.runtime.derivedStateOf { deviceFiles + webEntries.values.filter { it.verified }.sortedBy { it.title.lowercase() }.map { it.song } }
     var downloaded by mutableStateOf(emptyList<Song>()); private set
     private val localIds by androidx.compose.runtime.derivedStateOf { local.mapTo(hashSetOf()) { it.id } }
     private val downloadedByID by androidx.compose.runtime.derivedStateOf { downloaded.associateBy { it.id } }
-    fun displayDuration(song: Song) = song.displayDuration(downloadedByID[song.id])
+    fun displayDuration(song: Song) = webEntries[song.id]?.duration ?: song.displayDuration(downloadedByID[song.id])
     var downloading by mutableStateOf(emptySet<String>()); private set
     var importing by mutableStateOf(false); private set
     private val detailHistory = mutableListOf<Detail>()
@@ -235,9 +243,19 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
 
     init {
         UpdateEvents.listener = { message -> error = message; updateProgress = null }
-        try { if (!vault.prefersOnDevice()) client = vault.load()?.let(::newClient) }
-        catch (_: Exception) { error = tr("Не удалось прочитать сохранённый вход. Подключи сервер заново.") }
-        onDeviceOnly = client == null && vault.prefersOnDevice()
+        val mode = vault.mode()
+        try {
+            if (mode == null || mode == CredentialVault.Mode.server) client = vault.load()?.let(::newClient)
+        } catch (_: Exception) {
+            onDeviceOnly = true
+            error = tr("Не удалось прочитать сохранённый вход. Подключи сервер заново.")
+        }
+        when {
+            mode == CredentialVault.Mode.demo -> useDemo()
+            client != null -> vault.rememberMode(CredentialVault.Mode.server)
+            mode != null || onDeviceOnly -> onDeviceOnly = true
+            else -> checkingFirstLaunch = true
+        }
         downloads.use(client?.credentials?.account)
         client?.let(::openPins)
         viewModelScope.launch {
@@ -252,8 +270,22 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
                 if (client === api) { downloaded = songs; coverFiles = downloads.coverFiles() }
             }
         }
-        if (downloads.jobs().isNotEmpty()) DownloadService.resume(application)
-        viewModelScope.launch { reloadOnDisk() }
+        viewModelScope.launch { webTracks.entries.collect { webEntries = it } }
+        if (downloads.jobs().isNotEmpty() || webTracks.hasJobs()) DownloadService.resume(application)
+        viewModelScope.launch {
+            try {
+                reloadOnDisk()
+                if (checkingFirstLaunch && client == null && !demo &&
+                    (local.isNotEmpty() || devicePlaylists.isNotEmpty() || deviceStars.isNotEmpty())) {
+                    onDeviceOnly = true
+                    vault.rememberMode(CredentialVault.Mode.device)
+                } else if (checkingFirstLaunch && client == null && !demo && !onDeviceOnly &&
+                    withContext(Dispatchers.IO) { File(application.cacheDir, "listening-demo-v1/demo_0.m4a").isFile }) {
+                    // До появления выбора режима о посещении демо свидетельствовала только подготовленная аудиозапись.
+                    useDemo()
+                }
+            } finally { checkingFirstLaunch = false }
+        }
         if (client != null) {
             client?.cacheOnly = true
             offline = true
@@ -267,7 +299,9 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
                         override fun onEvents(player: Player, events: Player.Events) = updatePlayback()
                         override fun onMediaItemTransition(item: MediaItem?, reason: Int) = onTrackChanged()
                         override fun onPlayerError(error: PlaybackException) {
-                            this@MusicViewModel.error = tr("Не удалось воспроизвести трек. Проверь сеть и транскодирование Navidrome.")
+                            this@MusicViewModel.error = tr(if (controller?.currentMediaItem?.mediaId?.startsWith(DirectAudioLink.PREFIX) == true)
+                                "Не удалось воспроизвести аудиоссылку. Проверь интернет и доступность файла."
+                            else "Не удалось воспроизвести трек. Проверь сеть и транскодирование Navidrome.")
                         }
                     })
                 }
@@ -395,12 +429,12 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
                 val credentials = Credentials(server, username, password)
                 val candidate = newClient(credentials)
                 candidate.request("ping")
-                withContext(Dispatchers.IO) { vault.save(credentials); vault.rememberOnDevice(false) }
+                withContext(Dispatchers.IO) { vault.save(credentials); vault.rememberMode(CredentialVault.Mode.server) }
                 resetSession(); client = candidate; demo = false; offline = false; onDeviceOnly = false
                 downloads.use(candidate.credentials.account)
                 openPins(candidate)
                 reloadOnDisk()
-                refresh(); onSuccess()
+                refresh(); connectionFormOpen = false; onSuccess()
                 // Только что вошли — может, на этом сервере уже играло что-то на компьютере.
                 checkRemoteQueue()
                 flushScrobbles()
@@ -411,12 +445,15 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
 
     /** Режим без сервера: только музыка с телефона. */
     fun useOnDevice() {
+        connectionFormOpen = false
         resetSession(); client = null; demo = false; offline = false; onDeviceOnly = true
-        vault.rememberOnDevice(true)
+        vault.rememberMode(CredentialVault.Mode.device)
         viewModelScope.launch { reloadOnDisk() }
     }
 
     fun useDemo() {
+        connectionFormOpen = false
+        vault.rememberMode(CredentialVault.Mode.demo)
         resetSession(); client = null; demo = true; onDeviceOnly = false; offline = false
         val version = sessionVersion
         viewModelScope.launch {
@@ -448,14 +485,15 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
         artists = albums.map { Artist(it.id, it.artist, 1, it.coverArt) }
     }
 
-    fun showConnect() {
-        vault.rememberOnDevice(false)
-        resetSession(); client = null; demo = false; onDeviceOnly = false
-    }
+    fun showConnect() { connectionFormOpen = true }
+    fun closeConnect() { if (!connecting) connectionFormOpen = false }
 
     fun disconnect() {
-        try { snapshots.clear(); vault.clear(); vault.rememberOnDevice(false); resetSession(); client = null; demo = false; offline = false }
-        catch (_: Exception) { error = tr("Не удалось удалить сохранённый вход.") }
+        try {
+            snapshots.clear()
+            vault.clear()
+            useOnDevice()
+        } catch (_: Exception) { error = tr("Не удалось удалить сохранённый вход.") }
     }
 
     /**
@@ -938,7 +976,7 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
     suspend fun reloadOnDisk() {
         val api = client
         downloads.use(api?.credentials?.account)
-        local = runCatching { localLibrary.scan() + downloads.legacySongs() }.getOrDefault(emptyList())
+        deviceFiles = runCatching { localLibrary.scan() + downloads.legacySongs() }.getOrDefault(emptyList())
         val copies = runCatching { downloads.load() }.getOrDefault(emptyList())
         if (client !== api) return
         downloaded = copies
@@ -966,9 +1004,68 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
 
     fun rescan() { viewModelScope.launch { reloadOnDisk(); notice = tr("Треков на телефоне: {n}", "n" to local.size) } }
 
+    enum class WebAction { play, queue, download }
+
+    fun addWebLink(raw: String, action: WebAction, done: () -> Unit) {
+        if (checkingWebLink) return
+        val link = DirectAudioLink.parse(raw) ?: run { error = tr("Введи прямую ссылку на аудиофайл (http или https)."); return }
+        if (action == WebAction.download) {
+            downloadWeb(link)
+            done()
+            return
+        }
+        val version = sessionVersion
+        checkingWebLink = true
+        viewModelScope.launch {
+            try {
+                val entry = withContext(Dispatchers.IO) { webTracks.prepare(link) }
+                if (version != sessionVersion) return@launch
+                webEntries = webTracks.entries.value
+                if (action == WebAction.play) play(listOf(entry.song))
+                else if (queue != null) appendToQueue(listOf(entry.song))
+                else {
+                    val prepared = PlaybackQueue(listOf(entry.song), 0, false)
+                    queue = prepared
+                    controller?.pause()
+                    pushQueue(prepared, play = false)
+                    notice = tr("Добавлено в очередь")
+                }
+                done()
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { error = tr("Не удалось открыть аудиофайл. Проверь ссылку и подключение к интернету.") }
+            finally { checkingWebLink = false }
+        }
+    }
+
+    fun downloadWeb(link: DirectAudioLink) {
+        webTracks.enqueue(link)
+        if (webTracks.hasJobs()) {
+            DownloadService.resume(getApplication())
+            notice = tr("Добавлено в загрузки")
+        } else notice = tr("Скачано")
+    }
+
+    fun webStatus(entry: WebTracks.Entry): String = when (entry.status) {
+        WebTracks.Status.online -> tr("Аудиоссылка")
+        WebTracks.Status.queued -> tr(if (downloads.allowedNetwork(settings, false)) "В очереди" else "Ожидает подходящей сети")
+        WebTracks.Status.downloading -> tr("Скачивается")
+        WebTracks.Status.saved -> tr("Скачано")
+        WebTracks.Status.removed -> tr("Копия удалена")
+        WebTracks.Status.failed -> tr("Ошибка загрузки · Повторить")
+    }
+
     fun removeLocal(song: Song) {
         viewModelScope.launch {
-            withContext(Dispatchers.IO) { if (song.id.startsWith("local:legacy:")) downloads.removeLegacy(song.id) else localLibrary.remove(song) }
+            try {
+                withContext(Dispatchers.IO) {
+                    when {
+                        song.id.startsWith(DirectAudioLink.PREFIX) -> webTracks.remove(song.id, copyOnly = false)
+                        song.id.startsWith("local:legacy:") -> downloads.removeLegacy(song.id)
+                        else -> localLibrary.remove(song)
+                    }
+                }
+            } catch (_: java.io.IOException) { error = tr("Не удалось удалить файл."); return@launch }
+            webEntries = webTracks.entries.value
             reloadOnDisk()
             if (local.none { it.id == song.id }) {
                 deviceCollections.forgetTrack(song.id)
@@ -998,6 +1095,13 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
     }
 
     fun removeDownload(song: Song) {
+        if (song.id in webEntries) {
+            viewModelScope.launch {
+                try { withContext(Dispatchers.IO) { webTracks.remove(song.id, copyOnly = true) } }
+                catch (_: java.io.IOException) { error = tr("Не удалось удалить файл.") }
+            }
+            return
+        }
         if (repairingSongID == song.id) return
         if (pinnedIds.any { pinStore?.read(it)?.songs?.any { track -> track.id == song.id } == true }) {
             notice = tr("Трек хранится в закреплённом плейлисте")
@@ -1043,7 +1147,7 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
     fun trackSource(song: Song): SourceKind {
         val uri = if (playback.current?.id == song.id) controller?.currentMediaItem?.localConfiguration?.uri else null
         if (uri != null) return if (uri.scheme == "file" || uri.scheme == "content") {
-            if (isLocalId(song.id)) SourceKind.local else SourceKind.download
+            if (isLocalId(song.id) && song.id !in webEntries) SourceKind.local else SourceKind.download
         } else SourceKind.stream
         return sourceOf(song)
     }
@@ -1083,7 +1187,7 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
     }
 
     fun isAutomatic(song: Song) = downloads.isAutomatic(song.id)
-    fun isDownloaded(song: Song) = downloads.isDownloaded(song.id)
+    fun isDownloaded(song: Song) = webEntries[song.id]?.status == WebTracks.Status.saved || downloads.isDownloaded(song.id)
 
     private val online: Boolean get() = (client != null && !offline) || demo
 
@@ -1097,14 +1201,17 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
     /** Можно ли сыграть трек прямо сейчас — правило из shared/cases/source.json. */
     fun isPlayable(song: Song) = sourceOf(song) != SourceKind.unavailable
 
-    private fun sourceOf(song: Song) = if (demoPath(song) != null) SourceKind.local else chooseSource(
-        song.id,
-        Availability(
-            local = localIds,
-            downloaded = downloadedByID.keys,
-            online = client != null && !offline,
-        ),
-    )
+    private fun sourceOf(song: Song): SourceKind {
+        webEntries[song.id]?.let { return when {
+            it.status == WebTracks.Status.saved -> SourceKind.download
+            it.verified -> SourceKind.stream
+            else -> SourceKind.unavailable
+        } }
+        if (demoPath(song) != null) return SourceKind.local
+        return chooseSource(song.id, Availability(
+            local = localIds, downloaded = downloadedByID.keys, online = client != null && !offline,
+        ))
+    }
 
     // MARK: - Воспроизведение
 
@@ -1192,7 +1299,7 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
 
     fun waveformPath(song: Song): String? = when (sourceOf(song)) {
         SourceKind.local -> demoPath(song) ?: localLibrary.pathOf(song.id) ?: downloads.legacyPath(song.id)
-        SourceKind.download -> downloads.pathOf(song.id)
+        SourceKind.download -> webTracks.path(song.id) ?: downloads.pathOf(song.id)
         else -> null
     }
 
@@ -1225,8 +1332,8 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
     private fun mediaItem(song: Song, api: NavidromeClient?): MediaItem {
         val uri = when (sourceOf(song)) {
             SourceKind.local -> waveformPath(song)?.let { Uri.fromFile(File(it)).toString() }
-            SourceKind.download -> downloads.pathOf(song.id)?.let { Uri.fromFile(File(it)).toString() }
-            SourceKind.stream -> api?.stream(song.id, settings.quality(onWifi))
+            SourceKind.download -> waveformPath(song)?.let { Uri.fromFile(File(it)).toString() }
+            SourceKind.stream -> webEntries[song.id]?.link?.url ?: api?.stream(song.id, settings.quality(onWifi))
             SourceKind.unavailable -> null
         }
         val extras = Bundle().apply {
@@ -1538,6 +1645,11 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
             )
         }
         val index = player.currentMediaItemIndex
+        val current = songs.getOrNull(index)
+        current?.let { song ->
+            if (webEntries[song.id]?.let { it.duration == null } == true && player.duration > 0)
+                webTracks.recordDuration(song.id, player.duration)
+        }
         playback = Playback(
             current = songs.getOrNull(index),
             playing = player.isPlaying,

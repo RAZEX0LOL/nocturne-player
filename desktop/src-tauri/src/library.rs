@@ -384,18 +384,24 @@ pub async fn download_track(
     url: String,
     id: String,
     account: String,
-    mut song: Value,
+    song: Value,
     automatic: Option<bool>,
     limit_bytes: Option<u64>,
     cover_url: Option<String>,
 ) -> Result<Download, String> {
     if account.is_empty() { return Err("не указан владелец загрузки".into()); }
-    let automatic = automatic.unwrap_or(false);
+    let folder = downloads_folder(&app, &account)?;
+    store_audio_download(&folder, &url, id, song, automatic.unwrap_or(false), limit_bytes, cover_url).await
+}
+
+async fn store_audio_download(
+    folder: &Path, url: &str, id: String, mut song: Value, automatic: bool,
+    limit_bytes: Option<u64>, cover_url: Option<String>,
+) -> Result<Download, String> {
     if automatic && !crate::network::unmetered() { return Err("ожидание неограниченной сети".into()); }
     if let Some(meta) = song.as_object_mut() { meta.insert("_nocturneAutomatic".into(), Value::Bool(automatic)); }
-    let folder = downloads_folder(&app, &account)?;
     let stem = file_stem_for(&id);
-    let response = reqwest::get(&url).await.map_err(|e| error("загрузка", e))?;
+    let response = reqwest::get(url).await.map_err(|e| error("загрузка", e.without_url()))?;
     if response.status() != reqwest::StatusCode::OK {
         return Err(format!("сервер ответил {}", response.status()));
     }
@@ -412,12 +418,14 @@ pub async fn download_track(
     if content_type.starts_with("text/") || content_type.contains("json") {
         return Err("сервер вернул не аудиофайл".into());
     }
-    let partial = folder.join(format!("{stem}.part"));
-    let mut file = tokio::fs::File::create(&partial).await.map_err(|e| error("файл", e))?;
+    // Обрыв сети или ошибка записи не оставляют частично скачанный трек на диске.
+    let (temporary, partial) = tempfile::Builder::new().suffix(".part").tempfile_in(folder)
+        .map_err(|e| error("файл", e))?.into_parts();
+    let mut file = tokio::fs::File::from_std(temporary);
     let mut body = response.bytes_stream();
     let mut size = 0u64;
     while let Some(chunk) = body.next().await {
-        let chunk = chunk.map_err(|e| error("загрузка", e))?;
+        let chunk = chunk.map_err(|e| error("загрузка", e.without_url()))?;
         if automatic && !crate::network::unmetered() {
             drop(file); let _ = tokio::fs::remove_file(&partial).await;
             return Err("download_metered".into());
@@ -605,27 +613,64 @@ mod tests {
         assert_eq!(split_track_number("Plain"), (None, "Plain".into()));
     }
 
+    fn write_wav(path: &Path, seconds: u32) {
+        let sample_rate = 8000_u32;
+        let samples = seconds * sample_rate;
+        let mut data = Vec::new();
+        data.extend_from_slice(b"RIFF");
+        data.extend_from_slice(&(samples + 36).to_le_bytes());
+        data.extend_from_slice(b"WAVEfmt ");
+        data.extend_from_slice(&16_u32.to_le_bytes());
+        data.extend_from_slice(&1_u16.to_le_bytes());
+        data.extend_from_slice(&1_u16.to_le_bytes());
+        data.extend_from_slice(&sample_rate.to_le_bytes());
+        data.extend_from_slice(&sample_rate.to_le_bytes());
+        data.extend_from_slice(&1_u16.to_le_bytes());
+        data.extend_from_slice(&8_u16.to_le_bytes());
+        data.extend_from_slice(b"data");
+        data.extend_from_slice(&samples.to_le_bytes());
+        data.resize(44 + samples as usize, 128);
+        fs::write(path, data).unwrap();
+    }
+
+    #[test]
+    fn direct_download_rejects_disguised_html_and_can_retry_with_audio() {
+        use std::io::Write;
+        let source = tempfile::tempdir().unwrap();
+        let target = tempfile::tempdir().unwrap();
+        let wav = source.path().join("tone.wav");
+        write_wav(&wav, 2);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/protected?fixture=audio", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            for body in [b"<!doctype html><title>sign in</title>".to_vec(), fs::read(wav).unwrap()] {
+                let (mut client, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(&client);
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" { break; }
+                }
+                write!(client, "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).unwrap();
+                client.write_all(&body).unwrap();
+            }
+        });
+        let id = "local:web:fixture";
+        let save = || store_audio_download(target.path(), &url, id.into(), serde_json::json!({"id":id,"title":"tone"}), false, None, None);
+        assert!(tauri::async_runtime::block_on(save()).is_err());
+        assert_eq!(fs::read_dir(target.path()).unwrap().count(), 0);
+        let saved = tauri::async_runtime::block_on(save()).unwrap();
+        assert_eq!(saved.measured_duration, Some(2.0));
+        let restored = collect_downloads(target.path()).unwrap();
+        assert_eq!(restored.len(), 1);
+        assert_eq!(restored[0].id, id);
+        assert_eq!(restored[0].measured_duration, Some(2.0));
+        assert!(!fs::read_to_string(target.path().join(format!("{}.json", file_stem_for(id)))).unwrap().contains("protected"));
+        server.join().unwrap();
+    }
+
     #[test]
     fn downloaded_wav_duration_survives_reload_and_file_replacement() {
-        fn write_wav(path: &Path, seconds: u32) {
-            let sample_rate = 8000_u32;
-            let samples = seconds * sample_rate;
-            let mut data = Vec::new();
-            data.extend_from_slice(b"RIFF");
-            data.extend_from_slice(&(samples + 36).to_le_bytes());
-            data.extend_from_slice(b"WAVEfmt ");
-            data.extend_from_slice(&16_u32.to_le_bytes());
-            data.extend_from_slice(&1_u16.to_le_bytes());
-            data.extend_from_slice(&1_u16.to_le_bytes());
-            data.extend_from_slice(&sample_rate.to_le_bytes());
-            data.extend_from_slice(&sample_rate.to_le_bytes());
-            data.extend_from_slice(&1_u16.to_le_bytes());
-            data.extend_from_slice(&8_u16.to_le_bytes());
-            data.extend_from_slice(b"data");
-            data.extend_from_slice(&samples.to_le_bytes());
-            data.resize(44 + samples as usize, 128);
-            fs::write(path, data).unwrap();
-        }
+
         let area = tempfile::tempdir().unwrap();
         let wav = area.path().join("recording.wav");
         let index = area.path().join("recording.json");

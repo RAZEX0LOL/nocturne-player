@@ -23,7 +23,7 @@ const SERVER: Section[] = [
 
 /** Без сервера — только своя музыка; без связи — то, что на диске; иначе всё. */
 export function sectionsFor(serverless: boolean, offline: boolean): Section[] {
-  if (serverless) return [LOCAL, SEARCH, ...SERVER.filter((section) => ['playlists', 'favorites'].includes(section.view.kind))]
+  if (serverless) return [LOCAL, DOWNLOADS, SEARCH, ...SERVER.filter((section) => ['playlists', 'favorites'].includes(section.view.kind))]
   if (offline) return [HOME, LOCAL, DOWNLOADS, SEARCH, ...SERVER.filter((section) => ['playlists', 'favorites'].includes(section.view.kind))]
   return [HOME, SEARCH, LOCAL, DOWNLOADS, ...SERVER]
 }

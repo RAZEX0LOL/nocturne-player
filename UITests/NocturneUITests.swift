@@ -3,6 +3,62 @@ import CryptoKit
 import UIKit
 
 final class NocturneUITests: XCTestCase {
+    @MainActor private func openBrowserFixture(_ path: String, device: Bool = false) -> XCUIApplication {
+        let server = ProcessInfo.processInfo.environment["NOCTURNE_TEST_SERVER"] ?? "http://127.0.0.1:4533"
+        let app = XCUIApplication()
+        app.launchArguments = (device ? ["-library.startMode", "device"] : ["--demo"]) + ["--open-browser", server + path, "-AppleLanguages", "(ru)"]
+        app.launch()
+        XCTAssertTrue(app.webViews.firstMatch.waitForExistence(timeout: 20))
+        let address = app.textFields.matching(NSPredicate(format: "value CONTAINS %@", path + "#ready")).firstMatch
+        XCTAssertTrue(address.waitForExistence(timeout: 15))
+        return app
+    }
+
+    @MainActor private func tapBrowserFixtureLink(_ row: Int, in app: XCUIApplication) {
+        // WebKit иногда не публикует DOM в дереве XCTest. В тестовой странице ссылки занимают по 48 пунктов.
+        app.webViews.firstMatch.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: 65, dy: CGFloat(row * 48 + 24))).tap()
+    }
+
+    @MainActor func testBrowserOpensDownloadPageInNewTab() throws {
+        let app = openBrowserFixture("/web-import-fixture")
+        tapBrowserFixtureLink(0, in: app)
+        let next = app.textFields.matching(NSPredicate(format: "value ENDSWITH 'page=files#ready'")).firstMatch
+        XCTAssertTrue(next.waitForExistence(timeout: 6), "Не открылась страница загрузки в новой вкладке")
+    }
+
+    @MainActor func testBrowserDownloadsFromNewTabAndUsesAudioContent() throws {
+        let app = openBrowserFixture("/web-import-fixture?page=files&run=" + UUID().uuidString.prefix(8).lowercased())
+        func expectNotice(_ predicate: NSPredicate) {
+            let notice = app.staticTexts.matching(predicate).firstMatch
+            XCTAssertTrue(notice.waitForExistence(timeout: 8), predicate.description)
+        }
+        tapBrowserFixtureLink(0, in: app)
+        expectNotice(NSPredicate(format: "label BEGINSWITH 'Скачано на ' AND label CONTAINS 'Browser named'"))
+        tapBrowserFixtureLink(1, in: app)
+        expectNotice(NSPredicate(format: "label BEGINSWITH 'Скачано на ' AND label CONTAINS 'Browser attachment'"))
+        tapBrowserFixtureLink(3, in: app)
+        expectNotice(NSPredicate(format: "label CONTAINS 'Это не аудиофайл'"))
+    }
+
+    @MainActor func testBrowserContinuesDownloadAfterClosing() throws {
+        let run = UUID().uuidString.prefix(8).lowercased()
+        let title = "Browser background " + run
+        let app = openBrowserFixture("/web-import-fixture?page=files&run=" + run)
+        tapBrowserFixtureLink(2, in: app)
+        XCTAssertTrue(app.staticTexts[title].firstMatch.waitForExistence(timeout: 5))
+        app.buttons["Готово"].firstMatch.tap()
+        let notice = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Скачано на ' AND label CONTAINS %@", title)).firstMatch
+        _ = notice.waitForExistence(timeout: 14)
+        selectTab("Поиск", in: app)
+        let field = app.descendants(matching: .any)["search.field"].firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
+        field.tap()
+        field.typeText(run)
+        let track = app.buttons.matching(NSPredicate(format: "label BEGINSWITH[c] %@", title)).firstMatch
+        XCTAssertTrue(track.waitForExistence(timeout: 14))
+    }
+
     @MainActor func testSettingsDirectoryAndDetailScreens() throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone, "Настройки iPhone")
         let app = XCUIApplication()
@@ -76,7 +132,7 @@ final class NocturneUITests: XCTestCase {
         app.typeText("\n")
         for (group, item, photo) in [("Качество потока", "Wi-Fi", "Streaming quality"), ("Загрузки", "Готовить очередь для офлайна", "Downloads"),
                                      ("Текст песни", "Текст песни по центру", "Lyrics"), ("Хранилище", "Очистить кэш обложек", "Storage"),
-                                     ("О приложении", "settings.language", "About"), ("Серверы", "Подключить Navidrome", "Servers")] {
+                                     ("О приложении", "settings.language", "About"), ("Серверы", "settings.connect-server", "Servers")] {
             open(group)
             XCTAssertTrue(app.descendants(matching: .any)[item].firstMatch.waitForExistence(timeout: 8), group)
             capture(photo)
@@ -1055,21 +1111,42 @@ final class NocturneUITests: XCTestCase {
         XCTAssertEqual(title.label, "Тестовый трек 1")
     }
 
-    @MainActor func testOnDeviceFirstLaunchOpensFiles() {
+    @MainActor func testOnDeviceFirstLaunchPersistsAndConnectsFromSettings() {
         let app = XCUIApplication()
-        app.launchArguments = ["-AppleLanguages", "(ru)", "-AppleLocale", "ru_RU", "-library.onDeviceOnly", "NO"]
+        let locale = ["-AppleLanguages", "(ru)", "-AppleLocale", "ru_RU"]
+        app.launchArguments = locale + ["-library.startMode", "welcome"]
         app.launch()
-        let open = app.buttons["Открыть файлы с устройства"]
-        XCTAssertTrue(open.waitForExistence(timeout: 12))
-        open.tap()
-        let cancel = app.buttons.matching(NSPredicate(format: "label IN %@", ["Отмена", "Отменить", "Cancel", "Закрыть", "Close"])).firstMatch
-        XCTAssertTrue(cancel.waitForExistence(timeout: 12), app.debugDescription)
-        cancel.tap()
+        let start = app.buttons["welcome.device"]
+        XCTAssertTrue(start.waitForExistence(timeout: 12))
+        XCTAssertFalse(app.textFields.firstMatch.exists)
+        let welcome = XCTAttachment(screenshot: app.screenshot())
+        welcome.name = "Welcome"
+        welcome.lifetime = .keepAlways
+        add(welcome)
+        start.tap()
         let settings = app.buttons["Настройки"]
-        XCTAssertTrue(settings.waitForExistence(timeout: 8))
+        XCTAssertTrue(settings.waitForExistence(timeout: 10))
+        app.terminate()
+        app.launchArguments = locale
+        app.launch()
+        XCTAssertTrue(settings.waitForExistence(timeout: 12))
+        XCTAssertFalse(start.exists)
         settings.tap()
         XCTAssertTrue(app.staticTexts["Только на устройстве"].waitForExistence(timeout: 8))
-        XCTAssertFalse(app.staticTexts["Демоверсия"].exists)
+        app.buttons["settings.connect-server"].tap()
+        XCTAssertTrue(app.textFields["https://music.example.com"].waitForExistence(timeout: 8))
+        app.buttons["Закрыть"].tap()
+        XCTAssertTrue(app.buttons["settings.connect-server"].waitForExistence(timeout: 8))
+    }
+
+    @MainActor func testLegacyOnDeviceLibrarySkipsWelcome() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-library.startMode", "legacy", "-library.onDeviceOnly", "YES", "-AppleLanguages", "(ru)"]
+        app.launch()
+        XCTAssertTrue(app.buttons["Настройки"].waitForExistence(timeout: 12))
+        XCTAssertFalse(app.buttons["welcome.device"].exists)
+        app.buttons["Настройки"].tap()
+        XCTAssertTrue(app.staticTexts["Только на устройстве"].waitForExistence(timeout: 8))
     }
 
     @MainActor func testHandoffFromSecondAppleInstallationKeepsRepeatedSong() async throws {
@@ -1139,8 +1216,8 @@ final class NocturneUITests: XCTestCase {
         let add = app.buttons["Добавить музыку"]
         XCTAssertTrue(add.waitForExistence(timeout: 15))
         add.tap()
-        app.buttons["Скачать по ссылке"].tap()
-        let address = app.textFields["https://…"]
+        app.buttons["По ссылке"].tap()
+        let address = app.textFields["web.address"]
         XCTAssertTrue(address.waitForExistence(timeout: 10))
         address.tap()
         address.typeText(server + "/radio")
@@ -1179,7 +1256,7 @@ final class NocturneUITests: XCTestCase {
         create.buttons["Создать"].tap()
         XCTAssertTrue(newPlaylist.waitForNonExistence(timeout: 8))
         app.terminate()
-        app.launchArguments = ["-library.onDeviceOnly", "YES", "-AppleLanguages", "(ru)", "-AppleLocale", "ru_RU"]
+        app.launchArguments = ["-library.startMode", "device", "-AppleLanguages", "(ru)", "-AppleLocale", "ru_RU"]
         app.launch()
         selectTab("Поиск", in: app)
         field.tap(); field.typeText(name)
@@ -1671,9 +1748,9 @@ final class NocturneUITests: XCTestCase {
 
     @MainActor func testDemoAudioPlayback() throws {
         let app = XCUIApplication()
-        app.launchArguments = ["-AppleLanguages", "(ru)", "-AppleLocale", "ru_RU"]
+        app.launchArguments = ["-library.startMode", "welcome", "-AppleLanguages", "(ru)", "-AppleLocale", "ru_RU"]
         app.launch()
-        let demo = app.buttons["Посмотреть демоверсию"]
+        let demo = app.buttons["welcome.demo"]
         XCTAssertTrue(demo.waitForExistence(timeout: 20))
         demo.press(forDuration: 0.15)
         XCTAssertTrue(app.staticTexts["Недавно добавлено"].waitForExistence(timeout: 15), "Один тап должен открыть демомедиатеку")
@@ -1725,27 +1802,33 @@ final class NocturneUITests: XCTestCase {
 
     @MainActor func testConnectionScreen() throws {
         let app = XCUIApplication()
+        let locale = ["-AppleLanguages", "(ru)", "-AppleLocale", "ru_RU"]
+        app.launchArguments = locale + ["-library.startMode", "welcome"]
         app.launch()
-        XCTAssertTrue(app.buttons["Подключиться"].waitForExistence(timeout: 30))
+        let server = app.buttons["welcome.server"]
+        XCTAssertTrue(server.waitForExistence(timeout: 12))
+        let welcome = XCTAttachment(screenshot: app.screenshot())
+        welcome.name = "Welcome – server sign-in"
+        welcome.lifetime = .keepAlways
+        add(welcome)
+        server.tap()
+        XCTAssertTrue(app.buttons["Подключиться"].waitForExistence(timeout: 12))
         XCTAssertFalse(app.buttons["Подключиться"].isEnabled)
-        XCTAssertTrue(app.secureTextFields["Пароль Navidrome"].exists)
-        // На первом запуске экран входа ещё перестраивается (клавиатура, поля) — нажатие может
-        // потеряться, как с вкладками выше; повторяем, пока главная не появится.
-        let home = app.staticTexts["Недавно добавлено"]
-        for _ in 0..<3 where !home.exists {
-            if app.buttons["Посмотреть демоверсию"].exists { app.buttons["Посмотреть демоверсию"].tap() }
-            _ = home.waitForExistence(timeout: 10)
-        }
-        XCTAssertTrue(home.exists)
-        app.buttons["Настройки"].tap()
-        XCTAssertTrue(app.staticTexts["Демоверсия"].waitForExistence(timeout: 30))
-        // Лист настроек ещё выезжает — нажатие может прийтись на анимацию; повторяем, как выше.
-        let address = app.textFields["https://music.example.com"]
-        for _ in 0..<3 where !address.exists {
-            if app.buttons["Подключить Navidrome"].exists { app.buttons["Подключить Navidrome"].tap() }
-            _ = address.waitForExistence(timeout: 10)
-        }
-        XCTAssertTrue(address.exists)
+        XCTAssertTrue(app.secureTextFields.firstMatch.exists)
+        app.buttons["Закрыть"].tap()
+        app.buttons["welcome.demo"].tap()
+        let settings = app.buttons["Настройки"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 12))
+        app.terminate()
+        app.launchArguments = locale
+        app.launch()
+        XCTAssertTrue(settings.waitForExistence(timeout: 12))
+        settings.tap()
+        XCTAssertTrue(app.staticTexts["Демоверсия"].waitForExistence(timeout: 8))
+        app.buttons["settings.exit-demo"].tap()
+        XCTAssertTrue(settings.waitForExistence(timeout: 8))
+        settings.tap()
+        XCTAssertTrue(app.staticTexts["Только на устройстве"].waitForExistence(timeout: 8))
     }
 
     /// Обычный вход из Release-сборки: аргумент --connect обходит форму и не проверяет путь ревьюера.
@@ -1765,8 +1848,10 @@ final class NocturneUITests: XCTestCase {
         }
         defer { removeUIInterruptionMonitor(passwordPrompt) }
         let app = XCUIApplication()
-        app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        let locale = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launchArguments = locale + ["-library.startMode", "welcome"]
         app.launch()
+        app.buttons["welcome.server"].press(forDuration: 0.15)
         let address = app.textFields["https://music.example.com"]
         XCTAssertTrue(address.waitForExistence(timeout: 20))
         address.press(forDuration: 0.15); address.typeText(server)
@@ -1780,6 +1865,11 @@ final class NocturneUITests: XCTestCase {
         // На iPadOS 27 сохранение пароля показывается удалённым системным view, а не UIAlert.
         let later = app.buttons.matching(NSPredicate(format: "label IN %@", ["Not Now", "Not now", "Не сейчас"] as NSArray)).firstMatch
         if later.waitForExistence(timeout: 10) { later.press(forDuration: 0.15) }
+        app.terminate()
+        app.launchArguments = locale
+        app.launch()
+        XCTAssertTrue(app.buttons["Settings"].waitForExistence(timeout: 15))
+        XCTAssertFalse(app.buttons["welcome.device"].exists)
         selectTab("Library", in: app)
         let album = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Parallels")).firstMatch
         XCTAssertTrue(album.waitForExistence(timeout: 45))
@@ -1802,15 +1892,75 @@ final class NocturneUITests: XCTestCase {
         attachment.name = "App Review server playback"
         attachment.lifetime = .keepAlways
         add(attachment)
-        // Удаляем только добавленный тестом локальный вход, чтобы следующие тесты начинались с формы.
-        app.buttons["Minimise player"].press(forDuration: 0.15)
-        selectTab("Home", in: app)
+        // Последнее отключение возвращает к своей музыке даже после перезапуска.
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(app.buttons["Settings"].waitForExistence(timeout: 15))
         app.buttons["Settings"].press(forDuration: 0.15)
         let disconnect = app.buttons["Disconnect current server"]
         XCTAssertTrue(disconnect.waitForExistence(timeout: 10))
         disconnect.press(forDuration: 0.15)
         app.buttons["Disconnect"].press(forDuration: 0.15)
-        XCTAssertTrue(address.waitForExistence(timeout: 15))
+        XCTAssertTrue(app.buttons["Settings"].waitForExistence(timeout: 15))
+        app.terminate()
+        app.launch()
+        app.buttons["Settings"].tap()
+        XCTAssertTrue(app.buttons["settings.connect-server"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["settings.active-server"].exists)
+    }
+
+    @MainActor func testWebSongStreamsThenPlaysSameFavoriteWithoutNetwork() async throws {
+        let run = UUID().uuidString.prefix(8).lowercased()
+        let title = "Session-" + run
+        let server = ProcessInfo.processInfo.environment["NOCTURNE_TEST_SERVER"] ?? "http://127.0.0.1:4533"
+        let path = "/web-import-fixture?page=files&run=" + run
+        let app = openBrowserFixture(path, device: true)
+        tapBrowserFixtureLink(4, in: app)
+        let play = app.buttons["web.play"]
+        XCTAssertTrue(play.waitForExistence(timeout: 12))
+        XCTAssertTrue(app.buttons["web.queue"].exists)
+        play.tap()
+        XCTAssertTrue(play.waitForNonExistence(timeout: 25), app.debugDescription)
+        app.buttons["Готово"].firstMatch.tap()
+        let mini = app.buttons["player.open"].firstMatch
+        XCTAssertTrue(mini.waitForExistence(timeout: 10))
+        mini.tap()
+        XCTAssertTrue(app.staticTexts["player.duration"].waitForExistence(timeout: 12))
+        XCTAssertEqual(app.staticTexts["player.title"].label, title)
+        XCTAssertNotEqual(app.staticTexts["player.duration"].label, "0:00")
+        app.buttons["В избранное"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Убрать из избранного"].waitForExistence(timeout: 6))
+
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(app.webViews.firstMatch.waitForExistence(timeout: 12))
+        let ready = app.textFields.matching(NSPredicate(format: "value ENDSWITH '#ready'")).firstMatch
+        XCTAssertTrue(ready.waitForExistence(timeout: 10))
+        tapBrowserFixtureLink(4, in: app)
+        let download = app.buttons["web.download"]
+        XCTAssertTrue(download.waitForExistence(timeout: 10))
+        download.tap()
+        let completed = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Скачано на ' AND label CONTAINS %@", title)).firstMatch
+        XCTAssertTrue(completed.waitForExistence(timeout: 15), app.debugDescription)
+        app.terminate()
+        var stop = URLRequest(url: URL(string: server + "/__test/offline/web-source-" + run)!)
+        stop.httpMethod = "POST"
+        _ = try await URLSession.shared.data(for: stop)
+        let (_, offline) = try await URLSession.shared.data(from: URL(string: server + "/web-source-" + run + "/" + title + ".wav")!)
+        XCTAssertEqual((offline as? HTTPURLResponse)?.statusCode, 503)
+        app.launchArguments = ["-library.startMode", "device", "-AppleLanguages", "(ru)"]
+        app.launch()
+        selectTab("Поиск", in: app)
+        let search = app.descendants(matching: .any)["search.field"].firstMatch
+        search.tap(); search.typeText(title)
+        let rows = app.buttons.matching(NSPredicate(format: "label BEGINSWITH[c] %@", title))
+        XCTAssertTrue(rows.firstMatch.waitForExistence(timeout: 10))
+        XCTAssertEqual(rows.count, 1)
+        rows.firstMatch.tap()
+        mini.tap()
+        XCTAssertTrue(app.buttons["Убрать из избранного"].waitForExistence(timeout: 10))
+        let advancing = app.staticTexts.matching(NSPredicate(format: "identifier == 'player.elapsed' AND label MATCHES '0:0[1-9]'")).firstMatch
+        XCTAssertTrue(advancing.waitForExistence(timeout: 15))
     }
 
     /// Regression: theme colours were closures isolated to the main actor and crashed when
@@ -2153,7 +2303,7 @@ final class NocturneUITests: XCTestCase {
         XCTAssertTrue(app.descendants(matching: .any)["eq.enabled"].firstMatch.waitForExistence(timeout: 10))
         app.terminate()
         group("Серверы")
-        let connect = app.buttons["Подключить Navidrome"].firstMatch
+        let connect = app.buttons["settings.connect-server"].firstMatch
         XCTAssertTrue(connect.waitForExistence(timeout: 10))
         connect.click()
         XCTAssertTrue(app.secureTextFields.firstMatch.waitForExistence(timeout: 10))

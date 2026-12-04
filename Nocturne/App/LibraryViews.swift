@@ -406,7 +406,7 @@ struct LibraryView: View {
     }
     /// Tabs that make sense right now: without a server only the phone's own music.
     private var categories: [Category] {
-        if library.client == nil && !library.isDemo { return [.device, .songs, .playlists] }
+        if library.client == nil && !library.isDemo { return [.device, .downloads, .songs, .playlists] }
         if library.isOffline { return [.device, .downloads, .albums, .songs, .playlists] }
         return Category.allCases
     }
@@ -424,8 +424,8 @@ struct LibraryView: View {
     /// Track counts on the phone-storage chips, so it's obvious where the music is.
     private func count(for item: Category) -> Int? {
         switch item {
-        case .device: LocalLibrary.shared.tracks.count
-        case .downloads: downloads.items.count
+        case .device: LocalLibrary.shared.songs.count
+        case .downloads: downloads.items.count + LocalLibrary.shared.webHistory.count
         default: nil
         }
     }
@@ -661,7 +661,14 @@ struct DownloadsList: View {
     var body: some View {
         let songs = downloads.songs
         let pending = downloads.pendingSongs
+        let web = LocalLibrary.shared.webHistory
         let pinned = library.playlists.filter { library.pinnedPlaylists.contains($0.id) }
+        if !web.isEmpty {
+            Text(String(localized: "По ссылке")).font(.headline)
+            ForEach(web, id: \.song.id) { track in
+                WebDownloadRow(track: track)
+            }
+        }
         if !pinned.isEmpty {
             ForEach(pinned) { playlist in
                 let tracks = library.playlistSongs[playlist.id] ?? []
@@ -688,7 +695,7 @@ struct DownloadsList: View {
                 }
             }
         }
-        if songs.isEmpty && pending.isEmpty && pinned.isEmpty {
+        if songs.isEmpty && pending.isEmpty && pinned.isEmpty && web.isEmpty {
             ContentUnavailableView(String(localized: "Загрузок нет"), systemImage: "arrow.down.circle",
                                    description: Text(String(localized: "Долгое нажатие на трек или меню альбома → «Скачать». Скачанное играет без сети.")))
         } else if !songs.isEmpty {

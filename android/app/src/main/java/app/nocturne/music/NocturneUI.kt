@@ -52,6 +52,7 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.layout.ContentScale
@@ -93,7 +94,7 @@ internal fun NocturneBrandIcon(modifier: Modifier) {
 internal val LocalCoverFiles = staticCompositionLocalOf<Map<String, String>> { emptyMap() }
 
 @OptIn(ExperimentalMaterial3Api::class)
-@Composable internal fun NocturneApp(vm: MusicViewModel) {
+@Composable internal fun NocturneApp(vm: MusicViewModel, finishShare: (cancelled: Boolean) -> Unit) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var settingsOpen by rememberSaveable { mutableStateOf(false) }
     var fullPlayer by rememberSaveable { mutableStateOf(false) }
@@ -103,7 +104,10 @@ internal val LocalCoverFiles = staticCompositionLocalOf<Map<String, String>> { e
     val accent = MaterialTheme.colorScheme.primary
 
     if (vm.client == null && !vm.demo && !vm.onDeviceOnly) {
-        Surface(color = Background, modifier = Modifier.fillMaxSize()) { ConnectionScreen(vm) {} }
+        Surface(color = Background, modifier = Modifier.fillMaxSize()) {
+            if (vm.checkingFirstLaunch) Box(contentAlignment = Alignment.Center) { Loading() }
+            else WelcomeScreen(vm)
+        }
     } else {
         BackHandler(vm.detail != null) { vm.closeDetail() }
         val titles = if (vm.onDeviceOnly) listOf(tr("На телефоне"), tr("Медиатека"), tr("Поиск")) else listOf(tr("Главная"), tr("Медиатека"), tr("Поиск"))
@@ -179,7 +183,7 @@ internal val LocalCoverFiles = staticCompositionLocalOf<Map<String, String>> { e
                             else key(detail.kind, detail.id) { DetailScreen(vm, detail) }
                         } else screenState.SaveableStateProvider(tab) {
                             when (tab) {
-                                0 -> HomeScreen(vm, openQueue, openLibrary = { showLibraryAlbums = true; selectTab(1) }) { settingsOpen = true }
+                                0 -> HomeScreen(vm, openQueue, openLibrary = { showLibraryAlbums = true; selectTab(1) })
                                 1 -> LibraryScreen(vm, showLibraryAlbums) { showLibraryAlbums = false }
                                 else -> SearchScreen(vm)
                             }
@@ -194,6 +198,13 @@ internal val LocalCoverFiles = staticCompositionLocalOf<Map<String, String>> { e
     if (fullPlayer && vm.playback.current != null) Dialog(onDismissRequest = { fullPlayer = false }, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         SystemBarIcons()
         Surface(Modifier.fillMaxSize(), color = Background) { PlayerScreen(vm, startWithQueue, openAlbum = { album -> fullPlayer = false; vm.finishSourceFocus(); vm.openAlbum(album) }, openSource = { fullPlayer = false; tab = 1; vm.openPlaybackSource() }, close = { fullPlayer = false }) }
+    }
+    if (vm.connectionFormOpen) Dialog(onDismissRequest = vm::closeConnect, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        SystemBarIcons()
+        Surface(Modifier.fillMaxSize(), color = Background) { ConnectionScreen(vm) { settingsOpen = false; tab = 0 } }
+    }
+    vm.sharedAudioLink?.takeIf { !vm.connectionFormOpen && (vm.onDeviceOnly || vm.client != null || vm.demo) }?.let { link ->
+        key(link) { WebLinkDialog(vm, preset = link, completed = { finishShare(false) }, close = { finishShare(true) }) }
     }
     vm.error?.let { message ->
         AlertDialog(
@@ -211,33 +222,46 @@ internal val LocalCoverFiles = staticCompositionLocalOf<Map<String, String>> { e
     }
 }
 
-@Composable private fun ConnectionScreen(vm: MusicViewModel, done: () -> Unit) {
-    var server by remember { mutableStateOf(vm.client?.credentials?.server?.toString().orEmpty()) }
-    var username by remember { mutableStateOf(vm.client?.credentials?.username.orEmpty()) }
-    var password by remember { mutableStateOf("") }
-    Column(
-        Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).imePadding().padding(24.dp).statusBarsPadding(),
-        verticalArrangement = Arrangement.spacedBy(18.dp),
-    ) {
-        NocturneBrandIcon(Modifier.padding(top = 16.dp).size(64.dp))
-        Text("Nocturne Player", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
-        OutlinedButton(onClick = { vm.useOnDevice(); done() }, enabled = !vm.connecting, modifier = Modifier.fillMaxWidth()) {
-            Text(tr("Слушать музыку с телефона — без сервера"))
+@Composable private fun WelcomeScreen(vm: MusicViewModel) {
+    Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing), contentAlignment = Alignment.Center) {
+        Column(Modifier.widthIn(max = 480.dp).fillMaxWidth().verticalScroll(rememberScrollState()).padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            NocturneBrandIcon(Modifier.size(60.dp))
+            Text("Nocturne Player", Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineLarge, fontFamily = ListeningMono)
+            Text(tr("Слушай музыку с устройства или по прямой ссылке."), style = MaterialTheme.typography.bodyLarge, color = Muted)
+            Button(onClick = vm::useOnDevice, modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp), shape = rounded(16)) {
+                Text(tr("Начать без сервера"))
+            }
+            Text(tr("Свои файлы можно добавить сразу, а сервер — позже в настройках."), style = MaterialTheme.typography.bodyMedium, color = Muted)
+            OutlinedButton(onClick = vm::showConnect, modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp), shape = rounded(16)) {
+                Text(tr("Подключить свой сервер"))
+            }
+            TextButton(onClick = vm::useDemo, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text(tr("Посмотреть демоверсию")) }
         }
-        Text(tr("Подключить Navidrome"), style = MaterialTheme.typography.titleLarge)
-        OutlinedTextField(server, { server = it }, label = { Text(tr("Адрес сервера")) }, placeholder = { Text("https://music.example.com") }, modifier = Modifier.fillMaxWidth(), singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri))
-        OutlinedTextField(username, { username = it }, label = { Text(tr("Логин")) }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-        OutlinedTextField(password, { password = it }, label = { Text(tr("Пароль Navidrome")) }, modifier = Modifier.fillMaxWidth(), singleLine = true, visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
-        Button(
-            onClick = { vm.connect(server, username, password) { password = ""; done() } },
-            enabled = !vm.connecting && server.isNotBlank() && username.isNotBlank() && password.isNotEmpty(),
-            modifier = Modifier.fillMaxWidth().height(54.dp), shape = rounded(16),
-        ) {
-            if (vm.connecting) CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp) else Text(tr("Подключиться"), fontWeight = FontWeight.SemiBold)
-        }
-        Text(tr("Данные входа зашифрованы ключом из Android Keystore и исключены из резервной копии."), color = Muted, style = MaterialTheme.typography.bodySmall)
-        if (vm.client == null) TextButton(onClick = { vm.useDemo(); done() }, enabled = !vm.connecting, modifier = Modifier.fillMaxWidth()) { Text(tr("Посмотреть демоверсию")) }
+    }
+}
 
+@Composable private fun ConnectionScreen(vm: MusicViewModel, connected: () -> Unit) {
+    var server by rememberSaveable { mutableStateOf(vm.client?.credentials?.server?.toString().orEmpty()) }
+    var username by rememberSaveable { mutableStateOf(vm.client?.credentials?.username.orEmpty()) }
+    var password by remember { mutableStateOf("") }
+    Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).imePadding(), contentAlignment = Alignment.TopCenter) {
+        Column(Modifier.widthIn(max = 480.dp).fillMaxWidth().verticalScroll(rememberScrollState()).padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            TextButton(onClick = vm::closeConnect, enabled = !vm.connecting) {
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, null); Spacer(Modifier.width(6.dp)); Text(tr("Назад"))
+            }
+            Text(tr("Подключить свой сервер"), Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineMedium)
+            Text(tr("Введи адрес и данные входа от своей медиатеки Navidrome или Subsonic."), color = Muted, style = MaterialTheme.typography.bodyLarge)
+            OutlinedTextField(server, { server = it }, label = { Text(tr("Адрес сервера")) }, placeholder = { Text("https://music.example.com") }, modifier = Modifier.fillMaxWidth(), singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next))
+            OutlinedTextField(username, { username = it }, label = { Text(tr("Логин")) }, modifier = Modifier.fillMaxWidth(), singleLine = true, keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next))
+            val ready = !vm.connecting && server.isNotBlank() && username.isNotBlank() && password.isNotEmpty()
+            val submit = { if (ready) vm.connect(server.trim(), username.trim(), password) { password = ""; connected() } }
+            OutlinedTextField(password, { password = it }, label = { Text(tr("Пароль")) }, modifier = Modifier.fillMaxWidth(), singleLine = true, visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done), keyboardActions = KeyboardActions(onDone = { submit() }))
+            Button(onClick = submit, enabled = ready, modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp), shape = rounded(16)) {
+                if (vm.connecting) CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp) else Text(tr("Подключиться"), fontWeight = FontWeight.SemiBold)
+            }
+        }
     }
 }
 
@@ -310,8 +334,11 @@ internal val LocalCoverFiles = staticCompositionLocalOf<Map<String, String>> { e
     }
 }
 
-@Composable private fun HomeScreen(vm: MusicViewModel, openQueue: () -> Unit, openLibrary: () -> Unit, settings: () -> Unit) {
-    val onDisk = remember(vm.local, vm.downloaded) { vm.local + vm.downloaded }
+@Composable private fun HomeScreen(vm: MusicViewModel, openQueue: () -> Unit, openLibrary: () -> Unit) {
+    val onDisk = remember(vm.local, vm.downloaded, vm.offline, vm.webEntries) {
+        val device = if (vm.offline) vm.local.filter { it.id !in vm.webEntries || vm.isDownloaded(it) } else vm.local
+        device + vm.downloaded
+    }
     if (vm.onDeviceOnly || vm.offline) {
         LazyColumn(contentPadding = PaddingValues(24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             item { OfflineBanner(vm) }
@@ -389,7 +416,7 @@ internal val LocalCoverFiles = staticCompositionLocalOf<Map<String, String>> { e
             itemsIndexed(vm.starred.take(4), key = { _, song -> "starred-" + song.id }) { index, song -> SongRow(song, vm) { vm.play(vm.starred, index) } }
         }
         if (vm.demo) item {
-            TextButton(onClick = settings) { Text(tr("Демоверсия · Подключить Navidrome")) }
+            TextButton(onClick = vm::useOnDevice) { Text(tr("Перейти к своей музыке")) }
         }
         if (vm.loading) item { Loading() }
         if (!vm.loading && vm.albums.isEmpty()) item { EmptyState(tr("Здесь пока тихо"), tr("Добавь музыку в Navidrome и обнови медиатеку.")) }
@@ -481,7 +508,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.recentSection(vm: Mus
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable private fun LibraryScreen(vm: MusicViewModel, showAlbums: Boolean, handled: () -> Unit) {
     val categories = when {
-        vm.onDeviceOnly -> listOf("На телефоне", "Альбомы", "Артисты", "Плейлисты", "Избранное")
+        vm.onDeviceOnly -> listOf("На телефоне", "Загрузки", "Альбомы", "Артисты", "Плейлисты", "Избранное")
         vm.offline -> listOf("Загрузки", "На телефоне", "Альбомы", "Плейлисты", "Избранное")
         else -> listOf("Альбомы", "Артисты", "Плейлисты", "Избранное", "На телефоне", "Загрузки")
     }
@@ -506,7 +533,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.recentSection(vm: Mus
                     categories.forEach { title ->
                         val badge = when (title) {
                             "На телефоне" -> vm.local.size
-                            "Загрузки" -> vm.downloaded.size
+                            "Загрузки" -> vm.downloaded.size + vm.webEntries.values.count { it.status == WebTracks.Status.saved }
                             else -> 0
                         }
                         FilterChip(
@@ -582,7 +609,22 @@ private fun androidx.compose.foundation.lazy.LazyListScope.localSection(vm: Musi
 }
 
 private fun androidx.compose.foundation.lazy.LazyListScope.downloadsSection(vm: MusicViewModel) {
-    item { Text(tr("Треки с сервера, сохранённые для прослушивания без сети."), color = Muted, style = MaterialTheme.typography.bodyMedium) }
+    val history = vm.webEntries.values.filter { it.status != WebTracks.Status.online }.sortedByDescending { it.changedAt }
+    if (history.isNotEmpty()) {
+        item { SectionTitle(tr("Загрузки по ссылке")) }
+        items(history, key = { it.link.id }) { entry ->
+            Column {
+                Text(entry.title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text("${entry.link.host} · ${vm.webStatus(entry)}", style = MaterialTheme.typography.bodyMedium, color = Muted)
+                when (entry.status) {
+                    WebTracks.Status.failed, WebTracks.Status.removed -> TextButton(onClick = { vm.downloadWeb(entry.link) }) { Text(tr("Повторить")) }
+                    WebTracks.Status.saved -> TextButton(onClick = { vm.play(listOf(entry.song)) }) { Text(tr("Слушать")) }
+                    else -> Unit
+                }
+            }
+        }
+        if (vm.downloaded.isNotEmpty() || vm.downloadJobs.isNotEmpty()) item { SectionTitle(tr("С сервера")) }
+    }
     items(vm.pinSnapshots, key = { "pin-" + it.playlist.id }) { pin ->
         val ready = pin.songs.count(vm::isDownloaded)
         MusicRow(pin.playlist.name, tr("Готово {ready} из {total}", "ready" to ready, "total" to pin.songs.size),
@@ -601,7 +643,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.downloadsSection(vm: 
         }
     }
     if (vm.downloaded.isEmpty()) {
-        if (vm.pinSnapshots.isEmpty() && vm.downloadJobs.isEmpty()) item { EmptyState(tr("Загрузок пока нет"), tr("Открой альбом и нажми «Скачать», чтобы слушать без сети.")) }
+        if (history.isEmpty() && vm.pinSnapshots.isEmpty() && vm.downloadJobs.isEmpty()) item { EmptyState(tr("Загрузок пока нет"), tr("Нажми «Скачать» при добавлении аудиоссылки или в медиатеке сервера.")) }
     } else {
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -613,22 +655,48 @@ private fun androidx.compose.foundation.lazy.LazyListScope.downloadsSection(vm: 
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable private fun LocalControls(vm: MusicViewModel) {
     val files = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris: List<Uri> -> vm.importMusic(uris) }
     val folder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? -> uri?.let { vm.importMusic(listOf(it)) } }
+    var linkOpen by rememberSaveable { mutableStateOf(false) }
+    if (linkOpen) WebLinkDialog(vm, close = { linkOpen = false })
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Button(onClick = { files.launch(arrayOf("audio/*")) }, enabled = !vm.importing) {
                 Icon(Icons.Rounded.LibraryAdd, null); Spacer(Modifier.width(6.dp)); Text(tr("Файлы"))
             }
             OutlinedButton(onClick = { folder.launch(null) }, enabled = !vm.importing) { Text(tr("Папка")) }
             OutlinedButton(onClick = vm::rescan, enabled = !vm.importing) { Text(tr("Обновить")) }
         }
+        OutlinedButton(onClick = { linkOpen = true }) { Icon(Icons.Rounded.Link, null); Spacer(Modifier.width(6.dp)); Text(tr("Добавить по ссылке")) }
         if (vm.importing) Text(tr("Добавляю музыку…"), color = Muted, style = MaterialTheme.typography.bodySmall)
         if (vm.importFailures.isNotEmpty()) TextButton(onClick = { vm.importMusic(vm.importFailures) }, enabled = !vm.importing) {
             Text(tr("Повторить импорт: {n}", "n" to vm.importFailures.size))
         }
     }
+}
+
+@Composable private fun WebLinkDialog(vm: MusicViewModel, close: () -> Unit, preset: String = "", completed: () -> Unit = close) {
+    var url by remember(preset) { mutableStateOf(preset) }
+    val ready = url.isNotBlank() && !vm.checkingWebLink
+    AlertDialog(
+        onDismissRequest = { if (!vm.checkingWebLink) close() },
+        title = { Text(tr("Добавить по ссылке")) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(tr("Вставь прямую ссылку на аудиофайл. Его можно слушать онлайн или скачать для прослушивания без интернета."))
+                OutlinedTextField(url, { url = it }, modifier = Modifier.fillMaxWidth(), singleLine = true,
+                    label = { Text(tr("Аудиоссылка")) }, placeholder = { Text("https://…/music.mp3") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri))
+                Button(onClick = { vm.addWebLink(url, MusicViewModel.WebAction.play, completed) }, enabled = ready, modifier = Modifier.fillMaxWidth()) { Text(tr("Слушать")) }
+                OutlinedButton(onClick = { vm.addWebLink(url, MusicViewModel.WebAction.queue, completed) }, enabled = ready, modifier = Modifier.fillMaxWidth()) { Text(tr("В конец очереди")) }
+                OutlinedButton(onClick = { vm.addWebLink(url, MusicViewModel.WebAction.download, completed) }, enabled = ready, modifier = Modifier.fillMaxWidth()) { Text(tr("Скачать")) }
+                if (vm.checkingWebLink) LinearProgressIndicator(Modifier.fillMaxWidth())
+            }
+        },
+        confirmButton = { TextButton(onClick = close, enabled = !vm.checkingWebLink) { Text(tr("Отмена")) } },
+    )
 }
 
 @Composable private fun AlbumRow(album: Album, vm: MusicViewModel) =
@@ -866,7 +934,9 @@ private fun androidx.compose.foundation.lazy.LazyListScope.downloadsSection(vm: 
         }
         Column(Modifier.weight(1f).padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(song.title, fontFamily = ListeningMono, color = if (current) accent else Ink, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
-            Text(tr(song.artist), color = Muted, maxLines = 1, style = MaterialTheme.typography.bodySmall)
+            val artist = tr(song.artist)
+            Text(if (song.id in vm.webEntries && !vm.isDownloaded(song)) "$artist · ${tr("Онлайн")}" else artist,
+                color = Muted, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
         }
         if (vm.isDownloaded(song)) Icon(Icons.Rounded.DownloadDone, tr("Скачано"), tint = Muted, modifier = Modifier.size(18.dp))
         Text(timeLabel(((vm.displayDuration(song) ?: 0.0) * 1000).toLong()), color = Muted, style = MaterialTheme.typography.bodySmall)
@@ -886,13 +956,17 @@ private fun androidx.compose.foundation.lazy.LazyListScope.downloadsSection(vm: 
                     if (vm.isAutomatic(song)) DropdownMenuItem(text = { Text(tr("Сохранить для офлайна")) }, onClick = { menu = false; vm.download(listOf(song)) })
                     if (!vm.isDownloaded(song)) DropdownMenuItem(text = { Text(tr("Скачать")) }, onClick = { menu = false; vm.download(listOf(song)) })
                 }
+                vm.webEntries[song.id]?.let { entry ->
+                    if (entry.status in setOf(WebTracks.Status.online, WebTracks.Status.removed, WebTracks.Status.failed))
+                        DropdownMenuItem(text = { Text(tr("Скачать")) }, onClick = { menu = false; vm.downloadWeb(entry.link) })
+                }
                 if (vm.canSave(song)) {
                     DropdownMenuItem(text = { Text(tr("Добавить в плейлист")) }, onClick = { menu = false; playlistPicker = true })
                     DropdownMenuItem(text = { Text(tr(if (vm.isStarred(song)) "Убрать из избранного" else "В избранное")) },
                         onClick = { menu = false; vm.toggleStar(song) })
                 }
                 if (vm.isDownloaded(song)) DropdownMenuItem(text = { Text(tr("Удалить загрузку")) }, enabled = vm.repairingSongID != song.id, onClick = { menu = false; vm.removeDownload(song) })
-                if (isLocalId(song.id)) DropdownMenuItem(text = { Text(tr("Удалить с телефона")) }, onClick = { menu = false; vm.removeLocal(song) })
+                if (isLocalId(song.id)) DropdownMenuItem(text = { Text(tr(if (song.id in vm.webEntries) "Удалить ссылку из медиатеки" else "Удалить с телефона")) }, onClick = { menu = false; vm.removeLocal(song) })
             }
         }
     }
@@ -1572,7 +1646,7 @@ private fun coverSource(id: String?, client: NavidromeClient?, saved: Map<String
         }
     }
     fun percent(value: Float?) = value?.let { java.text.NumberFormat.getPercentInstance(appLocale()).format(it) } ?: "—"
-    val source = when (vm.trackSource(song)) { SourceKind.local -> tr("Локальный файл"); SourceKind.download -> tr("Скачанная копия"); else -> tr("Сервер") }
+    val source = when (vm.trackSource(song)) { SourceKind.local -> tr("Локальный файл"); SourceKind.download -> tr("Скачанная копия"); else -> tr(if (song.id in vm.webEntries) "Аудиоссылка" else "Сервер") }
     val rows = listOf(
         tr("Название") to song.title, tr("Исполнитель") to tr(song.artist), tr("Источник") to source,
         tr("Длительность в каталоге") to (song.duration?.let { timeLabel((it * 1000).toLong()) } ?: "—"),

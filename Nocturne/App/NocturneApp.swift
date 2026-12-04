@@ -43,7 +43,7 @@ struct RootView: View {
     var body: some View {
         @Bindable var player = player
         Group {
-            if library.isConnected || library.isDemo || library.onDeviceOnly {
+            if library.startMode != .welcome {
                 VStack(spacing: 0) {
                     if library.isOffline { offlineHeader }
                     if let remote = player.remoteQueue { RemoteQueueBanner(remote: remote) }
@@ -61,9 +61,9 @@ struct RootView: View {
                 .task { if !library.isLoading { await library.refresh() } }
                 .animation(.default, value: player.network.isOnline)
                 .animation(.default, value: player.remoteQueue?.changed)
-            } else { ConnectionView(isInitial: true) }
+            } else { WelcomeView() }
         }
-        .task(id: library.client?.credentials.account) {
+        .task(id: library.client?.credentials.account ?? library.startMode.rawValue) {
             downloads.use(library.client)
             if downloads.network == nil { downloads.network = player.network }
             // Files on the phone first, then offline copies of server tracks.
@@ -392,12 +392,12 @@ struct MacLibraryShell: View {
                     navigationButton(.search, String(localized: "Поиск"), "magnifyingglass", id: "search")
                         .keyboardShortcut("f", modifiers: .command)
                     navigationButton(.library(.device), String(localized: "На компьютере"), "desktopcomputer", id: "device")
+                    navigationButton(.library(.downloads), String(localized: "Загрузки"), "arrow.down.circle", id: "downloads")
                     if library.onDeviceOnly {
                         navigationButton(.library(.playlists), String(localized: "Плейлисты"), "music.note.list", id: "playlists")
                         navigationButton(.library(.songs), String(localized: "Избранное"), "heart", id: "favorites")
                     }
                     if library.client != nil || library.isDemo {
-                        navigationButton(.library(.downloads), String(localized: "Загрузки"), "arrow.down.circle", id: "downloads")
                         if !library.isOffline || !library.albums.isEmpty {
                             navigationButton(.library(.albums), String(localized: "Альбомы"), "square.stack", id: "albums")
                         }
@@ -460,94 +460,106 @@ struct MacLibraryShell: View {
 }
 #endif
 
-struct ConnectionView: View {
-    let isInitial: Bool
-    /// Adding another server: empty form, no "disconnect" button.
-    var adding = false
+private struct WelcomeView: View {
     @Environment(LibraryStore.self) private var library
     @Environment(PlayerStore.self) private var player
+    @Environment(DownloadStore.self) private var downloads
+    @State private var showServer = false
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 22) {
+                NocturneBrandIcon(size: 64).accessibilityHidden(true)
+                Text(verbatim: "Nocturne Player")
+                    .font(Theme.listeningMono(.largeTitle, weight: .bold)).fontDesign(nil)
+                    .accessibilityAddTraits(.isHeader)
+                Text(String(localized: "Слушай музыку с устройства или по прямой ссылке. Если у тебя есть свой музыкальный сервер, его можно подключить сейчас или позже в настройках."))
+                    .font(.body).foregroundStyle(Theme.secondary)
+                VStack(spacing: 12) {
+                    Button { library.useOnDevice() } label: {
+                        actionLabel(String(localized: "Начать без сервера"), icon: "music.note")
+                    }
+                    .buttonStyle(.borderedProminent).foregroundStyle(Theme.onAccent)
+                    .accessibilityIdentifier("welcome.device")
+                    Button { showServer = true } label: {
+                        actionLabel(String(localized: "Подключить сервер"), icon: "server.rack")
+                    }
+                    .buttonStyle(.bordered).accessibilityIdentifier("welcome.server")
+                    Button { library.useDemo() } label: {
+                        Text(String(localized: "Посмотреть демоверсию"))
+                            .font(.body).frame(maxWidth: .infinity, minHeight: 44)
+                    }.buttonStyle(.plain).foregroundStyle(Theme.accent).accessibilityIdentifier("welcome.demo")
+                }
+            }
+            .padding(24).frame(maxWidth: 520, alignment: .leading).frame(maxWidth: .infinity)
+        }
+        .background(Theme.background)
+        .sheet(isPresented: $showServer) {
+            NavigationStack { ConnectionView() }.appStores(library, player, downloads)
+        }
+    }
+
+    private func actionLabel(_ title: String, icon: String) -> some View {
+        Label(title, systemImage: icon)
+            .font(.headline).frame(maxWidth: .infinity, minHeight: 44)
+    }
+}
+
+struct ConnectionView: View {
+    @Environment(LibraryStore.self) private var library
     @Environment(\.dismiss) private var dismiss
     @State private var server = ""
     @State private var username = ""
     @State private var password = ""
     @State private var busy = false
     @State private var error: String?
+
     var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 28) {
-                    if isInitial {
-                        NocturneBrandIcon(size: 86).padding(.top, 35)
-                        VStack(alignment: .leading, spacing: 12) {
-                            Text(String(localized: "Твоя музыка.\nТвоё пространство.")).font(.system(size: 34, weight: .bold, design: .rounded))
-                            Text(String(localized: "Слушай файлы с устройства или подключи свою медиатеку Navidrome."))
-                                .foregroundStyle(Theme.secondary).font(.body)
-                        }
-                    } else {
-                        Text(String(localized: "Подключить Navidrome"))
-                            .font(Theme.listeningMono(.title, weight: .semibold)).fontDesign(nil)
-                            .accessibilityAddTraits(.isHeader)
-                    }
-                    if !adding && !library.isConnected {
-                        Button {
-                            player.stop(); library.useOnDevice(); closeIfPresented()
-                            AddMusicCoordinator.shared.request = .files
-                        } label: {
-                            Label(String(localized: "Открыть файлы с устройства"), systemImage: "folder")
-                                .frame(maxWidth: .infinity, minHeight: 48)
-                        }.buttonStyle(.bordered).disabled(busy)
-                        Button {
-                            Log.library.notice("Demo entry requested")
-                            player.stop(); library.useDemo(); closeIfPresented()
-                        } label: {
-                            Text(String(localized: "Посмотреть демоверсию"))
-                                .frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
-                        }.buttonStyle(.plain).foregroundStyle(Theme.accent).disabled(busy)
-                    }
-                    VStack(spacing: 16) {
-                        field(String(localized: "Адрес сервера")) { TextField("https://music.example.com", text: $server).keyboardType(.URL).textContentType(.URL) }
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                Text(String(localized: "Введи адрес и данные для входа в свою медиатеку Navidrome или Subsonic."))
+                    .font(.body).foregroundStyle(Theme.secondary)
+                VStack(alignment: .leading, spacing: 16) {
+                    field(String(localized: "Адрес сервера")) { TextField("https://music.example.com", text: $server).keyboardType(.URL).textContentType(.URL) }
+                    if server.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("http://") {
                         Text(String(localized: "HTTP без шифрования разрешён только для адресов домашней сети: 192.168.x.x, 10.x.x.x, *.local."))
                             .font(.footnote).foregroundStyle(Theme.secondary)
-                        field(String(localized: "Логин")) { TextField(String(localized: "Имя пользователя"), text: $username).textContentType(.username) }
-                        field(String(localized: "Пароль")) { SecureField(String(localized: "Пароль Navidrome"), text: $password).textContentType(.password) }
-                    }.textInputAutocapitalization(.never).autocorrectionDisabled()
-                    if let error { Text(error).font(.callout).foregroundStyle(.red) }
-                    Button {
-                        busy = true; error = nil
-                        Task {
-                            do {
-                                try await library.connect(server: server, username: username, password: password)
-                                password = ""; closeIfPresented()
-                            } catch { self.error = LibraryStore.message(error) }
-                            busy = false
-                        }
-                    } label: {
-                        HStack { Spacer(); if busy { ProgressView().tint(Theme.onAccent) } else { Text(String(localized: "Подключиться")).fontWeight(.semibold); Image(systemName: "arrow.right") }; Spacer() }
-                            .padding(18).background(Theme.accent, in: RoundedRectangle(cornerRadius: Theme.radius(18))).foregroundStyle(Theme.onAccent)
-                    }.disabled(busy || server.isEmpty || username.isEmpty || password.isEmpty)
-                    Label(String(localized: "Пароль хранится в Связке ключей на этом устройстве."), systemImage: "lock.shield")
-                        .font(.caption).foregroundStyle(Theme.secondary)
-                    if !adding && library.isConnected {
-                        Button(String(localized: "Отключить сервер"), role: .destructive) {
-                            do { try library.disconnect(); player.stop(); closeIfPresented() }
-                            catch { self.error = LibraryStore.message(error) }
-                        }.disabled(busy)
                     }
-                }.frame(maxWidth: 520, alignment: .leading).padding(24).frame(maxWidth: .infinity)
-            }.background(Theme.background)
-                .toolbar { if !isInitial { ToolbarItem(placement: .topBarTrailing) { Button(String(localized: "Закрыть")) { dismiss() }.disabled(busy) } } }
-                .interactiveDismissDisabled(busy)
-                .onAppear {
-                    guard !adding else { return }
-                    server = library.client?.credentials.server.absoluteString ?? ""
-                    username = library.client?.credentials.username ?? ""
-                }
+                    field(String(localized: "Логин")) { TextField(String(localized: "Имя пользователя"), text: $username).textContentType(.username) }
+                    field(String(localized: "Пароль")) { SecureField(String(localized: "Пароль Navidrome"), text: $password).textContentType(.password) }
+                }.textInputAutocapitalization(.never).autocorrectionDisabled()
+                if let error { Text(error).font(.callout).foregroundStyle(.red) }
+                Button {
+                    busy = true; error = nil
+                    Task {
+                        do {
+                            try await library.connect(server: server, username: username, password: password)
+                            password = ""
+                            dismiss()
+                        } catch { self.error = LibraryStore.message(error) }
+                        busy = false
+                    }
+                } label: {
+                    HStack {
+                        if busy { ProgressView().tint(Theme.onAccent) }
+                        else { Text(String(localized: "Подключиться")).fontWeight(.semibold) }
+                    }.frame(maxWidth: .infinity, minHeight: 44)
+                }.buttonStyle(.borderedProminent).foregroundStyle(Theme.onAccent)
+                    .disabled(busy || server.isEmpty || username.isEmpty || password.isEmpty)
+                Label(String(localized: "Пароль хранится в Связке ключей на этом устройстве."), systemImage: "lock.shield")
+                    .font(.footnote).foregroundStyle(Theme.secondary)
+            }.padding(24).frame(maxWidth: 520, alignment: .leading).frame(maxWidth: .infinity)
         }
+        .background(Theme.background)
+        .navigationTitle(String(localized: "Подключить сервер")).navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button(String(localized: "Закрыть")) { dismiss() }.disabled(busy)
+            }
+        }
+        .interactiveDismissDisabled(busy)
     }
-    private func closeIfPresented() {
-        // На первом входе RootView сам меняет экран. dismiss относится только к форме в sheet.
-        if !isInitial { dismiss() }
-    }
+
     private func field<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(title).font(Theme.listeningMono(.footnote, weight: .semibold)).fontDesign(nil).foregroundStyle(Theme.secondary)

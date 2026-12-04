@@ -1,62 +1,73 @@
-import { useState } from 'react'
-import { store, useStore } from '../state/store'
+import { useEffect, useRef, useState } from 'react'
+import { store } from '../state/store'
 import { t } from '../i18n'
 
-export function Connect() {
-  const { error } = useStore()
+export function ServerForm({ onBack }: { onBack: () => void }) {
   const [server, setServer] = useState('')
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string>()
+  const request = useRef<AbortController | null>(null)
+  useEffect(() => () => request.current?.abort(), [])
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault()
+    if (busy) return
+    const controller = new AbortController()
+    request.current = controller
     setBusy(true)
-    await store.connect(server, username, password)
-    setBusy(false)
+    setError(undefined)
+    const problem = await store.connect(server.trim(), username.trim(), password, controller.signal)
+    if (!controller.signal.aborted) { setError(problem); setBusy(false) }
   }
 
-  const field = 'field'
-
   return (
-    <div className="flex h-full items-center justify-center p-8">
-      <form onSubmit={submit} className="card flyout w-full max-w-md space-y-5 p-8">
-        <div className="space-y-2">
-          <h1 className="page-title">Nocturne Player</h1>
-          <button type="button" onClick={() => void store.useOnDevice()} className="btn w-full">
-            {t('Слушать музыку с компьютера — без сервера')}
-          </button>
-        </div>
-        <h2 className="section-title">{t('Подключить Navidrome')}</h2>
-
-        <label className="block space-y-1.5">
-          <span className="text-xs text-secondary">{t('Адрес сервера')}</span>
-          <input className={field} value={server} onChange={(e) => setServer(e.target.value)} placeholder="https://music.example.com" autoFocus />
-        </label>
-        {server.trim().startsWith('http://') && <p className="text-xs text-secondary">{t('HTTP без шифрования разрешён только для домашней сети: 192.168.x.x, 10.x.x.x, *.local.')}</p>}
-
-        <label className="block space-y-1.5">
-          <span className="text-xs text-secondary">{t('Логин')}</span>
-          <input className={field} value={username} onChange={(e) => setUsername(e.target.value)} placeholder={t('Имя пользователя')} />
-        </label>
-
-        <label className="block space-y-1.5">
-          <span className="text-xs text-secondary">{t('Пароль')}</span>
-          <input className={field} type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder={t('Пароль Navidrome')} />
-        </label>
-
-        {error && <p className="text-sm text-red-400">{error}</p>}
-
-        <button
-          type="submit"
-          disabled={busy || !server || !username || !password}
-          className="btn btn-accent w-full"
-        >
+    <form onSubmit={submit} onKeyDown={event => {
+      if (event.key === 'Escape') { event.stopPropagation(); onBack() }
+    }} className="card flyout w-full max-w-md space-y-4 p-6" aria-labelledby="server-form-title">
+      <h2 id="server-form-title" className="section-title">{t('Подключить сервер')}</h2>
+      <p className="text-sm text-secondary">{t('Введите данные своего музыкального сервера Navidrome или Subsonic.')}</p>
+      <label className="block space-y-1.5">
+        <span className="text-sm">{t('Адрес сервера')}</span>
+        <input className="field" value={server} onChange={(e) => setServer(e.target.value)} placeholder="https://music.example.com" autoComplete="url" autoFocus required />
+      </label>
+      {server.trim().startsWith('http://') && <p className="text-sm text-secondary">{t('HTTP без шифрования разрешён только для домашней сети: 192.168.x.x, 10.x.x.x, *.local.')}</p>}
+      <label className="block space-y-1.5">
+        <span className="text-sm">{t('Логин')}</span>
+        <input className="field" value={username} onChange={(e) => setUsername(e.target.value)} autoComplete="username" required />
+      </label>
+      <label className="block space-y-1.5">
+        <span className="text-sm">{t('Пароль')}</span>
+        <input className="field" type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" required />
+      </label>
+      {error && <p role="alert" className="text-sm text-red-400">{error}</p>}
+      <div className="flex gap-2">
+        <button type="button" className="btn" onClick={onBack}>{t('Назад')}</button>
+        <button type="submit" disabled={busy || !server.trim() || !username.trim() || !password} className="btn btn-accent flex-1">
           {busy ? t('Подключаюсь…') : t('Подключиться')}
         </button>
-        <p className="text-center text-xs text-secondary">{t('Пароль хранится в системном хранилище этого компьютера.')}</p>
+      </div>
+    </form>
+  )
+}
 
-      </form>
-    </div>
+export function Connect() {
+  const [addingServer, setAddingServer] = useState(false)
+  const connectButton = useRef<HTMLButtonElement>(null)
+  return (
+    <main className="flex h-full overflow-auto p-5">
+      <div className="m-auto w-full max-w-md">
+        {addingServer ? <ServerForm onBack={() => { setAddingServer(false); requestAnimationFrame(() => connectButton.current?.focus()) }} /> : (
+          <section aria-labelledby="welcome-title" className="card flyout space-y-5 p-7">
+            <h1 id="welcome-title" className="page-title">Nocturne Player</h1>
+            <p className="text-secondary">{t('Слушайте музыку с компьютера или по прямой ссылке. Учётная запись не нужна.')}</p>
+            <button type="button" className="btn btn-accent w-full" onClick={() => void store.useOnDevice()}>{t('Начать без сервера')}</button>
+            <button ref={connectButton} type="button" className="btn w-full" onClick={() => setAddingServer(true)}>{t('Подключить сервер')}</button>
+            <p className="text-sm text-secondary">{t('Если у вас есть музыкальный сервер, его можно подключить сейчас или позже в настройках.')}</p>
+          </section>
+        )}
+      </div>
+    </main>
   )
 }

@@ -29,6 +29,24 @@ struct SongActions: View {
         Button { onCommand?(); player.playNext(songs, client: library.client) } label: { Label(String(localized: "Играть следующим"), systemImage: "text.line.first.and.arrowtriangle.forward") }
         Button { onCommand?(); player.addToQueue(songs, client: library.client) } label: { Label(String(localized: "В конец очереди"), systemImage: "text.append") }
         if onDevice {
+            let links = songs.compactMap { song -> WebAudioAddress? in
+                guard LocalLibrary.shared.url(for: song.id) == nil else { return nil }
+                return LocalLibrary.shared.tracks[song.id]?.web?.address
+            }
+            if !links.isEmpty {
+                Button {
+                    onCommand?()
+                    for link in links { WebImport.download(link, player: player) }
+                } label: { Label(String(localized: "Сохранить для офлайна"), systemImage: "arrow.down.circle") }
+            }
+            if songs.count == 1, let song = songs.first, LocalLibrary.shared.tracks[song.id]?.web != nil,
+               LocalLibrary.shared.url(for: song.id) != nil {
+                Button(role: .destructive) {
+                    onCommand?()
+                    do { try LocalLibrary.shared.removeWebCopy(song.id) }
+                    catch { player.error = error.localizedDescription }
+                } label: { Label(String(localized: "Удалить загрузку"), systemImage: "arrow.down.circle") }
+            }
             Button(role: .destructive) { onCommand?(); LocalLibrary.shared.remove(songs) } label: {
                 Label(String(localized: "Удалить с \(Device.name)"), systemImage: "trash")
             }

@@ -34,6 +34,23 @@ final class LocalLibrary {
         var added: Date
         var size: Int
         var modified: Date?
+        var web: WebSource?
+    }
+
+    struct WebSource: Codable, Sendable {
+        enum Transfer: String, Codable { case downloading, failed, saved }
+        var url: URL
+        var original: String?
+        var page: URL?
+        var confirmed = false
+        var transfer: Transfer?
+        var attemptedAt: Date?
+        var address: WebAudioAddress? { WebAudioAddress(original ?? url.absoluteString) }
+    }
+    private static let webFolder = URL.documentsDirectory.appendingPathComponent("Web Music", isDirectory: true)
+    var webHistory: [Track] {
+        tracks.values.filter { $0.web?.transfer != nil }
+            .sorted { ($0.web?.attemptedAt ?? $0.added) > ($1.web?.attemptedAt ?? $1.added) }
     }
 
     private(set) var tracks: [String: Track] = [:]
@@ -41,14 +58,14 @@ final class LocalLibrary {
 
     /// Album order, then track number, then title.
     var songs: [Song] {
-        tracks.values.map(\.song).sorted {
+        tracks.values.filter { $0.web?.confirmed != false }.map(\.song).sorted {
             let lhs = ($0.album ?? "", $0.track ?? 0), rhs = ($1.album ?? "", $1.track ?? 0)
             if lhs.0 != rhs.0 { return lhs.0.localizedStandardCompare(rhs.0) == .orderedAscending }
             if lhs.1 != rhs.1 { return lhs.1 < rhs.1 }
             return $0.title.localizedStandardCompare($1.title) == .orderedAscending
         }
     }
-    var recentlyAdded: [Song] { tracks.values.sorted { $0.added > $1.added }.map(\.song) }
+    var recentlyAdded: [Song] { tracks.values.filter { $0.web?.confirmed != false }.sorted { $0.added > $1.added }.map(\.song) }
     var totalSize: Int { tracks.values.reduce(0) { $0 + $1.size } }
 
     nonisolated static let musicFolder = URL.documentsDirectory.appendingPathComponent("Music", isDirectory: true)
@@ -125,12 +142,60 @@ final class LocalLibrary {
         try? FileManager.default.createDirectory(at: Self.artworkFolder, withIntermediateDirectories: true)
         if let data = try? Data(contentsOf: Self.indexURL),
            let saved = try? JSONDecoder().decode([String: Track].self, from: data) { tracks = saved }
+        for id in Array(tracks.keys) where tracks[id]?.web?.transfer == .downloading {
+            tracks[id]?.web?.transfer = .failed
+        }
     }
 
     nonisolated static func isLocal(_ id: String?) -> Bool { id?.hasPrefix(idPrefix) ?? false }
 
     func url(for songID: String) -> URL? {
-        tracks[songID].map { Self.musicFolder.appendingPathComponent($0.path) }
+        guard let track = tracks[songID], !track.path.isEmpty else { return nil }
+        let file = (track.web == nil ? Self.musicFolder : Self.webFolder).appendingPathComponent(track.path)
+        return FileManager.default.fileExists(atPath: file.path) ? file : nil
+    }
+
+    func webTrack(_ address: WebAudioAddress, title: String?, page: URL?) -> Track {
+        if var track = tracks[address.id] {
+            if let page { track.web?.page = page }
+            return track
+        }
+        let song = Song(id: address.id, title: title?.nilIfBlank ?? address.url.deletingPathExtension().lastPathComponent.nilIfBlank ?? address.url.host ?? "Audio")
+        return Track(path: "", song: song, added: Date(), size: 0, web: WebSource(url: address.url, original: address.original == address.url.absoluteString ? nil : address.original, page: page))
+    }
+
+    func writeWebTrack(_ track: Track) throws {
+        var changed = tracks
+        changed[track.song.id] = track
+        try JSONEncoder().encode(changed).write(to: Self.indexURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        tracks = changed
+    }
+
+    func installWebCopy(_ file: URL, for id: String, metadata: Song) throws {
+        guard var track = tracks[id], track.web?.transfer == .downloading else { throw CancellationError() }
+        let name = String(id.dropFirst("local:web:".count)) + "/" + file.lastPathComponent
+        let target = Self.webFolder.appendingPathComponent(name)
+        let fm = FileManager.default
+        try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if fm.fileExists(atPath: target.path) { _ = try fm.replaceItemAt(target, withItemAt: file) }
+        else { try fm.moveItem(at: file, to: target) }
+        track.path = name
+        track.song = metadata
+        track.size = (try? target.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+        track.song.size = Int64(track.size)
+        track.web?.confirmed = true
+        track.web?.transfer = .saved
+        do { try writeWebTrack(track) }
+        catch { try? fm.removeItem(at: target); throw error }
+    }
+
+    func removeWebCopy(_ id: String) throws {
+        guard var track = tracks[id], track.web != nil, let file = url(for: id) else { return }
+        try FileManager.default.removeItem(at: file)
+        track.path = ""
+        track.size = 0
+        track.web?.transfer = nil
+        try writeWebTrack(track)
     }
 
     nonisolated static func artworkURL(for id: String) -> URL {
@@ -171,9 +236,10 @@ final class LocalLibrary {
         let generation = scanGeneration
         let files = await Task.detached(priority: .utility) { Self.audioFiles() }.value
         guard generation == scanGeneration, let files else { return }
-        let previous = Dictionary(uniqueKeysWithValues: tracks.values.map { ($0.path, $0) })
-        var updated = tracks.filter { files[$0.value.path] != nil }
-        var changed = updated.count != tracks.count
+        let local = tracks.filter { $0.value.web == nil }
+        let previous = Dictionary(uniqueKeysWithValues: local.values.map { ($0.path, $0) })
+        var updated = local.filter { files[$0.value.path] != nil }
+        var changed = updated.count != local.count
         for (path, stamp) in files {
             let old = previous[path]
             if let old, old.size == stamp.size, old.modified == stamp.modified { continue }
@@ -185,8 +251,8 @@ final class LocalLibrary {
             changed = true
         }
         if changed {
-            for id in tracks.keys where updated[id] == nil { try? FileManager.default.removeItem(at: Self.artworkURL(for: id)) }
-            tracks = updated
+            for id in local.keys where updated[id] == nil { try? FileManager.default.removeItem(at: Self.artworkURL(for: id)) }
+            tracks = updated.merging(tracks.filter { $0.value.web != nil }) { _, web in web }
             save()
         }
     }
@@ -194,8 +260,11 @@ final class LocalLibrary {
     func remove(_ songs: [Song]) {
         scanGeneration += 1
         for song in songs {
+            let file = url(for: song.id)
             guard let track = tracks.removeValue(forKey: song.id) else { continue }
-            try? FileManager.default.removeItem(at: Self.musicFolder.appendingPathComponent(track.path))
+            if let file {
+                try? FileManager.default.removeItem(at: track.web == nil ? file : file.deletingLastPathComponent())
+            }
             try? FileManager.default.removeItem(at: Self.artworkURL(for: song.id))
         }
         save()
@@ -203,7 +272,7 @@ final class LocalLibrary {
 
     private func save() {
         guard let data = try? JSONEncoder().encode(tracks) else { return }
-        try? data.write(to: Self.indexURL, options: .atomic)
+        try? data.write(to: Self.indexURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
     }
 
     // MARK: - File work (off the main actor)
