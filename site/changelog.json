@@ -2,6 +2,30 @@
   "$comment": "Что нового в каждой версии. Пишется при выпуске: без записи скрипты выпуска версию не опубликуют. Версия = 1.1.<число коммитов>, как номер сборки. kind: new | better | fix. platforms: mac, windows, linux, android, ios; у пункта — если он не для всех платформ версии.",
   "releases": [
     {
+      "version": "1.1.134",
+      "date": "2026-12-04",
+      "platforms": ["ios", "mac"],
+      "summary": "Первый запуск без сервера и музыка по ссылке",
+      "summary_en": "Start without a server and play music from a link",
+      "changes": [
+        {
+          "kind": "better",
+          "text": "При первом запуске выбери «Начать без сервера» или «Подключить сервер». Плеер запомнит выбор. Подключить сервер позже можно в настройках.",
+          "text_en": "On first launch, choose Start without a server or Connect a server. The player remembers your choice. You can connect a server later in Settings."
+        },
+        {
+          "kind": "new",
+          "text": "Открой прямую ссылку на аудиофайл в приложении или во встроенном браузере. Трек можно сразу слушать, поставить в очередь или скачать. Офлайн-копия сохраняет место трека в избранном и плейлистах.",
+          "text_en": "Open a direct audio link in the app or its built-in browser to play it, add it to the queue or download it. Saving an offline copy keeps your favorites and playlists intact."
+        },
+        {
+          "kind": "fix",
+          "text": "Исправлены загрузки с сайтов, которые открывают файл в новой вкладке или отдают аудио без расширения. Начатая загрузка продолжается после закрытия окна браузера, пока работает приложение. Результат можно посмотреть в «Загрузках».",
+          "text_en": "Downloads now work on sites that open a file in a new tab or serve audio without a file extension. A download continues when you close the browser while the app is running. Check its status in Downloads."
+        }
+      ]
+    },
+    {
       "version": "1.1.132",
       "date": "2026-12-03",
       "platforms": ["ios", "mac", "windows", "linux", "android"],
