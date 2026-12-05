@@ -3,7 +3,7 @@ import { isWebTrack } from '../core/web-track'
 import { playlistTrackIndex, playlistTracks, type PlaylistTrack } from '../core/queue'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { Album, Artist, Playlist, Song } from '../core/models'
-import { SHELVES, store, useStore, type ShelfId } from '../state/store'
+import { SHELVES, store, useStore, useTransport, type ShelfId } from '../state/store'
 import { Cover, SongArtwork, albumArtworkLabel } from './Cover'
 import { confirmAction } from './Dialogs'
 import { SongList, formatTime } from './SongList'
@@ -122,10 +122,28 @@ function NewTracks({ fallback = [] }: { fallback?: Song[] }) {
   </section>
 }
 
+function HomeQueue({ onQueue, limit }: { onQueue: () => void; limit: number }) {
+  const { queue, serverless } = useStore()
+  const first = (queue?.position ?? -1) + 1
+  const count = (queue?.items.length ?? 0) - first
+  const visible = queue?.items.slice(first, first + limit) ?? []
+  return <aside className="home-upcoming">
+    <div className="home-queue-title"><h2>{t('На очереди')}</h2><span>{count}</span></div>
+    {!visible.length && <p className="home-queue-empty">{t('Дальше ничего нет')}</p>}
+    {visible.map((entry, index) => <div key={entry.id} className="list-row home-queue-track">
+      {index ? <span className="home-queue-number">{String(index + 1).padStart(2, '0')}</span> : <SongArtwork song={entry.song} size={48} />}
+      <button className="home-queue-song" disabled={serverless && !store.isPlayable(entry.song)} onClick={() => void store.select(first + index)}>
+        <span className="min-w-0 flex-1"><strong className="block truncate">{entry.song.title}</strong><small className="block truncate">{entry.song.artist}</small></span>
+        <time>{formatTime(store.durationOf(entry.song))}</time>
+      </button>
+    </div>)}
+    <button className="home-queue-link" onClick={onQueue}><Icon name="queue" size={14} />{t('Открыть очередь')}</button>
+  </aside>
+}
+
 function FeaturedAlbum({ album, title, showRecent, onQueue }: { album: Album; title: string; showRecent: boolean; onQueue: () => void }) {
   const { songs, queue, playing } = useStore()
   const active = queue?.current?.song.albumId === album.id
-  const upcoming = queue?.upcoming.slice(0, 4) ?? []
   useEffect(() => {
     const state = store.snapshot()
     if (showRecent && !state.songs[album.id] && state.catalogRefresh !== 'checking') void store.checkAlbum(album.id)
@@ -153,33 +171,62 @@ function FeaturedAlbum({ album, title, showRecent, onQueue }: { album: Album; ti
           </div>
         </div>
       </article>
-      <aside className="home-upcoming">
-        <div className="home-queue-title"><h2>{t('На очереди')}</h2><span>{queue?.upcoming.length ?? 0}</span></div>
-        {!upcoming.length && <p className="home-queue-empty">{t('Дальше ничего нет')}</p>}
-        {upcoming.map((entry, index) => <div key={entry.id} className="list-row home-queue-track">
-          {index ? <span className="home-queue-number">{String(index + 1).padStart(2, '0')}</span> : <SongArtwork song={entry.song} size={48} />}
-          <button className="home-queue-song" onClick={() => void store.select((queue?.position ?? 0) + 1 + index)}>
-          <span className="min-w-0 flex-1"><strong className="block truncate">{entry.song.title}</strong><small className="block truncate">{entry.song.artist}</small></span>
-          <time>{formatTime(store.durationOf(entry.song))}</time>
-          </button>
-        </div>)}
-        <button className="home-queue-link" onClick={onQueue}><Icon name="queue" size={14} />{t('Открыть очередь')}</button>
-      </aside>
+      <HomeQueue onQueue={onQueue} limit={4} />
     </div>
     {showRecent && <NewTracks fallback={latest} />}
   </section>
 }
 
+function ResumeTime({ song }: { song: Song }) {
+  const { position, duration } = useTransport()
+  const total = duration || store.durationOf(song) || 0
+  return <p className="device-highlight-time">{formatTime(position)}{total > 0 && ` / ${formatTime(total)}`}</p>
+}
+
+function DeviceOverview({ onQueue }: { onQueue: () => void }) {
+  const { local, queue, playing } = useStore()
+  const current = queue?.current?.song
+  const resuming = !!current && store.isPlayable(current)
+  const song = resuming ? current : local.find(track => store.isPlayable(track))
+
+  return <section className="device-overview">
+    <h1 className="room-page-title">{t('Обзор')}</h1>
+    <div className="home-opening">
+      {song ? <article className="device-highlight">
+        <SongArtwork song={song} size={112} />
+        <div className="min-w-0 space-y-3">
+          <span className="featured-context">{t(resuming ? (playing ? 'Сейчас играет' : 'На паузе') : 'Из медиатеки')}</span>
+          <h2 className="device-highlight-title">{song.title}</h2>
+          {song.artist && <p className="text-secondary">{song.artist}</p>}
+          {resuming && <ResumeTime song={song} />}
+          <button className="btn btn-accent" onClick={() => resuming ? store.toggle() : void store.play(local, local.indexOf(song), false)}>
+            <Icon name={resuming && playing ? 'pause' : 'play'} size={16} />
+            {t(resuming ? (playing ? 'Пауза' : 'Продолжить') : 'Послушать добавленное')}
+          </button>
+        </div>
+      </article> : <article className="device-highlight">
+        <div className="space-y-3">
+          <h2 className="device-highlight-title">{t(local.length ? 'Музыка недоступна без сети' : 'Добавьте первый трек')}</h2>
+          <p className="text-secondary">{t(local.length ? 'Подключитесь к интернету или добавьте аудиофайл с компьютера.' : 'Можно выбрать файлы, папку или ссылку на аудио.')}</p>
+          <button className="btn btn-accent" onClick={() => store.open({ kind: 'local' })}><Icon name="add" size={16} />{t('Добавить музыку')}</button>
+        </div>
+      </article>}
+      {resuming && <HomeQueue onQueue={onQueue} limit={2} />}
+    </div>
+  </section>
+}
+
 export function HomeView({ onQueue }: { onQueue: () => void }) {
   const { recent, starred, offline, serverless, local, downloadedSongs, shelves, settings, newestSongs } = useStore()
-  if (offline || serverless) {
+  if (serverless) return <DeviceOverview onQueue={onQueue} />
+  if (offline) {
     const onDisk = [...local, ...downloadedSongs]
     return (
       <div className="space-y-6">
         <OfflineBanner showCatalog />
-        {offline && newestSongs.length > 0 && settings.homeShelves.includes('recent') && <NewTracks />}
-        {offline && settings.homeShelves.includes('recent') && <Shelf title={t('Недавно добавленные')} albums={recent} />}
-        <Title action={<PlayButtons songs={onDisk} />}>{offline ? t('Доступно без сети') : t('Моя музыка')}</Title>
+        {newestSongs.length > 0 && settings.homeShelves.includes('recent') && <NewTracks />}
+        {settings.homeShelves.includes('recent') && <Shelf title={t('Недавно добавленные')} albums={recent} />}
+        <Title action={<PlayButtons songs={onDisk} />}>{t('Доступно без сети')}</Title>
         {onDisk.length ? <SongList songs={onDisk} showAlbum /> : <LocalEmpty />}
       </div>
     )

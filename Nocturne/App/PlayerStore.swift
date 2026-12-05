@@ -250,11 +250,13 @@ final class PlayerStore {
     func toggle() { isPlaying ? pause() : resume() }
 
     func pause() {
+        let capturePosition = isPlaying && player.timeControlStatus == .playing && currentItem != nil && player.currentItem === currentItem && !isLive
         if isPlaying { serverQueueTouched = true }
         StatsStore.shared.observe(nil, session: nil)
         isPlaying = false; isBuffering = false
         resumeAfterInterruption = false
         player.pause()
+        if capturePosition { elapsed = playbackPosition }
         updateNowPlaying()
         publishWidget()
         save(force: true)
@@ -372,7 +374,7 @@ final class PlayerStore {
             StatsStore.shared.count(song, session: listening)
         }
         duration = current?.duration ?? 0
-        elapsed = min(snapshot.elapsed, duration)
+        elapsed = snapshot.resumePosition
         persistSnapshot()
     }
 
@@ -395,7 +397,7 @@ final class PlayerStore {
             StatsStore.shared.count(song, session: listening)
         }
         duration = current?.duration ?? 0
-        elapsed = min(snapshot.elapsed, duration)
+        elapsed = snapshot.resumePosition
         persistSnapshot()
     }
 
@@ -910,7 +912,10 @@ final class PlayerStore {
 
     private func tick(_ seconds: Double) {
         guard currentItem != nil, player.currentItem === currentItem else { return }
-        elapsed = seconds.isFinite ? max(0, seconds) : 0
+        // Запоздалый тик не должен менять позицию, уже сохранённую при паузе или перемотке.
+        if isPlaying, player.timeControlStatus == .playing, seconds.isFinite {
+            elapsed = max(0, seconds)
+        }
         if let itemDuration = currentItem?.duration.seconds, itemDuration.isFinite, itemDuration > 0 {
             duration = itemDuration
             if let url = (currentItem?.asset as? AVURLAsset)?.url, url.isFileURL, let song = current,

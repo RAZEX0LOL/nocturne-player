@@ -69,6 +69,7 @@ class WebTracksTest {
             compose.onNodeWithText(tr(action)).performScrollTo().performClick()
         }
         try {
+            compose.onNodeWithTag("tab_1").performClick()
             add("В конец очереди")
             compose.waitUntil(20_000) { model.playback.current?.id == link.id }
             compose.runOnIdle { assertFalse(model.playback.playing); assertNull(model.client) }

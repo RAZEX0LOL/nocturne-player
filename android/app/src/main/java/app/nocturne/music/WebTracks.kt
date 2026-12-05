@@ -18,8 +18,8 @@ import org.json.JSONObject
 internal class WebTracks private constructor(context: Context) {
     enum class Status { online, queued, downloading, saved, failed, removed }
     data class Entry(val link: DirectAudioLink, val status: Status, val changedAt: Long, val duration: Double? = null,
-                     val title: String = link.title, val artist: String = link.host, val verified: Boolean = false) {
-        val song get() = Song(link.id, title, artist, duration = duration)
+                     val title: String = link.title, val artist: String = link.host, val verified: Boolean = false, val addedAt: Long? = null) {
+        val song get() = Song(link.id, title, artist, duration = duration, created = addedAt?.let { java.time.Instant.ofEpochMilli(it).toString() })
     }
 
     private val prefs = context.getSharedPreferences("web-tracks", Context.MODE_PRIVATE)
@@ -39,7 +39,7 @@ internal class WebTracks private constructor(context: Context) {
             }
             Entry(link, status, json.optLong("changed"), json.optDouble("duration").takeIf { it.isFinite() && it > 0 },
                 json.optString("title", link.title), json.optString("artist", link.host),
-                status == Status.saved || json.optBoolean("verified", false))
+                status == Status.saved || json.optBoolean("verified", false), json.optLong("added").takeIf { it > 0 })
         }.getOrNull()
     }.associateBy { it.link.id })
 
@@ -50,14 +50,14 @@ internal class WebTracks private constructor(context: Context) {
 
     @Synchronized private fun save(entry: Entry): Entry {
         val json = JSONObject().put("url", entry.link.url).put("status", entry.status.name)
-            .put("changed", entry.changedAt).put("title", entry.title).put("artist", entry.artist).put("duration", entry.duration).put("verified", entry.verified)
+            .put("added", entry.addedAt).put("changed", entry.changedAt).put("title", entry.title).put("artist", entry.artist).put("duration", entry.duration).put("verified", entry.verified)
         prefs.edit().putString(entry.link.id, json.toString()).apply()
         entries.value = entries.value + (entry.link.id to entry)
         return entry
     }
 
     @Synchronized private fun register(link: DirectAudioLink) = entries.value[link.id]
-        ?: save(Entry(link, Status.online, System.currentTimeMillis()))
+        ?: System.currentTimeMillis().let { now -> save(Entry(link, Status.online, now, addedAt = now)) }
 
     fun prepare(link: DirectAudioLink): Entry {
         val existing = entries.value[link.id]

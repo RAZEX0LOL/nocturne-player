@@ -193,6 +193,13 @@ struct QueueSnapshot: Codable, Equatable, Sendable {
     var elapsed: Double
     var listening: ListeningSession? = nil
     var deviceAlbumID: String? = nil
+
+    var resumePosition: Double {
+        let position = elapsed.isFinite ? max(0, elapsed) : 0
+        // У аудиоссылки длительность иногда становится известна только после открытия потока.
+        guard let duration = queue.current?.song.duration, duration.isFinite, duration > 0 else { return position }
+        return min(position, duration)
+    }
 }
 
 /// Одно прослушивание — одна отметка. Правила проверяются shared/cases/scrobbles.json.

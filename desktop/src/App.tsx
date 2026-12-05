@@ -224,14 +224,14 @@ export function App() {
       <header className="room-mast" data-tauri-drag-region>
         <nav className="room-topnav" aria-label={t('Навигация')} data-tauri-drag-region>
           <div className="room-brand-slot" data-tauri-drag-region>
-            <button className="room-brand" aria-label="Nocturne Player" onClick={() => store.section(serverless ? LOCAL.view : HOME.view)}>
+            <button className="room-brand" aria-label="Nocturne Player" onClick={() => store.section(HOME.view)}>
               <img className="room-brand-mark" src={brandIcon} alt="" width={25} height={25} />
               <span>Nocturne <b>Player</b></span>
             </button>
           </div>
           <div className="room-primary">
-            {!serverless && !settings.hiddenSections.includes('home') && <button aria-current={active === 'home' ? 'page' : undefined} onClick={() => store.section(HOME.view)}>
-              <Icon name="home" size={16} /><span>{t('Главная')}</span>
+            {!settings.hiddenSections.includes('home') && <button aria-current={active === 'home' ? 'page' : undefined} onClick={() => store.section(HOME.view)}>
+              <Icon name="home" size={16} /><span>{t(serverless ? 'Обзор' : 'Главная')}</span>
             </button>}
             <button aria-current={active && active !== 'home' && active !== 'search' ? 'page' : undefined} onClick={() => store.section(libraryLanding)}>
               <Icon name="album" size={16} /><span>{t('Медиатека')}</span>
@@ -247,7 +247,7 @@ export function App() {
             <button className="icon-btn" title={t('Настройки')} aria-label={t('Настройки')} aria-current={settingsOpen ? 'page' : undefined} onClick={() => setSettingsOpen(!settingsOpen)}><Icon name="settings" size={17} /><span className="sr-only">{t('Настройки')}</span></button>
           </div>
         </nav>
-        <nav className="room-shortcuts" aria-label={t('Разделы медиатеки')}>
+        {(!serverless || active !== 'home') && <nav className="room-shortcuts" aria-label={t('Разделы медиатеки')}>
           <button onClick={goBack} disabled={!canGoBack} className="icon-btn" title={t('Назад')} aria-label={t('Назад')}><Icon name="back" size={15} /></button>
           <div className="room-sections">
             {shortcuts.map((section) => <button key={section.view.kind} className="room-section" aria-label={t(section.label)} title={t(section.label)}
@@ -259,7 +259,7 @@ export function App() {
           {!serverless && <button onClick={() => void (offline ? store.reconnect() : store.refresh(true))} className="icon-btn" aria-label={offline ? t('Проверить связь') : t('Обновить')} title={offline ? t('Проверить связь') : t('Обновить')}>
             <Icon name="refresh" size={15} /><span className="sr-only">{offline ? t('Проверить связь') : t('Обновить')}</span>
           </button>}
-        </nav>
+        </nav>}
       </header>
       <div className="workspace flex min-h-0 flex-1">
         <main ref={main} onScroll={() => remember()} onClickCapture={(event) => remember(event.target as Element)}

@@ -97,7 +97,7 @@ class NavigationTest {
         compose.onNodeWithText(tr("Отключить сервер")).performScrollTo().performClick()
         compose.onNode(hasText(tr("Отключить сервер")) and !hasAnyAncestor(hasTestTag("settings_page"))).performClick()
         compose.runOnIdle { assertTrue(model.onDeviceOnly); assertEquals(CredentialVault.Mode.device, vault.mode()); assertNull(vault.load()) }
-        compose.onNodeWithText(tr("Моя музыка")).assertExists()
+        compose.onNodeWithTag("device_overview").assertIsDisplayed()
     }
 
     @Test fun listeningRoomReturnsToDuplicateAfterQueueMove() {
@@ -236,6 +236,61 @@ class NavigationTest {
             }
             compose.waitUntil(15_000) { !model.searchLoading && model.search.playlists.singleOrNull()?.id == list.id }
         } finally { file.delete(); dir.delete() }
+    }
+
+    @Test fun deviceOverviewFollowsTheLocalListeningSession() {
+        val model = compose.runOnIdle { ViewModelProvider(compose.activity)[MusicViewModel::class.java] }
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val directory = File(context.getExternalFilesDir(null), "Music/Overview-" + java.util.UUID.randomUUID()).apply { mkdirs() }
+        val names = listOf("Paper Lantern", "Blue Hour", "Moonrise", "After the Rain")
+        val previousLanguage = model.settings.language
+        try {
+            compose.runOnIdle { model.settings.chooseLanguage(AppLanguage.ru); QueueSnapshots(context).clear(); model.useOnDevice() }
+            compose.waitUntil(20_000) { model.deviceLibraryLoaded }
+            compose.onNodeWithTag("device_overview").assertIsDisplayed()
+            compose.onNodeWithText(tr("Файлы")).assertDoesNotExist()
+            if (model.local.isEmpty()) {
+                saveListeningScreenshot("overview-empty")
+                compose.onNodeWithText(tr("Добавить музыку")).performClick()
+                compose.onNodeWithText(tr("Файлы")).assertIsDisplayed()
+                compose.onNodeWithText(tr("Добавить по ссылке")).assertExists()
+                compose.onNodeWithTag("tab_0").performClick()
+            }
+            val modified = System.currentTimeMillis() + 60_000
+            names.forEachIndexed { index, name ->
+                val file = File(directory, "$name.m4a")
+                context.assets.open("listening/demo_0.m4a").use { input -> file.outputStream().use(input::copyTo) }
+                assertTrue(file.setLastModified(modified + index * 1000))
+            }
+            compose.runOnIdle { model.rescan() }
+            compose.waitUntil(20_000) { model.local.count { it.album == directory.name } == 4 }
+            compose.onNodeWithText(tr("Послушать добавленное")).assertIsDisplayed()
+            compose.mainClock.advanceTimeBy(3000)
+            saveListeningScreenshot("overview-ready")
+            compose.onNodeWithTag("device_overview_play").performClick()
+            compose.waitUntil(20_000) { model.playback.playing && model.playback.position > 250 }
+            assertEquals(names.reversed(), model.playback.queue.take(4).map { it.title })
+            compose.onNodeWithTag("device_overview_play").performClick()
+            compose.waitUntil(10_000) { !model.playback.playing }
+            val overview = hasAnyAncestor(hasTestTag("device_overview"))
+            compose.onNode(hasText(names[2]) and overview).assertIsDisplayed()
+            compose.onNode(hasText(names[1]) and overview).assertIsDisplayed()
+            compose.onNode(hasText(names[0]) and overview).assertDoesNotExist()
+            saveListeningScreenshot("overview-resume")
+            compose.onNode(hasText(names[1]) and overview).performClick()
+            compose.waitUntil(10_000) { model.playback.current?.title == names[1] && model.playback.playing }
+            compose.runOnUiThread { model.toggle() }
+            compose.waitUntil(10_000) { !model.playback.playing }
+            compose.onNodeWithTag("device_overview_queue").performClick()
+            compose.onNodeWithTag("queue_song_3").performScrollTo().assertIsDisplayed()
+        } finally {
+            compose.runOnIdle {
+                if (model.playback.playing) model.toggle()
+                model.settings.chooseLanguage(previousLanguage)
+            }
+            directory.deleteRecursively()
+            compose.runOnIdle { model.rescan() }
+        }
     }
 
     @Test fun manualAlbumsKeepChosenTracksInOrderAcrossImports() {

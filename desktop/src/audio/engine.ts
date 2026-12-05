@@ -304,9 +304,9 @@ export class AudioEngine {
     this.applyEq()
   }
 
-  async load(url: string, song: Song, mode: ReplayGainMode, autoplay: boolean, external = false) {
+  async load(url: string, song: Song, mode: ReplayGainMode, autoplay: boolean, external = false, position = 0) {
     // Переход уже запустил этот трек заранее — он играет, трогать его не нужно.
-    if (this.transition && this.deck.songID === song.id && !this.element.paused) {
+    if (!position && this.transition && this.deck.songID === song.id && !this.element.paused) {
       this.deck.trackVolume = replayGainVolume(mode, song)
       return
     }
@@ -329,6 +329,7 @@ export class AudioEngine {
     this.deck.trackVolume = replayGainVolume(mode, song)
     this.setLevel(this.deck, this.deck.trackVolume)
     this.setVolume(this.volume)
+    if (position > 0) this.seek(position)
     if (autoplay) await this.play()
     else if (this.deck.ready) await this.deck.ready
   }

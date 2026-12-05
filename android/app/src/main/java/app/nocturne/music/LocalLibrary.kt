@@ -168,6 +168,8 @@ class LocalLibrary(private val context: Context) {
             duration = duration,
             track = track,
             suffix = file.extension.lowercase(), size = file.length(),
+            // Импорт создаёт копию в каталоге приложения. Её дата сохраняется при повторном сканировании.
+            created = file.lastModified().takeIf { it > 0 }?.let { java.time.Instant.ofEpochMilli(it).toString() },
         )
     }
 

@@ -76,6 +76,15 @@ final class PlaybackQueueTests: XCTestCase {
         XCTAssertEqual(queue.items.count, 4, "current entry can't be removed")
     }
 
+    func testResumePositionSurvivesMissingDuration() {
+        for duration in [nil, 0, 60] as [Double?] {
+            let song = Song(id: "local:web:track", title: "Audio link", duration: duration)
+            let queue = PlaybackQueue(songs: [song], startAt: 0, shuffle: false)
+            let snapshot = QueueSnapshot(account: "on-device", queue: queue, elapsed: 75)
+            XCTAssertEqual(snapshot.resumePosition, duration == 60 ? 60 : 75)
+        }
+    }
+
     func testSnapshotRoundTrip() throws {
         var queue = PlaybackQueue(songs: songs, startAt: 2, shuffle: true)
         queue.repeatMode = .all

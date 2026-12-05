@@ -184,7 +184,7 @@ struct MacPlayerBar: View {
 }
 #endif
 
-private struct RecordArtwork: View {
+struct RecordArtwork: View {
     let cover: String?
     let size: CGFloat
     let spinning: Bool

@@ -1,6 +1,21 @@
 {
   "sourceLanguage": "ru",
   "strings": {
+    "На паузе": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Paused" } } }
+    },
+    "Послушать добавленное": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Play imported music" } } }
+    },
+    "Дальше в очереди": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Up next" } } }
+    },
+    "Вся очередь": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Full queue" } } }
+    },
+    "Для воспроизведения по ссылке нужен интернет.": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Connect to the internet to play audio links." } } }
+    },
     "Начать без сервера": {
       "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Start without a server" } } }
     },

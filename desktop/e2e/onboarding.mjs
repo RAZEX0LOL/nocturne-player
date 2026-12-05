@@ -17,9 +17,9 @@ try {
   await page.getByLabel('Адрес сервера').fill('https://example.test')
   await page.getByRole('form').getByRole('button', { name: 'Назад' }).click()
   await btn('Начать без сервера').click()
-  await page.getByRole('heading', { name: 'На компьютере' }).waitFor()
+  await page.getByRole('heading', { name: 'Обзор' }).waitFor()
   await page.reload()
-  await page.getByRole('heading', { name: 'На компьютере' }).waitFor()
+  await page.getByRole('heading', { name: 'Обзор' }).waitFor()
   assert.equal(await btn('Начать без сервера').count(), 0)
   await openServerForm(page)
   await page.getByLabel('Адрес сервера').fill(server)
@@ -35,15 +35,87 @@ try {
   await btn('Сменить сервер').click()
   await page.getByRole('form').getByRole('button', { name: 'Назад' }).click()
   await btn('Отключить сервер').click()
-  await page.getByRole('heading', { name: 'На компьютере' }).waitFor()
+  await page.getByRole('heading', { name: 'Обзор' }).waitFor()
   await page.reload()
   await btn('Настройки').waitFor()
   assert.equal(await btn('Начать без сервера').count(), 0)
   const legacy = await browser.newPage({ locale: 'en-US' })
-  await legacy.addInitScript(() => localStorage.setItem('nocturne.serverless', '1'))
+  const titles = ['Quiet Hours', 'Night Drive', 'First Light', 'River Walk']
+  const sample = Buffer.from(await (await fetch(server + '/radio')).arrayBuffer())
+  // Треки должны оставаться длиннее прогона и при медленной отрисовке CI.
+  const audio = Buffer.concat([sample.subarray(0, 44), ...Array(12).fill(sample.subarray(44))])
+  audio.writeUInt32LE(audio.length - 8, 4)
+  audio.writeUInt32LE(audio.length - 44, 40)
+  await legacy.route('**/saved/**', route => {
+    const range = /^bytes=(\d+)-(\d*)$/.exec(route.request().headers().range ?? '')
+    const start = Number(range?.[1] || 0)
+    const end = range?.[2] ? Math.min(Number(range[2]), audio.length - 1) : audio.length - 1
+    const headers = { 'Accept-Ranges': 'bytes', 'Content-Type': 'audio/wav' }
+    if (range) headers['Content-Range'] = `bytes ${start}-${end}/${audio.length}`
+    return route.fulfill({ status: range ? 206 : 200, headers, body: audio.subarray(start, end + 1) })
+  })
+  await legacy.addInitScript(({ titles, duration }) => {
+    localStorage.setItem('nocturne.serverless', '1')
+    const files = titles.map((title, i) => ({ id: 'local:' + i, title, artist: 'Nocturne', path: '/saved/' + i, duration }))
+    window.__TAURI_INTERNALS__ = {
+      transformCallback: () => 1, metadata: { currentWindow: { label: 'main' }, currentWebview: { label: 'main' } },
+      convertFileSrc: path => location.origin + path,
+      invoke: async (cmd) => {
+        if (cmd === 'plugin:dialog|open') return files.map(song => song.path)
+        if (cmd === 'import_items') { localStorage.setItem('fixture.filesAdded', '1'); return { added: files.length, skipped: 0, failed: [] } }
+        if (cmd === 'local_library') return { tracks: localStorage.getItem('fixture.filesAdded') ? files : [] }
+        if (cmd === 'downloads') return []
+        return null
+      },
+    }
+  }, { titles, duration: (audio.length - 44) / 44100 })
   await legacy.goto(base)
   await legacy.getByRole('button', { name: 'Settings', exact: true }).waitFor()
   assert.equal(await legacy.getByRole('button', { name: 'Start without a server' }).count(), 0)
+  const localButton = (name) => legacy.getByRole('button', { name, exact: true })
+  const main = legacy.locator('main')
+  await main.getByRole('heading', { name: 'Overview' }).waitFor()
+  assert.equal(await main.getByRole('button').count(), 1)
+  await localButton('Add music').click()
+  await localButton('Back').click()
+  await main.getByRole('heading', { name: 'Overview' }).waitFor()
+  await localButton('Add music').click()
+  await localButton('Add files').click()
+  await main.locator('[data-song-row]').last().waitFor()
+  assert.equal(await main.locator('[data-song-row]').count(), 4)
+  await localButton('Overview').click()
+  assert.equal(await main.locator('[data-song-row]').count(), 0)
+  await main.getByText('From your library').waitFor()
+  await localButton('Play imported music').click()
+  await main.getByRole('button', { name: 'Pause', exact: true }).waitFor()
+  await legacy.waitForFunction(() => Number(document.querySelector('.device-highlight-time')?.textContent?.split(':')[1]?.split(' ')[0]) >= 2)
+  await main.getByRole('button', { name: 'Pause', exact: true }).click()
+  const time = main.locator('.device-highlight-time')
+  const before = await time.innerText()
+  const expectedSong = await main.locator('.device-highlight-title').innerText()
+  const next = await main.locator('.home-queue-song strong').allTextContents()
+  assert.equal(next.length, 2)
+  const queueNames = () => legacy.locator('aside [data-drop="queue"] [data-drop-row] button').allTextContents()
+  await main.getByRole('button', { name: 'Open queue' }).click()
+  assert.equal(await legacy.locator('aside [data-drop="queue"] [data-drop-row]').count(), 3)
+  const fullQueue = await queueNames()
+  await localButton('Hide').click()
+  await legacy.reload()
+  await main.getByRole('button', { name: 'Continue', exact: true }).waitFor()
+  await main.getByText('Paused', { exact: true }).waitFor()
+  await legacy.waitForFunction(time => document.querySelector('.device-highlight-time')?.textContent === time, before)
+  assert.equal(await main.locator('.device-highlight-title').innerText(), expectedSong)
+  assert.deepEqual(await main.locator('.home-queue-song strong').allTextContents(), next)
+  await main.getByRole('button', { name: 'Continue', exact: true }).click()
+  await main.getByRole('button', { name: 'Pause', exact: true }).waitFor()
+  await main.getByRole('button', { name: 'Open queue' }).click()
+  assert.deepEqual(await queueNames(), fullQueue)
+  await localButton('Hide').click()
+  await main.locator('.home-queue-song').last().click()
+  await main.getByRole('heading', { name: next[1], exact: true }).waitFor()
+  await localButton('Library').click()
+  assert.equal(await main.locator('[data-song-row]').count(), 4)
+  console.log('PASS on-device overview: one import action, full library, play imported files, two of three upcoming, resume queue and position after reload')
   const existing = await browser.newPage({ locale: 'ru-RU' })
   await existing.addInitScript(server => {
     const account = 'test@' + server

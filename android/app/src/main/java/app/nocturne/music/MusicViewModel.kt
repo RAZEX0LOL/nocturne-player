@@ -71,6 +71,7 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
     var webEntries by mutableStateOf(webTracks.entries.value); private set
     var sharedAudioLink by mutableStateOf<String?>(null)
     var checkingWebLink by mutableStateOf(false); private set
+    var deviceLibraryLoaded by mutableStateOf(false); private set
     private var deviceFiles by mutableStateOf(emptyList<Song>())
     val local by androidx.compose.runtime.derivedStateOf { deviceFiles + webEntries.values.filter { it.verified }.sortedBy { it.title.lowercase() }.map { it.song } }
     var downloaded by mutableStateOf(emptyList<Song>()); private set
@@ -334,12 +335,12 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
                 checkScrobble()
                 // Позицию сохраняем раз в несколько секунд: чаще незачем, реже — потеряется место.
                 val second = playback.position / 5000
-                if (second != lastSavedSecond) {
+                val paused = wasPlaying && !playback.playing
+                if (second != lastSavedSecond || paused) {
                     lastSavedSecond = second
-                    saveQueue()
+                    // На паузе точное место нужно и для восстановления на этом устройстве.
+                    saveQueue(soon = paused)
                 }
-                // Поставили на паузу — сохраняем место на сервере сразу: дальше, скорее всего, другое устройство.
-                if (wasPlaying && !playback.playing) syncToServer(soon = true)
                 wasPlaying = playback.playing
                 delay(500)
             }
@@ -1011,6 +1012,7 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
         val copies = runCatching { downloads.load() }.getOrDefault(emptyList())
         if (client !== api) return
         downloaded = copies
+        deviceLibraryLoaded = true
         coverFiles = downloads.coverFiles()
         // Что играбельно, теперь известно — можно вернуть сохранённую очередь.
         restoreQueue()

@@ -8,6 +8,15 @@
 export type Language = 'auto' | 'ru' | 'en'
 
 const english: Record<string, string> = {
+  'Обзор': 'Overview',
+  'На паузе': 'Paused',
+  'Из медиатеки': 'From your library',
+  'Послушать добавленное': 'Play imported music',
+  'Добавьте первый трек': 'Add your first track',
+  'Добавить музыку': 'Add music',
+  'Можно выбрать файлы, папку или ссылку на аудио.': 'Choose audio files, a folder, or an audio link.',
+  'Музыка недоступна без сети': 'Your tracks need an internet connection',
+  'Подключитесь к интернету или добавьте аудиофайл с компьютера.': 'Connect to the internet or add audio files from your computer.',
   'Подключить сервер': 'Connect a server',
   'Начать без сервера': 'Start without a server',
   'Сменить сервер': 'Change server',

@@ -184,6 +184,7 @@ try {
   await local.addInitScript(installDisk)
   await local.evaluate(installDisk)
   await local.evaluate(() => window.appStore.loadOnDisk())
+  await local.getByRole('button', { name: 'Медиатека', exact: true }).click()
   const grid = local.locator('main [role=grid]').first()
   await grid.locator('[data-song-row]').first().waitFor()
   assert.equal(await grid.getAttribute('aria-rowcount'), '10001')

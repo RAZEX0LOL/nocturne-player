@@ -60,12 +60,11 @@ final class NocturneUITests: XCTestCase {
         XCTAssertTrue(track.waitForExistence(timeout: 14))
     }
 
-    @MainActor private func openDeviceTrackLibrary() throws -> XCUIApplication {
-        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone, "Медиатека iPhone")
+    @MainActor private func makeDeviceTrackFolder(_ folderName: String, songs: [(String, String, Int)]) throws -> URL {
         let manager = FileManager.default
-        let folder = manager.temporaryDirectory.appendingPathComponent("Nocturne Queue Fixture", isDirectory: true)
+        let folder = manager.temporaryDirectory.appendingPathComponent(folderName, isDirectory: true)
         addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
-        for (album, name, duration) in [("A Side", "Morning Fog", 21), ("A Side", "River Lights", 12), ("B Side", "Night Garden", 43)] {
+        for (album, name, duration) in songs {
             let directory = folder.appendingPathComponent(album, isDirectory: true)
             try manager.createDirectory(at: directory, withIntermediateDirectories: true)
             let file = directory.appendingPathComponent(name + ".wav")
@@ -77,6 +76,14 @@ final class NocturneUITests: XCTestCase {
             for i in 0..<Int(length) { channel[i] = 0.06 * sin(Float(i) * 0.09) }
             try AVAudioFile(forWriting: file, settings: format.settings).write(from: samples)
         }
+        return folder
+    }
+
+    @MainActor private func openDeviceTrackLibrary() throws -> XCUIApplication {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone, "Медиатека iPhone")
+        let folder = try makeDeviceTrackFolder("Nocturne Queue Fixture", songs: [
+            ("A Side", "Morning Fog", 21), ("A Side", "River Lights", 12), ("B Side", "Night Garden", 43)
+        ])
 
         let app = XCUIApplication()
         app.launchArguments = ["-library.startMode", "device", "-AppleLanguages", "(ru)", "-AppleLocale", "ru_RU"]
@@ -99,6 +106,121 @@ final class NocturneUITests: XCTestCase {
 
     @MainActor private func deviceRow(_ title: String, in app: XCUIApplication) -> XCUIElement {
         app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'device.track.' AND label BEGINSWITH %@", title)).firstMatch
+    }
+
+    @MainActor func testLocalOverviewFromFirstImportToRestoredQueue() throws {
+        try XCTSkipUnless([UIUserInterfaceIdiom.phone, .pad].contains(UIDevice.current.userInterfaceIdiom))
+        let isPad = UIDevice.current.userInterfaceIdiom == .pad
+        let originalOrientation = XCUIDevice.shared.orientation
+        if isPad { XCUIDevice.shared.orientation = .landscapeLeft }
+        defer { if isPad { XCUIDevice.shared.orientation = originalOrientation } }
+        let titles = ["Amber", "Blue", "Coral", "Dusk"].map { "Overview " + $0 }
+        let folder = try makeDeviceTrackFolder("Overview Tracks", songs: titles.enumerated().map { ("Overview", $0.element, 60 + $0.offset) })
+        let app = XCUIApplication()
+        app.launchArguments = ["-library.startMode", "device", "-AppleLanguages", "(ru)", "-AppleLocale", "ru_RU"]
+        app.launch()
+        func checkOverviewSelected() {
+            let mobileTab = app.tabBars.buttons["Обзор"].firstMatch
+            let tab = mobileTab.exists ? mobileTab : app.buttons["Обзор"].firstMatch
+            XCTAssertTrue(tab.waitForExistence(timeout: 12))
+            XCTAssertTrue(tab.isSelected)
+        }
+        checkOverviewSelected()
+        let addMusic = app.buttons["home.device.add"]
+        let start = app.buttons["home.device.start"]
+        let title = app.staticTexts["home.device.title"]
+        let toggle = app.buttons["home.device.toggle"]
+        let elapsed = app.staticTexts["home.device.elapsed"]
+        let preview = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'home.device.next.'"))
+        let libraryPicker = app.segmentedControls["device.library-view"]
+
+        func capture(_ name: String) {
+            let shot = XCTAttachment(screenshot: app.screenshot())
+            shot.name = name
+            shot.lifetime = .keepAlways
+            add(shot)
+        }
+        func tapCardButton(_ button: XCUIElement) {
+            let frame = button.frame
+            // Системный hit point SwiftUI Label может отличаться от видимой области текста после восстановления.
+            app.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: frame.minX + frame.width * 0.65, dy: frame.midY)).press(forDuration: 0.15)
+        }
+        XCTAssertFalse(libraryPicker.exists)
+        let wasEmpty = addMusic.exists
+        if wasEmpty {
+            capture("Local overview - empty")
+            addMusic.press(forDuration: 0.15)
+            XCTAssertTrue(app.buttons["Папка целиком"].waitForExistence(timeout: 5))
+            XCTAssertTrue(app.buttons["По ссылке"].exists)
+            // Закрываем системное меню перед передачей файлов из другого приложения.
+            app.coordinate(withNormalizedOffset: .init(dx: 0.1, dy: 0.9)).tap()
+        } else {
+            XCTAssertTrue(start.exists || title.exists, app.debugDescription)
+        }
+        app.open(folder)
+        if wasEmpty {
+            XCTAssertTrue(start.waitForExistence(timeout: 15), app.debugDescription)
+            XCTAssertFalse(toggle.exists)
+            XCTAssertFalse(elapsed.exists)
+            capture("Local overview - first import")
+            tapCardButton(start)
+        } else {
+            // При запуске в составе всего набора у приложения может остаться очередь от другого теста.
+            selectTab("Медиатека", in: app)
+            libraryPicker.buttons["Треки"].tap()
+            let row = deviceRow(titles[0], in: app)
+            revealDeviceControl(row, in: app, scrollingDown: true)
+            row.tap()
+            selectTab("Обзор", in: app)
+        }
+        XCTAssertTrue(title.waitForExistence(timeout: 10), app.debugDescription)
+        let first = title.label
+        XCTAssertTrue(titles.contains(first), first)
+        let advancing = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label != '0:00'"), object: elapsed)
+        XCTAssertTrue(toggle.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(elapsed.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(XCTWaiter.wait(for: [advancing], timeout: 10), .completed, "Время воспроизведения должно увеличиваться")
+        tapCardButton(toggle)
+        let isPaused = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == 'Продолжить'"), object: toggle)
+        XCTAssertEqual(XCTWaiter.wait(for: [isPaused], timeout: 5), .completed)
+        let savedPosition = elapsed.label
+        XCTAssertNotEqual(savedPosition, "0:00")
+        XCTAssertEqual(preview.count, 2)
+        let nextID = preview.element(boundBy: 0).identifier
+        let nextTitle = try XCTUnwrap(titles.first { preview.element(boundBy: 0).label.contains($0) })
+        let shown = [preview.element(boundBy: 0).label, preview.element(boundBy: 1).label]
+        let hiddenTitle = try XCTUnwrap(titles.first { candidate in
+            candidate != first && !shown.contains(where: { $0.contains(candidate) })
+        })
+        capture("Local overview - resume and queue")
+        app.buttons["home.device.queue"].press(forDuration: 0.15)
+        XCTAssertTrue(app.buttons["queue.close"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", hiddenTitle)).firstMatch.exists)
+        app.buttons["queue.close"].tap()
+        selectTab("Медиатека", in: app)
+        XCTAssertTrue(libraryPicker.waitForExistence(timeout: 8))
+        libraryPicker.buttons["Треки"].tap()
+        XCTAssertTrue(deviceRow(first, in: app).waitForExistence(timeout: 8))
+        XCTAssertFalse(toggle.exists)
+        XCUIDevice.shared.press(.home)
+        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 8))
+        app.terminate()
+        app.launch()
+        checkOverviewSelected()
+        XCTAssertTrue(title.waitForExistence(timeout: 10))
+        XCTAssertEqual(title.label, first)
+        let restoredPosition = elapsed.label
+        XCTAssertEqual(restoredPosition, savedPosition)
+        XCTAssertEqual(preview.element(boundBy: 0).identifier, nextID)
+        tapCardButton(toggle)
+        let isPlaying = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == 'Пауза'"), object: toggle)
+        XCTAssertEqual(XCTWaiter.wait(for: [isPlaying], timeout: 5), .completed, app.debugDescription)
+        let resumed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label != %@", restoredPosition), object: elapsed)
+        XCTAssertEqual(XCTWaiter.wait(for: [resumed], timeout: 10), .completed)
+        app.buttons[nextID].press(forDuration: 0.15)
+        let selected = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", nextTitle), object: title)
+        XCTAssertEqual(XCTWaiter.wait(for: [selected], timeout: 8), .completed)
     }
 
     @MainActor func testDeviceTracksContinueAcrossSourceFolders() throws {
@@ -609,8 +731,8 @@ final class NocturneUITests: XCTestCase {
         listen.tap()
         XCTAssertEqual(listen.label, "Продолжить")
         capture("overview-home")
-        album.tap()
-        XCTAssertTrue(app.buttons["Перемешать"].waitForExistence(timeout: 10))
+        album.press(forDuration: 0.15)
+        XCTAssertTrue(app.buttons["Перемешать"].waitForExistence(timeout: 10), app.debugDescription)
         XCTAssertTrue(app.buttons["Слушать"].isHittable)
         capture("overview-album")
         mini.tap()
@@ -1164,6 +1286,11 @@ final class NocturneUITests: XCTestCase {
         }
         try await setMode("offline")
         app.launch()
+        selectTab("Обзор", in: app)
+        XCTAssertTrue(app.staticTexts["Нет связи с сервером"].firstMatch.waitForExistence(timeout: 12))
+        XCTAssertTrue(app.buttons["Повторить"].firstMatch.exists)
+        XCTAssertFalse(app.buttons["home.device.start"].exists)
+        XCTAssertFalse(app.buttons["home.device.toggle"].exists)
         selectTab("Поиск", in: app)
         let field = app.descendants(matching: .any)["search.field"].firstMatch
         field.tap(); field.typeText(String(name) + "\n")

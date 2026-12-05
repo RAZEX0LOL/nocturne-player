@@ -14,7 +14,7 @@ export function Support() {
     }, {
       id: 'start', title: t('Первый запуск'),
       body: <>
-        <p>{words('При первом запуске нажми «Начать без сервера», чтобы открыть свою медиатеку. Добавь файлы с устройства или вставь прямую ссылку на аудиофайл. В следующий раз плеер сразу откроет медиатеку.', 'On first launch, choose “Start without a server” to open your library. Add files from your device or paste a direct link to an audio file. Next time, the player opens your library immediately.')}</p>
+        <p>{words('При первом запуске нажми «Начать без сервера». В «Обзоре» выбери «Добавить музыку», чтобы добавить файлы или прямую ссылку на аудио. Когда вернёшься, здесь можно продолжить трек с того же места. Все песни и альбомы собраны в «Медиатеке».', 'On first launch, choose “Start without a server”. In Overview, choose “Add music” to add files or a direct audio link. When you return, you can resume your track where you left off. Find all your tracks and albums in Library.')}</p>
         <p>{words('Если у тебя уже есть Navidrome или Subsonic, нажми «Подключить сервер» и введи адрес, имя пользователя и пароль. Подключить сервер позже можно в настройках.', 'If you already use Navidrome or Subsonic, choose “Connect a server” and enter its address, your username and password. You can also connect later in Settings.')}{' '}<a href={localizePath('/start#prepare')}>{words('Настроить Navidrome', 'Set up Navidrome')}</a>.</p>
       </>,
     }, {

@@ -241,41 +241,136 @@ struct DeviceAlbumView: View {
     }
 }
 
-/// Home screen block when there is no server connection (offline) or no server at all (on-device mode).
-struct OnDeviceHomeSection: View {
-    @Environment(LibraryStore.self) private var library
-    @Environment(DownloadStore.self) private var downloads
+struct DeviceListeningOverview: View {
+    let wide: Bool
+    let openQueue: () -> Void
+    @Environment(PlayerStore.self) private var player
     private var local: LocalLibrary { .shared }
 
     var body: some View {
-        let deviceSongs = library.isOffline ? local.songs.filter { local.url(for: $0.id) != nil } : local.songs
-        let songs = deviceSongs + downloads.songs
-        VStack(alignment: .leading, spacing: 18) {
-            if library.isOffline {
-                HStack(spacing: 10) {
-                    Image(systemName: "wifi.slash").foregroundStyle(.orange)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(String(localized: "Нет связи с сервером")).font(.subheadline.weight(.semibold))
-                        Text(String(localized: "Показано то, что есть на \(Device.name) и в загрузках.")).font(.caption).foregroundStyle(Theme.secondary)
-                    }
-                    Spacer()
-                    Button(String(localized: "Повторить")) { Task { await library.refresh() } }.font(.callout)
-                }
-                .padding(14).background(Theme.surface, in: RoundedRectangle(cornerRadius: Theme.radius(14)))
-            }
-            if songs.isEmpty {
-                if !library.isOffline {
-                    ContentUnavailableView {
-                        Label(String(localized: "Добавь свою музыку"), systemImage: "music.note.house")
-                    } description: {
-                        Text(String(localized: "Открой файлы на устройстве или вставь ссылку на аудиофайл."))
-                    } actions: {
-                        AddMusicMenu(showsTitle: true)
-                            .frame(maxWidth: 240).buttonStyle(.bordered)
-                    }
+        VStack(alignment: .leading, spacing: 16) {
+            Text(String(localized: "Обзор")).font(Theme.listeningMono(.title, weight: .semibold)).fontDesign(nil)
+                .foregroundStyle(Theme.primary).accessibilityAddTraits(.isHeader)
+            if let song = player.current, player.isPlaying || (local.tracks[song.id] != nil && available(song)) {
+                let layout = wide ? AnyLayout(HStackLayout(alignment: .top, spacing: 24)) : AnyLayout(VStackLayout(alignment: .leading, spacing: 18))
+                layout {
+                    DeviceListeningCard(song: song, isCurrent: true, action: player.toggle)
+                    upcoming.frame(maxWidth: wide ? 360 : .infinity, alignment: .leading)
                 }
             } else {
-                Text(library.isOffline ? String(localized: "Доступно без сети") : String(localized: "Моя музыка")).font(.title2.bold())
+                let songs = local.recentlyAdded
+                if let index = songs.firstIndex(where: { available($0) }) {
+                    DeviceListeningCard(song: songs[index], isCurrent: false) {
+                        player.play(songs, at: index, shuffle: false, client: nil)
+                    }
+                } else {
+                    ContentUnavailableView {
+                        Label(songs.isEmpty ? String(localized: "Добавь свою музыку") : String(localized: "Нет доступных треков"), systemImage: "music.note.house")
+                    } description: {
+                        Text(songs.isEmpty ? String(localized: "Открой файлы на устройстве или вставь ссылку на аудиофайл.") : String(localized: "Для воспроизведения по ссылке нужен интернет."))
+                    } actions: {
+                        AddMusicMenu(showsTitle: true).frame(maxWidth: 240, minHeight: 44).buttonStyle(.bordered)
+                            .accessibilityIdentifier("home.device.add")
+                    }
+                }
+            }
+        }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func available(_ song: Song) -> Bool {
+        // При первом показе корневой экран ещё может подключать источник файлов к плееру.
+        player.isPlayable(song) || (player.localFile == nil && local.url(for: song.id) != nil)
+    }
+
+    private var upcoming: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ViewThatFits(in: .horizontal) {
+                HStack { queueHeading; Spacer(minLength: 8); queueButton }
+                VStack(alignment: .leading, spacing: 0) { queueHeading; queueButton }
+            }
+            ForEach(player.queue.upcoming.prefix(2)) { entry in
+                SongRow(song: entry.song, isCurrent: false) { player.select(entry.id) }
+                    .accessibilityIdentifier("home.device.next.\(entry.song.id)")
+            }
+            if player.queue.upcoming.isEmpty {
+                Text(String(localized: "Дальше ничего нет")).font(.subheadline).foregroundStyle(Theme.secondary)
+            }
+        }
+    }
+
+    private var queueHeading: some View {
+        Text(String(localized: "Дальше в очереди")).font(Theme.listeningMono(.headline, weight: .semibold)).fontDesign(nil)
+            .foregroundStyle(Theme.primary).fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
+    }
+
+    private var queueButton: some View {
+        Button(action: openQueue) {
+            HStack(spacing: 5) { Text(String(localized: "Вся очередь")); Image(systemName: "arrow.right") }
+                .font(.subheadline).frame(minHeight: 44)
+        }.buttonStyle(.plain).foregroundStyle(Theme.accent).accessibilityIdentifier("home.device.queue")
+    }
+}
+
+private struct DeviceListeningCard: View {
+    let song: Song
+    let isCurrent: Bool
+    let action: () -> Void
+    @Environment(PlayerStore.self) private var player
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        let playing = isCurrent && player.isPlaying
+        VStack(alignment: .leading, spacing: 7) {
+            Text(isCurrent ? (playing ? String(localized: "Сейчас играет") : String(localized: "На паузе")) : String(localized: "Из медиатеки"))
+                .font(Theme.listeningMono(.subheadline)).fontDesign(nil).foregroundStyle(Theme.secondary)
+            Text(song.title).font(Theme.listeningMono(.title, weight: .semibold)).fontDesign(nil)
+                .lineLimit(typeSize.isAccessibilitySize ? nil : 3).accessibilityIdentifier("home.device.title")
+            if let artist = song.artist, !artist.isEmpty { Text(artist).font(.body).foregroundStyle(Theme.secondary) }
+            if isCurrent {
+                HStack(spacing: 5) {
+                    Text(verbatim: timeLabel(player.elapsed)).accessibilityIdentifier("home.device.elapsed")
+                    if player.duration > 0 { Text(verbatim: "/ " + timeLabel(player.duration)) }
+                }.font(Theme.listeningMono(.subheadline)).fontDesign(nil).monospacedDigit().foregroundStyle(Theme.secondary)
+            }
+            Button(action: action) {
+                Label(isCurrent ? (playing ? String(localized: "Пауза") : String(localized: "Продолжить")) : String(localized: "Послушать добавленное"),
+                      systemImage: playing ? "pause.fill" : "play.fill")
+                    .font(.body.weight(.semibold)).padding(.horizontal, 15).frame(minHeight: 46)
+                    .background(Theme.accent, in: RoundedRectangle(cornerRadius: Theme.radius(9))).foregroundStyle(Theme.onAccent)
+                    .contentShape(Rectangle())
+            }.buttonStyle(.plain).padding(.top, 6).accessibilityIdentifier(isCurrent ? "home.device.toggle" : "home.device.start")
+        }
+        .padding(20).frame(maxWidth: .infinity, minHeight: 192, alignment: .leading).foregroundStyle(Theme.primary)
+        .background {
+            Theme.surface.overlay(alignment: .topTrailing) {
+                RecordArtwork(cover: song.coverArt, size: 208, spinning: false).offset(x: 62, y: -45)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .mask(LinearGradient(stops: [.init(color: .clear, location: 0.37), .init(color: .black.opacity(0.25), location: 0.70), .init(color: .black.opacity(0.52), location: 1)], startPoint: .leading, endPoint: .trailing))
+            }.accessibilityHidden(true).allowsHitTesting(false)
+        }
+        .clipShape(RoundedRectangle(cornerRadius: Theme.radius(12)))
+    }
+}
+
+struct OfflineHomeSection: View {
+    @Environment(LibraryStore.self) private var library
+    @Environment(DownloadStore.self) private var downloads
+
+    var body: some View {
+        let local = LocalLibrary.shared
+        let songs = local.songs.filter { local.url(for: $0.id) != nil } + downloads.songs
+        VStack(alignment: .leading, spacing: 18) {
+            HStack(spacing: 10) {
+                Image(systemName: "wifi.slash").foregroundStyle(.orange)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(String(localized: "Нет связи с сервером")).font(.subheadline.weight(.semibold))
+                    Text(String(localized: "Показано то, что есть на \(Device.name) и в загрузках.")).font(.caption).foregroundStyle(Theme.secondary)
+                }
+                Spacer()
+                Button(String(localized: "Повторить")) { Task { await library.refresh() } }.font(.callout)
+            }.padding(14).background(Theme.surface, in: RoundedRectangle(cornerRadius: Theme.radius(14)))
+            if !songs.isEmpty {
+                Text(String(localized: "Доступно без сети")).font(.title2.bold())
                 DeviceMusicCollection(songs: songs)
             }
         }

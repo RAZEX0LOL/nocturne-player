@@ -39,7 +39,12 @@ import androidx.compose.ui.composed
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
@@ -99,7 +104,7 @@ internal val LocalCoverFiles = staticCompositionLocalOf<Map<String, String>> { e
     var settingsOpen by rememberSaveable { mutableStateOf(false) }
     var fullPlayer by rememberSaveable { mutableStateOf(false) }
     var startWithQueue by rememberSaveable { mutableStateOf(false) }
-    var showLibraryAlbums by rememberSaveable { mutableStateOf(false) }
+    var requestedCategory by rememberSaveable { mutableStateOf<String?>(null) }
     val openQueue: () -> Unit = { startWithQueue = true; fullPlayer = true }
     val accent = MaterialTheme.colorScheme.primary
 
@@ -110,7 +115,7 @@ internal val LocalCoverFiles = staticCompositionLocalOf<Map<String, String>> { e
         }
     } else {
         BackHandler(vm.detail != null) { vm.closeDetail() }
-        val titles = if (vm.onDeviceOnly) listOf(tr("На телефоне"), tr("Медиатека"), tr("Поиск")) else listOf(tr("Главная"), tr("Медиатека"), tr("Поиск"))
+        val titles = listOf(tr(if (vm.onDeviceOnly) "Обзор" else "Главная"), tr("Медиатека"), tr("Поиск"))
         val icons = listOf(Icons.Rounded.Home, Icons.Rounded.LibraryMusic, Icons.Rounded.Search)
         val screenState = rememberSaveableStateHolder()
         val selectTab: (Int) -> Unit = { tab = it; vm.clearDetails() }
@@ -183,8 +188,8 @@ internal val LocalCoverFiles = staticCompositionLocalOf<Map<String, String>> { e
                             else key(detail.kind, detail.id) { DetailScreen(vm, detail) }
                         } else screenState.SaveableStateProvider(tab) {
                             when (tab) {
-                                0 -> HomeScreen(vm, openQueue, openLibrary = { showLibraryAlbums = true; selectTab(1) })
-                                1 -> LibraryScreen(vm, showLibraryAlbums) { showLibraryAlbums = false }
+                                0 -> HomeScreen(vm, openQueue, openLibrary = { requestedCategory = it; selectTab(1) })
+                                1 -> LibraryScreen(vm, requestedCategory) { requestedCategory = null }
                                 else -> SearchScreen(vm)
                             }
                         }
@@ -334,24 +339,27 @@ internal val LocalCoverFiles = staticCompositionLocalOf<Map<String, String>> { e
     }
 }
 
-@Composable private fun HomeScreen(vm: MusicViewModel, openQueue: () -> Unit, openLibrary: () -> Unit) {
-    val onDisk = remember(vm.local, vm.downloaded, vm.offline, vm.webEntries) {
-        val device = if (vm.offline) vm.local.filter { it.id !in vm.webEntries || vm.isDownloaded(it) } else vm.local
-        device + vm.downloaded
+@Composable private fun HomeScreen(vm: MusicViewModel, openQueue: () -> Unit, openLibrary: (String) -> Unit) {
+    if (vm.onDeviceOnly) {
+        DeviceOverview(vm, openQueue, addMusic = { openLibrary("На телефоне") })
+        return
     }
-    if (vm.onDeviceOnly || vm.offline) {
+    if (vm.offline) {
+        val onDisk = remember(vm.local, vm.downloaded, vm.webEntries) {
+            vm.local.filter { it.id !in vm.webEntries || vm.isDownloaded(it) } + vm.downloaded
+        }
         LazyColumn(contentPadding = PaddingValues(24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             item { OfflineBanner(vm) }
-            if (vm.offline) item { LibraryStatus(vm) }
+            item { LibraryStatus(vm) }
             item {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(if (vm.offline) tr("Доступно без сети") else tr("Моя музыка"), Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                    Text(tr("Доступно без сети"), Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                     if (onDisk.isNotEmpty()) IconButton(onClick = { vm.play(onDisk, 0, shuffle = true) }) { Icon(Icons.Rounded.Shuffle, tr("Перемешать всё")) }
                 }
             }
             item { LocalControls(vm) }
             if (onDisk.isEmpty()) item { Text(tr("На телефоне пока нет музыки"), color = Muted) }
-            if (vm.offline && vm.albums.isNotEmpty()) {
+            if (vm.albums.isNotEmpty()) {
                 item { SectionTitle(tr("Недавно добавлено")) }
                 items(vm.albums.take(6), key = { "cached-" + it.id }) { AlbumRow(it, vm) }
                 recentSection(vm)
@@ -394,7 +402,7 @@ internal val LocalCoverFiles = staticCompositionLocalOf<Map<String, String>> { e
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.weight(1f)) { SectionTitle(tr("Недавно добавлено")) }
-                TextButton(onClick = openLibrary) { Text(tr("Медиатека")); Icon(Icons.Rounded.ChevronRight, null, Modifier.size(16.dp)) }
+                TextButton(onClick = { openLibrary("Альбомы") }) { Text(tr("Медиатека")); Icon(Icons.Rounded.ChevronRight, null, Modifier.size(16.dp)) }
             }
             if (!vm.demo) LibraryStatus(vm)
         }
@@ -422,6 +430,105 @@ internal val LocalCoverFiles = staticCompositionLocalOf<Map<String, String>> { e
         if (vm.loading) item { Loading() }
         if (!vm.loading && vm.albums.isEmpty()) item { EmptyState(tr("Здесь пока тихо"), tr("Добавь музыку в Navidrome и обнови медиатеку.")) }
         if (vm.hasMore) item { TextButton(onClick = { vm.refresh(more = true) }, enabled = !vm.loading) { Text(tr("Загрузить ещё")) } }
+    }
+}
+
+@Composable private fun hasNetworkForAudioLinks(): Boolean {
+    val context = LocalContext.current
+    val manager = remember(context) { context.getSystemService(ConnectivityManager::class.java) }
+    val initial = remember(manager) { manager.getNetworkCapabilities(manager.activeNetwork)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true }
+    val internet by produceState(initial, manager) {
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
+                value = capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                    !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL)
+            }
+            override fun onLost(network: Network) { value = false }
+        }
+        manager.registerDefaultNetworkCallback(callback, Handler(Looper.getMainLooper()))
+        awaitDispose { manager.unregisterNetworkCallback(callback) }
+    }
+    return internet
+}
+
+@Composable private fun DeviceOverview(vm: MusicViewModel, openQueue: () -> Unit, addMusic: () -> Unit) {
+    val state = vm.playback
+    val hasNetwork = vm.webEntries.isEmpty() || hasNetworkForAudioLinks()
+    fun available(song: Song) = vm.isPlayable(song) && (hasNetwork || song.id !in vm.webEntries || vm.isDownloaded(song))
+    val current = state.current?.takeIf(::available)
+    val added = remember(vm.local, vm.webEntries, hasNetwork) { SongOrder.newest.apply(vm.local.filter(::available), "") }
+    val featured = current ?: added.firstOrNull()
+    if (featured == null && !vm.deviceLibraryLoaded) { Loading(); return }
+    val playing = state.playing || state.buffering
+    val accent = MaterialTheme.colorScheme.primary
+    Column(
+        Modifier.fillMaxSize().testTag("device_overview").verticalScroll(rememberScrollState()).padding(18.dp),
+        verticalArrangement = Arrangement.spacedBy(20.dp),
+    ) {
+        Column(
+            Modifier.fillMaxWidth().clip(rounded(20))
+                .background(Brush.verticalGradient(listOf(androidx.compose.ui.graphics.lerp(Surface, accent, .12f), Surface)))
+                .padding(22.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            if (featured == null) {
+                Icon(Icons.Rounded.LibraryMusic, null, Modifier.size(40.dp), tint = accent)
+                Text(tr(if (vm.local.isEmpty()) "Твоя музыка будет здесь" else "Музыке по ссылке нужна сеть"),
+                    Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmall, fontFamily = ListeningMono)
+                Text(tr(if (vm.local.isEmpty()) "Добавь файлы с устройства или ссылку на аудио."
+                    else "Подключись к интернету или добавь файл с устройства."), color = Muted)
+                Button(onClick = addMusic) { Text(tr("Добавить музыку")) }
+            } else {
+                val label = when {
+                    current == null -> "Из медиатеки"
+                    playing -> "Сейчас играет"
+                    else -> "Продолжить слушать"
+                }
+                Text(tr(label), Modifier.semantics { heading() }, color = accent, fontFamily = ListeningMono,
+                    style = MaterialTheme.typography.titleSmall)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                    Cover(featured.coverArt, vm.client, Modifier.size(72.dp))
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(featured.title, fontFamily = ListeningMono, style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        Text(tr(featured.artist), color = Muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+                if (current != null) {
+                    val duration = state.duration.takeIf { it > 0 } ?: current.duration?.let { (it * 1000).toLong() } ?: 0L
+                    val position = if (duration > 0) state.position.coerceIn(0, duration) else state.position.coerceAtLeast(0)
+                    if (duration > 0) LinearProgressIndicator(
+                        progress = { position.toFloat() / duration }, modifier = Modifier.fillMaxWidth().clearAndSetSemantics {},
+                    )
+                    Text(if (duration > 0) "${timeLabel(position)} / ${timeLabel(duration)}" else timeLabel(position),
+                        fontFamily = ListeningMono, style = MaterialTheme.typography.bodyMedium, color = Muted)
+                }
+                val buttonLabel = if (current == null) "Послушать добавленное" else if (playing) "Пауза" else "Продолжить"
+                Button(onClick = { if (current == null) vm.play(added) else vm.toggle() }, modifier = Modifier.testTag("device_overview_play")) {
+                    Icon(if (current != null && playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, null)
+                    Spacer(Modifier.width(6.dp))
+                    Text(tr(buttonLabel))
+                }
+            }
+        }
+        if (current != null) {
+            Column {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.weight(1f)) { SectionTitle(tr("На очереди")) }
+                    TextButton(onClick = openQueue, modifier = Modifier.testTag("device_overview_queue")) {
+                        Text(tr("Вся очередь"))
+                    }
+                }
+                val upcoming = remember(state.queue, state.index, vm.webEntries, vm.local, hasNetwork) {
+                    (state.index + 1 until state.queue.size).asSequence().filter { available(state.queue[it]) }.take(2).toList()
+                }
+                if (upcoming.isEmpty()) Text(tr("Дальше пока нет доступных треков."), color = Muted)
+                for (index in upcoming) {
+                    val song = state.queue[index]
+                    MusicRow(song.title, tr(song.artist), song.coverArt, vm.client) { vm.selectQueue(index) }
+                }
+            }
+        }
     }
 }
 
@@ -507,15 +614,15 @@ private fun androidx.compose.foundation.lazy.LazyListScope.recentSection(vm: Mus
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
-@Composable private fun LibraryScreen(vm: MusicViewModel, showAlbums: Boolean, handled: () -> Unit) {
+@Composable private fun LibraryScreen(vm: MusicViewModel, requestedCategory: String?, handled: () -> Unit) {
     val categories = when {
         vm.onDeviceOnly -> listOf("На телефоне", "Загрузки", "Альбомы", "Артисты", "Плейлисты", "Избранное")
         vm.offline -> listOf("Загрузки", "На телефоне", "Альбомы", "Плейлисты", "Избранное")
         else -> listOf("Альбомы", "Артисты", "Плейлисты", "Избранное", "На телефоне", "Загрузки")
     }
     var category by key("library-section") { rememberSaveable { mutableStateOf(categories.first()) } }
-    LaunchedEffect(showAlbums) {
-        if (showAlbums) { category = "Альбомы"; handled() }
+    LaunchedEffect(requestedCategory) {
+        if (requestedCategory != null) { category = requestedCategory; handled() }
     }
     var deviceGroup by rememberSaveable { mutableStateOf("Треки") }
     var createAlbum by rememberSaveable { mutableStateOf(false) }

@@ -10,8 +10,13 @@ let fail = true
 const server = createServer((request, response) => {
   const invalid = request.url.startsWith('/invalid') || (request.url.startsWith('/retry') && fail)
   const body = invalid ? Buffer.from('<html>Sign in</html>') : wav
-  response.writeHead(200, { 'Content-Type': invalid ? 'text/html' : 'audio/wav', 'Content-Length': body.length })
-  response.end(body)
+  const range = !invalid && /^bytes=(\d+)-(\d*)$/.exec(request.headers.range ?? '')
+  const start = range ? Number(range[1]) : 0
+  const end = range && range[2] ? Math.min(Number(range[2]), body.length - 1) : body.length - 1
+  const headers = { 'Content-Type': invalid ? 'text/html' : 'audio/wav', 'Content-Length': end + 1 - start, 'Accept-Ranges': 'bytes' }
+  if (range) headers['Content-Range'] = `bytes ${start}-${end}/${body.length}`
+  response.writeHead(range ? 206 : 200, headers)
+  response.end(body.subarray(start, end + 1))
 })
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
 const origin = 'http://127.0.0.1:' + server.address().port
@@ -62,6 +67,7 @@ const bind = () => page.evaluate(async () => {
 try {
   await page.goto(base)
   await btn('Начать без сервера').click()
+  await btn('Добавить музыку').click()
   await bind()
   await add(origin + '/invalid', 'Слушать')
   await page.getByText('Не удалось открыть аудиофайл. Проверьте ссылку и подключение к интернету.').waitFor()
@@ -83,12 +89,58 @@ try {
   if (engine === 'chromium') assert.ok(output.bytes > 0)
   await page.evaluate(() => window.testStore.seek(1.3))
   await page.waitForFunction(() => window.testStore.engine.element.currentTime >= 1.3)
+  await page.evaluate(() => {
+    const s = window.testStore
+    s.pause()
+    s.append([s.snapshot().queue.current.song])
+    sessionStorage.setItem('test.noNetwork', '1')
+  })
+  const savedQueue = () => page.evaluate(() => JSON.parse(localStorage.getItem('nocturne.v2.queue.on-device')).data)
+  const beforeOffline = await savedQueue()
+  assert.ok(beforeOffline.position >= 1.3)
+  const unreachable = origin + '/**'
+  await page.route(unreachable, route => route.abort('internetdisconnected'))
+  // Окно Tauri и JS-бандл остаются на устройстве; сеть недоступна только медиассылке.
+  await page.addInitScript(() => {
+    if (sessionStorage.getItem('test.noNetwork')) Object.defineProperty(navigator, 'onLine', { get: () => !sessionStorage.getItem('test.noNetwork'), configurable: true })
+  })
+  for (let restart = 0; restart < 2; restart++) {
+    await page.reload()
+    await page.getByRole('heading', { name: 'Музыка недоступна без сети' }).waitFor()
+    await bind()
+    await page.waitForFunction(() => window.testStore.snapshot().queue?.current)
+    assert.equal((await savedQueue()).position, beforeOffline.position)
+    assert.equal(await page.evaluate(() => window.testStore.snapshot().playing), false)
+    await page.evaluate(() => window.testStore.pause())
+    assert.equal((await savedQueue()).position, beforeOffline.position)
+  }
+  await page.unroute(unreachable)
+  await page.evaluate(() => { sessionStorage.removeItem('test.noNetwork'); window.dispatchEvent(new Event('online')) })
+  const resume = page.getByRole('main').getByRole('button', { name: 'Продолжить', exact: true })
+  await resume.waitFor()
+  assert.equal(await page.evaluate(() => window.testStore.snapshot().playing), false)
+  assert.equal(await page.evaluate(() => window.testStore.snapshot().position), beforeOffline.position)
+  await page.evaluate(() => {
+    for (const deck of window.testStore.engine.decks) deck.element.addEventListener('playing', () => {
+      window.firstResumedPosition ??= deck.element.currentTime
+    }, { once: true })
+  })
+  await resume.click()
+  await page.waitForFunction(({ url, position }) => {
+    const s = window.testStore
+    return s.snapshot().playing && s.engine.element.currentSrc === url && s.engine.element.currentTime > position + 0.1
+  }, { url, position: beforeOffline.position })
+  assert.ok(await page.evaluate(() => window.firstResumedPosition) >= beforeOffline.position - 0.1)
+  assert.deepEqual((await savedQueue()).queueState.order, beforeOffline.queueState.order)
+  assert.equal((await savedQueue()).queueState.current, beforeOffline.queueState.current)
+  console.log('PASS streaming-only track survives two offline restarts, retains queue occurrence and position, and resumes only on request after reconnection')
+  await btn('Медиатека').click()
   await add(url, 'Скачать')
   await page.waitForFunction(id => window.testStore.snapshot().webTracks[id].transfer?.state === 'ready', id)
   assert.equal(await row.count(), 1)
   await add(origin + '/retry.wav', 'Скачать')
   await page.getByText('Не удалось скачать аудиофайл. Проверьте ссылку и повторите загрузку.').waitFor()
-  await page.reload(); await btn('Настройки').waitFor(); await bind()
+  await page.reload(); await btn('Медиатека').click(); await bind()
   await btn('Загрузки').click()
   await page.getByText('Не удалось скачать', { exact: true }).waitFor()
   fail = false
@@ -162,7 +214,7 @@ try {
   await btn('Слушать').click()
   await page.locator('footer').getByRole('button', { name: 'Открыть альбом «All four»' }).waitFor()
   await page.reload()
-  await page.getByRole('heading', { name: 'На компьютере' }).waitFor()
+  await page.getByRole('heading', { name: 'Обзор' }).waitFor()
   await bind()
   await btn('Поиск').click()
   const search = page.getByRole('searchbox')

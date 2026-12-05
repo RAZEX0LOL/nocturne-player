@@ -34,46 +34,30 @@ struct HomeView: View {
                     ListeningWordmark()
                     Spacer(minLength: 2)
                     #if !targetEnvironment(macCatalyst)
-                    AddMusicMenu().frame(minWidth: 40, minHeight: 44)
+                    if !library.onDeviceOnly { AddMusicMenu().frame(minWidth: 40, minHeight: 44) }
                     Button { settings = true } label: { Image(systemName: "gearshape").frame(width: 40, height: 44) }
                         .accessibilityLabel(String(localized: "Настройки"))
                     #endif
-                    Button(action: showQueue) { Image(systemName: "text.line.first.and.arrowtriangle.forward").frame(width: 44, height: 44) }
-                        .accessibilityLabel(String(localized: "Очередь")).accessibilityIdentifier("home.queue")
+                    if !library.onDeviceOnly {
+                        Button(action: showQueue) { Image(systemName: "text.line.first.and.arrowtriangle.forward").frame(width: 44, height: 44) }
+                            .accessibilityLabel(String(localized: "Очередь")).accessibilityIdentifier("home.queue")
+                    }
                 }.buttonStyle(.plain).foregroundStyle(Theme.secondary).padding(.horizontal, pad)
                     .frame(minHeight: 50).background(Theme.background)
                 Rectangle().fill(Theme.divider).frame(height: 0.5).accessibilityHidden(true)
                 ScrollView {
                     VStack(alignment: .leading, spacing: 22) {
-                        if let featured {
-                            HStack(alignment: .top, spacing: 24) {
-                                HomeFeature(album: featured, recent: library.recentlyPlayed.contains { $0.id == featured.id },
-                                            height: min(440, max(292, geometry.size.height * (wide ? 0.51 : 0.49))))
-                                if wide { queuePreview.frame(width: min(330, width * 0.30)) }
-                            }
-                        }
-                        if library.isOffline || library.onDeviceOnly { OnDeviceHomeSection() }
-                        if library.isLoading && library.albums.isEmpty && !library.isOffline { ProgressView().frame(maxWidth: .infinity).padding(40) }
-                        if let error = library.error, !library.isOffline {
-                            VStack(alignment: .leading, spacing: 12) {
-                                Text(error).foregroundStyle(Theme.secondary)
-                                Button(String(localized: "Повторить")) { Task { await library.refresh() } }
-                            }
-                        }
-                        ForEach(visibleSections) { section in
-                            homeSection(section, carouselWidth: tileWidth)
-                        }
-                        if library.isDemo {
-                            Button { settings = true } label: {
-                                Label(String(localized: "Демоверсия · Подключить Navidrome"), systemImage: "server.rack")
-                                    .font(.subheadline).foregroundStyle(Theme.secondary).frame(minHeight: 44)
-                            }.buttonStyle(.plain)
-                        }
-                        if library.albums.isEmpty && !library.isLoading && library.error == nil && library.client != nil && !library.isOffline {
-                            ContentUnavailableView(String(localized: "Здесь пока тихо"), systemImage: "music.note", description: Text(String(localized: "Добавь музыку в Navidrome и обнови медиатеку.")))
+                        if library.onDeviceOnly {
+                            DeviceListeningOverview(wide: wide, openQueue: showQueue)
+                        } else {
+                            serverContent(wide: wide, tileWidth: tileWidth, queueWidth: min(330, width * 0.30),
+                                          featureHeight: min(440, max(292, geometry.size.height * (wide ? 0.51 : 0.49))))
                         }
                     }.padding(.horizontal, pad).padding(.top, 15).padding(.bottom, 24)
-                }.refreshable { await library.refresh(forceNewTracks: true) }
+                }.refreshable {
+                    if library.onDeviceOnly { await LocalLibrary.shared.scan() }
+                    else { await library.refresh(forceNewTracks: true) }
+                }
             }
         }
         .background(Theme.background)
@@ -84,6 +68,36 @@ struct HomeView: View {
         .sheet(isPresented: $homeQueue) {
             QueueView(onClose: { homeQueue = false }).appStores(library, player, DownloadStore.shared)
                 .presentationDetents([.medium, .large]).presentationDragIndicator(.visible)
+        }
+    }
+
+    @ViewBuilder private func serverContent(wide: Bool, tileWidth: CGFloat, queueWidth: CGFloat, featureHeight: CGFloat) -> some View {
+        if let featured {
+            HStack(alignment: .top, spacing: 24) {
+                HomeFeature(album: featured, recent: library.recentlyPlayed.contains { $0.id == featured.id },
+                            height: featureHeight)
+                if wide { queuePreview.frame(width: queueWidth) }
+            }
+        }
+        if library.isOffline { OfflineHomeSection() }
+        if library.isLoading && library.albums.isEmpty && !library.isOffline { ProgressView().frame(maxWidth: .infinity).padding(40) }
+        if let error = library.error, !library.isOffline {
+            VStack(alignment: .leading, spacing: 12) {
+                Text(error).foregroundStyle(Theme.secondary)
+                Button(String(localized: "Повторить")) { Task { await library.refresh() } }
+            }
+        }
+        ForEach(visibleSections) { section in
+            homeSection(section, carouselWidth: tileWidth)
+        }
+        if library.isDemo {
+            Button { settings = true } label: {
+                Label(String(localized: "Демоверсия · Подключить Navidrome"), systemImage: "server.rack")
+                    .font(.subheadline).foregroundStyle(Theme.secondary).frame(minHeight: 44)
+            }.buttonStyle(.plain)
+        }
+        if library.albums.isEmpty && !library.isLoading && library.error == nil && library.client != nil && !library.isOffline {
+            ContentUnavailableView(String(localized: "Здесь пока тихо"), systemImage: "music.note", description: Text(String(localized: "Добавь музыку в Navidrome и обнови медиатеку.")))
         }
     }
 

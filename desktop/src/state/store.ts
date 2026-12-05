@@ -20,7 +20,7 @@ import { moveItems } from '../core/order'
 import { lrclibLyrics } from '../core/lrc'
 import { effectiveReplayGain } from '../core/replaygain'
 import { fromNsp, toNsp, type Nsp, type SmartForm } from '../core/smart'
-import { PlaybackQueue, playlistTracks, type PlaylistTrack, type QueueState, type RepeatMode } from '../core/queue'
+import { PlaybackQueue, playlistTracks, type Entry, type PlaylistTrack, type QueueState, type RepeatMode } from '../core/queue'
 import type { ReplayGainMode } from '../core/replaygain'
 import { recoverListening, claimListening, type ListeningSession, keepScrobble, orderedScrobbles, remainingScrobbles, type ScrobblePlay } from '../core/scrobbles'
 import { chooseSource, isLocalId, offlinePreparation, type Availability } from '../core/source'
@@ -297,6 +297,7 @@ type Catalog = Pick<State, 'newestSongs' | 'newestCheckedAt' | 'recent' | 'catal
 class Store {
   private epoch = new SessionEpoch()
   private connectAttempt = 0
+  private deferredResume?: { entry: Entry; position: number }
   private currentSource?: { entryId: string; source: string }
   private loadAttempt = 0
   private listening?: ListeningSession
@@ -339,6 +340,8 @@ class Store {
     this.artistFilter = ''
     clearTimeout(this.queueSyncTimer)
     this.engine.reset()
+    this.deferredResume = undefined
+    this.currentSource = undefined
     this.listening = undefined
     this.palettes.clear()
     this.measuredCopies.clear()
@@ -733,7 +736,7 @@ class Store {
   async useOnDevice() {
     localStorage.setItem(STARTED_KEY, '1')
     this.activate()
-    this.patch({ status: 'ready', offline: false, error: undefined, view: { kind: 'local' }, history: [] })
+    this.patch({ status: 'ready', offline: false, error: undefined, view: { kind: 'home' }, history: [] })
     await this.loadOnDisk()
     await this.restoreQueue()
   }
@@ -2027,8 +2030,10 @@ class Store {
 
   private async startCurrent(autoplay: boolean, from = 0, restoredListening?: ListeningSession) {
     const { queue } = this.state
-    const song = queue?.current?.song
-    if (!song) return
+    const entry = queue?.current
+    if (!queue || !entry) return
+    const song = entry.song
+    if (this.deferredResume?.entry !== entry) this.deferredResume = undefined
     const current = this.epoch.capture()
     const attempt = ++this.loadAttempt
     const source = this.sourceOf(song.id)
@@ -2041,10 +2046,10 @@ class Store {
     this.startedAt = restoredListening?.startedAt ?? Date.now()
     this.scrobbled = restoredListening?.submitted ?? false
     this.listening = restoredListening ?? { account: this.queueOwner ?? 'on-device', songId: song.id, playId: crypto.randomUUID(), startedAt: this.startedAt, submitted: false }
-    this.currentSource = { entryId: queue!.current!.id, source }
-    await this.engine.load(url, song, this.replayGainFor(queue!.position), autoplay, isWebTrack(song.id) && source === 'stream')
+    this.currentSource = { entryId: entry.id, source }
+    await this.engine.load(url, song, this.replayGainFor(queue.position), autoplay, isWebTrack(song.id) && source === 'stream', from)
     if (!current() || this.state.queue !== queue || attempt !== this.loadAttempt) return
-    if (from > 0) this.engine.seek(from)
+    this.deferredResume = undefined
     this.patch({ position: from, duration: Number.isFinite(this.engine.duration) && this.engine.duration > 0 ? this.engine.duration : song.duration ?? 0 })
     void this.updateNowPlaying(song)
     void this.loadPalette(song)
@@ -2100,17 +2105,27 @@ class Store {
 
   /** Явные «играть» и «пауза» — для системных кнопок: им нужен не переключатель, а команда. */
   resume() {
-    if (this.state.queue?.current) void this.engine.play()
+    const entry = this.state.queue?.current
+    if (!entry) return
+    if (this.deferredResume?.entry === entry) {
+      if (this.isPlayable(entry.song)) void this.startCurrent(true, this.deferredResume.position, this.listening)
+      else this.showNotice(t('Трек не скачан — недоступен без сети'))
+      return
+    }
+    void this.engine.play()
   }
 
   pause() {
+    if (this.deferredResume) this.loadAttempt++
     this.engine.pause()
+    // Явная пауза может прийти между периодическими сохранениями позиции.
+    this.saveQueue()
   }
 
   toggle() {
     if (!this.state.queue?.current) return
-    if (this.engine.playing) this.engine.pause()
-    else void this.engine.play()
+    if (this.engine.playing) this.pause()
+    else this.resume()
   }
 
   async advance(automatic = false) {
@@ -2177,7 +2192,11 @@ class Store {
   }
 
   seek(position: number) {
-    this.engine.seek(position)
+    const pending = this.deferredResume
+    if (pending && pending.entry === this.state.queue?.current) {
+      pending.position = position
+      this.saveQueue()
+    } else this.engine.seek(position)
     this.patch({ position })
   }
 
@@ -2290,6 +2309,7 @@ class Store {
     const { queue } = this.state
     const owner = this.queueOwner
     if (!queue || !owner) return
+    const pending = this.deferredResume
     const snapshot: QueueSnapshot = {
       account: owner,
       natural: queue.natural.map((entry) => entry.song),
@@ -2297,7 +2317,7 @@ class Store {
       currentId: queue.current?.song.id,
       shuffle: queue.shuffle,
       repeat: queue.repeatMode,
-      position: this.engine.position,
+      position: pending && pending.entry === queue.current ? pending.position : this.engine.position,
       startedAt: this.startedAt,
       scrobbled: this.scrobbled,
       listening: this.listening,
@@ -2320,15 +2340,18 @@ class Store {
       const index = Math.max(snapshot.natural.findIndex((song) => song.id === snapshot.currentId), 0)
       const queue = snapshot.queueState ? PlaybackQueue.restore(snapshot.queueState) : new PlaybackQueue(snapshot.natural, index, snapshot.shuffle)
       queue.repeatMode = snapshot.repeat
-      const listening = snapshot.listening ?? { account: owner, songId: queue.current!.song.id, playId: crypto.randomUUID(), startedAt: snapshot.startedAt ?? Date.now(), submitted: snapshot.scrobbled ?? false }
+      const entry = queue.current
+      if (!entry) return
+      const listening = snapshot.listening ?? { account: owner, songId: entry.song.id, playId: crypto.randomUUID(), startedAt: snapshot.startedAt ?? Date.now(), submitted: snapshot.scrobbled ?? false }
       recoverListening(listening, this.repository()?.read<ScrobblePlay[]>('scrobbles') ?? [])
       this.listening = listening
       this.startedAt = listening.startedAt
       this.scrobbled = listening.submitted
-      this.patch({ queue, queueVersion: this.state.queueVersion + 1 })
-      this.saveQueue()
-      if (!queue.current || !this.isPlayable(queue.current.song)) return
-      await this.startCurrent(false, snapshot.position, listening)
+      const position = Math.max(0, snapshot.position || 0)
+      // Пока источник недоступен, позиция принадлежит записи очереди: пустой аудиоэлемент всегда показывает ноль.
+      this.deferredResume = this.isPlayable(entry.song) ? undefined : { entry, position }
+      this.patch({ queue, queueVersion: this.state.queueVersion + 1, position, duration: this.durationOf(entry.song) || 0 })
+      if (!this.deferredResume) await this.startCurrent(false, position, listening)
     } catch {
       localStorage.removeItem(QUEUE_KEY)
     }
@@ -2340,8 +2363,8 @@ class Store {
     if (!('mediaSession' in navigator)) return
     const session = navigator.mediaSession
     const handlers: Array<[MediaSessionAction, MediaSessionActionHandler]> = [
-      ['play', () => void this.engine.play()],
-      ['pause', () => this.engine.pause()],
+      ['play', () => this.resume()],
+      ['pause', () => this.pause()],
       ['previoustrack', () => void this.previous()],
       ['nexttrack', () => void this.advance()],
       ['seekto', (details) => details.seekTime !== undefined && this.seek(details.seekTime)],
