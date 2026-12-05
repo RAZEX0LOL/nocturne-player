@@ -2,6 +2,30 @@
   "$comment": "Что нового в каждой версии. Пишется при выпуске: без записи скрипты выпуска версию не опубликуют. Версия = 1.1.<число коммитов>, как номер сборки. kind: new | better | fix. platforms: mac, windows, linux, android, ios; у пункта — если он не для всех платформ версии.",
   "releases": [
     {
+      "version": "1.1.138",
+      "date": "2026-12-06",
+      "platforms": ["ios", "mac", "windows", "linux", "android"],
+      "summary": "Новый «Обзор» для музыки без сервера",
+      "summary_en": "A new Overview for listening without a server",
+      "changes": [
+        {
+          "kind": "new",
+          "text": "В «Обзоре» можно добавить первую песню или сразу послушать недавно добавленные треки. Все треки, импорт и создание альбомов собраны в «Медиатеке».",
+          "text_en": "Add your first song or play recent imports straight from Overview. Open Library to browse all tracks, import music or create albums."
+        },
+        {
+          "kind": "better",
+          "text": "Вернувшись в «Обзор», можно продолжить текущий трек, выбрать одну из двух следующих песен или открыть всю очередь.",
+          "text_en": "Return to Overview to resume your current track, pick one of the next two songs or open the full queue."
+        },
+        {
+          "kind": "fix",
+          "text": "После паузы и перезапуска плеер точнее восстанавливает позицию в треке.",
+          "text_en": "After pausing and reopening the player, playback resumes more accurately from the position you saved."
+        }
+      ]
+    },
+    {
       "version": "1.1.136",
       "date": "2026-12-05",
       "platforms": ["ios", "mac", "windows", "linux", "android"],
