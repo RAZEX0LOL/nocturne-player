@@ -2,6 +2,25 @@
   "$comment": "Что нового в каждой версии. Пишется при выпуске: без записи скрипты выпуска версию не опубликуют. Версия = 1.1.<число коммитов>, как номер сборки. kind: new | better | fix. platforms: mac, windows, linux, android, ios; у пункта — если он не для всех платформ версии.",
   "releases": [
     {
+      "version": "1.1.136",
+      "date": "2026-12-05",
+      "platforms": ["ios", "mac", "windows", "linux", "android"],
+      "summary": "Импортируй треки и собирай собственные альбомы",
+      "summary_en": "Import tracks and create your own albums",
+      "changes": [
+        {
+          "kind": "better",
+          "text": "Музыка с устройства и по ссылкам появляется в общем списке треков. Папки и теги больше не создают отдельные альбомы. Уже добавленные песни, избранное и плейлисты сохраняются.",
+          "text_en": "Music from your device and saved audio links now appear together in Tracks. Folders and file tags no longer create separate albums. Your existing tracks, favorites and playlists carry over."
+        },
+        {
+          "kind": "new",
+          "text": "В локальной медиатеке открой «Альбомы», выбери «Создать альбом» и введи название. Можно отметить отдельные песни или выбрать все сразу. Новые загрузки остаются в общем списке, а при удалении альбома песни остаются на устройстве.",
+          "text_en": "Open Albums in your on-device library, choose Create Album and give it a name. Pick individual tracks or select all at once. Future imports stay in the track list, and deleting an album keeps its songs in your library."
+        }
+      ]
+    },
+    {
       "version": "1.1.134",
       "date": "2026-12-04",
       "platforms": ["ios", "mac"],
