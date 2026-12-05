@@ -23,6 +23,19 @@ internal class DeviceCollections(context: Context) {
 
     fun tracks(id: String): List<String> = read(id)?.get("tracks")?.jsonArray?.map { it.jsonPrimitive.content }.orEmpty()
     fun create(name: String, ids: List<String>): String = ("local:playlist:" + UUID.randomUUID()).also { save(it, name, ids) }
+
+    data class SavedAlbum(val id: String, val name: String, val tracks: List<String>)
+
+    fun albums(): List<SavedAlbum> = prefs.all.keys.filter { it.startsWith("local:album:") }.mapNotNull { id ->
+        val album = read(id) ?: return@mapNotNull null
+        val name = album["name"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+        SavedAlbum(id, name, album["tracks"]?.jsonArray.orEmpty().map { it.jsonPrimitive.content }.distinct())
+    }.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.name })
+
+    fun createAlbum(name: String, ids: List<String>) {
+        save("local:album:" + UUID.randomUUID(), name, ids.distinct())
+    }
+
     fun save(id: String, name: String, ids: List<String>) {
         val json = buildJsonObject { put("name", name); put("tracks", JsonArray(ids.map(::JsonPrimitive))) }
         prefs.edit().putString(id, json.toString()).apply()
@@ -35,6 +48,9 @@ internal class DeviceCollections(context: Context) {
         for (list in lists()) {
             val stored = tracks(list.id)
             if (id in stored) save(list.id, list.name, stored.filterNot { it == id })
+        }
+        for (album in albums()) {
+            if (id in album.tracks) save(album.id, album.name, album.tracks.filterNot { it == id })
         }
     }
 }

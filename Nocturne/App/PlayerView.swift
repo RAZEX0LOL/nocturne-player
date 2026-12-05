@@ -453,15 +453,21 @@ struct PlayerView: View {
             .accessibilityAddTraits(panelQueue || modal == .queue ? .isSelected : [])
     }
 
+    private var localAlbum: DeviceAlbum? {
+        guard let song = player.current, LocalLibrary.isLocal(song.id) else { return nil }
+        return LocalLibrary.shared.album(containing: song.id, preferredID: player.deviceAlbumID)
+    }
+
+    private var albumTitle: String? {
+        guard let song = player.current else { return nil }
+        return LocalLibrary.isLocal(song.id) ? localAlbum?.title : song.album
+    }
+
     private var artworkAlbumAction: (() -> Void)? {
         guard let song = player.current, let openAlbum else { return nil }
         if LocalLibrary.isLocal(song.id) {
-            guard LocalLibrary.shared.tracks[song.id] != nil else { return nil }
-            return {
-                if let album = DeviceAlbum.containing(song, in: .shared) {
-                    openAlbum(.device(album))
-                }
-            }
+            guard let album = localAlbum else { return nil }
+            return { openAlbum(.device(album)) }
         }
         guard let id = song.albumId, !id.isEmpty else {
             // Старые ответы сервера иногда содержат только метаданные альбома.
@@ -491,7 +497,7 @@ struct PlayerView: View {
                 }.font(Theme.listeningMono(.footnote, weight: .medium)).fontDesign(nil).foregroundStyle(Theme.accent)
                     .frame(minHeight: 44).contentShape(Rectangle())
             }.buttonStyle(.plain).accessibilityIdentifier("player.sourcePlaylist")
-        } else if let song = player.current, let name = song.album, !name.isEmpty {
+        } else if let name = albumTitle, !name.isEmpty {
             if let artworkAlbumAction {
                 Button(action: artworkAlbumAction) {
                     HStack(spacing: 8) { Text(name.uppercased()).lineLimit(1); Image(systemName: "arrow.up.right") }
@@ -554,7 +560,7 @@ struct PlayerView: View {
                 artworkImage(size: size).contentShape(Rectangle())
             }.buttonStyle(.plain)
                 .accessibilityLabel(String(localized: "Открыть альбом"))
-                .accessibilityValue(player.current?.album ?? "")
+                .accessibilityValue(albumTitle ?? "")
                 .accessibilityIdentifier("player.openArtworkAlbum")
                 .highPriorityGesture(playerDrag(onArtwork: true))
         } else {

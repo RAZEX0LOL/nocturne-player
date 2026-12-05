@@ -218,7 +218,7 @@ class NavigationTest {
             assertEquals(listOf(song.id, song.id), persisted.tracks(list.id))
             val unavailable = "local:unavailable-" + java.util.UUID.randomUUID()
             persisted.save(list.id, name, listOf(song.id, unavailable, song.id))
-            assertTrue(model.deviceAlbums.any { it.name == dir.name })
+            assertFalse(model.deviceAlbums.any { it.name == dir.name })
             compose.onNodeWithTag("tab_2").performClick()
             compose.onNodeWithTag("catalog_search").performTextInput(name)
             compose.onNodeWithTag("catalog_search").performImeAction()
@@ -236,6 +236,68 @@ class NavigationTest {
             }
             compose.waitUntil(15_000) { !model.searchLoading && model.search.playlists.singleOrNull()?.id == list.id }
         } finally { file.delete(); dir.delete() }
+    }
+
+    @Test fun manualAlbumsKeepChosenTracksInOrderAcrossImports() {
+        val model = compose.runOnIdle { ViewModelProvider(compose.activity)[MusicViewModel::class.java] }
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val token = java.util.UUID.randomUUID().toString().take(7)
+        val albumName = "Album $token"
+        val otherAlbum = "All $token"
+        val directory = File(context.getExternalFilesDir(null), "Music/Folder-$token").apply { mkdirs() }
+        val names = listOf("First $token", "Second $token", "Third $token")
+        fun write(name: String) {
+            context.assets.open("listening/demo_0.m4a").use { input -> File(directory, "$name.m4a").outputStream().use(input::copyTo) }
+        }
+        val store = DeviceCollections(context)
+        try {
+            names.forEach(::write)
+            compose.runOnIdle { model.useOnDevice(); model.rescan() }
+            compose.waitUntil(20_000) { model.local.count { it.album == directory.name } == 3 }
+            val songs = model.local.filter { it.album == directory.name }
+            compose.runOnIdle {
+                assertFalse(model.deviceAlbums.any { it.name == directory.name })
+                assertNull(model.albumForSong(songs.first()))
+            }
+            compose.onNodeWithTag("tab_1").performClick()
+            compose.onNodeWithText(tr("Альбомы")).performScrollTo().performClick()
+            compose.onNodeWithText(tr("Создать альбом")).performClick()
+            compose.onNode(hasSetTextAction()).performTextInput(albumName)
+            compose.onNode(hasSetTextAction()).performImeAction()
+            compose.onNodeWithText(tr("Выбрать все")).performClick()
+            compose.onNodeWithText(tr("Выбрано: {n}", "n" to model.local.size)).assertExists()
+            compose.onNodeWithText(tr("Снять выбор")).performClick()
+            compose.onNodeWithText(tr("Создать")).assertIsNotEnabled()
+            val chosen = listOf(songs[0], songs[2])
+            for (song in chosen.reversed()) compose.onNodeWithText(song.title).performScrollTo().performClick()
+            compose.onNodeWithText(tr("Создать")).performClick()
+            val created = model.deviceAlbums.single { it.name == albumName }
+            assertEquals(chosen.map { it.id }, DeviceCollections(context).albums().single { it.id == created.id }.tracks)
+            compose.runOnIdle { model.createDeviceAlbum(otherAlbum, model.local.mapTo(mutableSetOf()) { it.id }) }
+            val all = model.deviceAlbums.single { it.name == otherAlbum }
+            assertTrue(chosen.first().id in store.tracks(all.id))
+            write("Later $token")
+            compose.runOnIdle { model.rescan() }
+            compose.waitUntil(15_000) { model.local.count { it.album == directory.name } == 4 }
+            assertFalse(model.local.first { it.title == "Later $token" }.id in store.tracks(all.id))
+            compose.onNodeWithText(albumName).performClick()
+            compose.waitUntil(10_000) { model.detail?.songs?.size == 2 }
+            compose.onNodeWithText(tr("Слушать")).performScrollTo().performClick()
+            compose.waitUntil(12_000) { model.playback.current?.id == chosen.first().id }
+            compose.runOnIdle {
+                assertFalse(model.playback.shuffle)
+                assertEquals(chosen.map { it.id }, model.playback.queue.map { it.id })
+                assertEquals(created.id, model.albumForSong(chosen.first())?.id)
+            }
+            compose.onNodeWithText(tr("Удалить альбом")).performScrollTo().performClick()
+            compose.onNodeWithText(tr("Удалить")).performClick()
+            assertFalse(store.albums().any { it.id == created.id })
+            assertTrue(model.local.map { it.id }.containsAll(chosen.map { it.id }))
+            assertTrue(store.tracks(all.id).containsAll(chosen.map { it.id }))
+        } finally {
+            store.albums().filter { it.name == albumName || it.name == otherAlbum }.forEach { store.remove(it.id) }
+            directory.deleteRecursively()
+        }
     }
 
     @Test fun shortSearchPagesUseActualOffsetsAndStopOnRepeatedIds() {

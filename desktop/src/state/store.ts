@@ -15,7 +15,7 @@ import {
   displayDuration, type Song,
   type StructuredLyrics,
 } from '../core/models'
-import { indexDeviceAlbums } from '../core/device-albums'
+import { indexDeviceAlbums, type SavedDeviceAlbum } from '../core/device-albums'
 import { moveItems } from '../core/order'
 import { lrclibLyrics } from '../core/lrc'
 import { effectiveReplayGain } from '../core/replaygain'
@@ -108,7 +108,7 @@ export interface Settings extends PersonalStyle {
 /** Что открыто в основной области окна. */
 export type View =
   | { kind: 'home' }
-  | { kind: 'local' }
+  | { kind: 'local'; albums?: boolean }
   | { kind: 'downloads' }
   | { kind: 'albums' }
   | { kind: 'album'; album: Album }
@@ -126,7 +126,7 @@ export type View =
   | { kind: 'search' }
 
 interface SavedPlaylist { playlist: Playlist; songs: Song[] }
-interface DeviceCollection { favorites: string[]; lists: Record<string, SavedPlaylist> }
+interface DeviceCollection { favorites: string[]; lists: Record<string, SavedPlaylist>; albums?: SavedDeviceAlbum[] }
 const deviceRepository = new AccountRepository(localStorage, 'device')
 interface AlbumCheck { checkedAt?: number; added: string[]; failed?: boolean }
 
@@ -418,8 +418,7 @@ class Store {
 
   private listeners = new Set<() => void>()
   private engine = new AudioEngine()
-  /** Пути своих файлов по id: в состоянии окна они не нужны, только плееру. */
-  deviceLibrary = indexDeviceAlbums([], [])
+  deviceLibrary = indexDeviceAlbums(this.state.deviceCollection.albums ?? [], this.state.local)
   private webCopies = new Map<string, platform.DownloadedTrack>()
   private webDownloadTasks = new Set<string>()
   private webRevision = 0
@@ -483,6 +482,9 @@ class Store {
   snapshot = () => this.state
 
   private patch(change: Partial<State>) {
+    if (change.local || (change.deviceCollection && change.deviceCollection.albums !== this.state.deviceCollection.albums)) {
+      this.deviceLibrary = indexDeviceAlbums(change.deviceCollection?.albums ?? this.state.deviceCollection.albums ?? [], change.local ?? this.state.local)
+    }
     // Что считается доступным, меняется только вместе с диском или связью.
     if ('downloads' in change || 'local' in change || 'offline' in change || 'client' in change) this.availability = undefined
     this.state = { ...this.state, ...change }
@@ -763,6 +765,10 @@ class Store {
       this.patch({ view, history })
       void this.load(view)
     }
+  }
+
+  showLocalAlbums(albums: boolean) {
+    if (this.state.view.kind === 'local') this.patch({ view: { kind: 'local', albums } })
   }
 
   private get online() {
@@ -1060,6 +1066,14 @@ class Store {
       [song.title, song.artist, song.album].some((field) => field?.toLocaleLowerCase().includes(needle)))
   }
 
+  matchingDeviceAlbums(query: string) {
+    const text = query.trim().toLocaleLowerCase()
+    if (!text) return []
+    const words = text.split(/\s+/)
+    return [...this.deviceLibrary.albums.values()].map(group => group.album)
+      .filter(album => words.every(word => album.name.toLocaleLowerCase().includes(word)))
+  }
+
   visiblePlaylists() {
     const remote = this.state.offline ? Object.values(this.state.savedPlaylists).map((item) => item.playlist) : this.state.playlists
     return [...remote, ...Object.values(this.state.deviceCollection.lists).map((item) => item.playlist)]
@@ -1078,6 +1092,24 @@ class Store {
   private writeDevicePlaylist(playlist: Playlist, songs: Song[]) {
     const stored = { playlist: { ...playlist, songCount: songs.length }, songs }
     return this.writeDeviceCollection({ lists: { ...this.state.deviceCollection.lists, [playlist.id]: stored } })
+  }
+
+  createDeviceAlbum(name: string, selected: ReadonlySet<string>) {
+    const title = name.trim()
+    const songIds = this.state.local.filter(song => selected.has(song.id)).map(song => song.id)
+    if (!title || !songIds.length) return
+    const album = { id: 'device-album:' + crypto.randomUUID(), name: title, songIds }
+    if (this.writeDeviceCollection({ albums: [...(this.state.deviceCollection.albums ?? []), album] })) {
+      return this.deviceLibrary.albums.get(album.id)?.album
+    }
+  }
+
+  deleteDeviceAlbum(id: string) {
+    const albums = this.state.deviceCollection.albums ?? []
+    if (!albums.some(album => album.id === id)) return
+    if (this.writeDeviceCollection({ albums: albums.filter(album => album.id !== id) })) {
+      this.section({ kind: 'local', albums: true })
+    }
   }
 
   isFavorite(song: Song) {
@@ -1253,12 +1285,18 @@ class Store {
   /** Перейти к альбому трека: сведений об альбоме у трека немного, остальное догрузит страница. */
   albumRoute(song: Song): Extract<View, { kind: 'album' | 'deviceAlbum' }> | undefined {
     if (isLocalId(song.id)) {
-      const group = this.deviceLibrary.bySong.get(song.id)
+      const groups = this.deviceLibrary.bySong.get(song.id)
+      const group = groups?.find(item => item.album.id === song.deviceAlbumId) ?? groups?.[0]
       return group ? { kind: 'deviceAlbum', album: group.album } : undefined
     }
     if (!song.albumId || isRadio(song) || song.streamUrl) return
     if (!this.online && !this.state.songs[song.albumId]?.length && !this.state.downloadedSongs.some(copy => copy.albumId === song.albumId)) return
     return { kind: 'album', album: { id: song.albumId, name: song.album ?? '', artist: song.artist, artistId: song.artistId, coverArt: song.coverArt } }
+  }
+
+  albumTag(song: Song) {
+    // У старой сохранённой очереди или плейлиста в копии метаданных могло остаться имя папки.
+    return (this.deviceLibrary.tracks.get(song.id) ?? song).album
   }
 
   openAlbumOf(song: Song) {
@@ -1561,7 +1599,6 @@ class Store {
           coverArt: track.cover ? `file:${track.cover}` : undefined,
         }))
         .sort(byAlbumThenTrack)
-      this.deviceLibrary = indexDeviceAlbums(library.tracks, local, library.folder)
       const jobs = this.repository()?.read<DownloadJob[]>('downloads') ?? []
       this.patch({
         local: this.withWebSongs(local), failedDownloads: jobs.filter((job) => job.failed).map((job) => job.song.id),

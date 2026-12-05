@@ -1,6 +1,7 @@
 import XCTest
 import CryptoKit
 import UIKit
+import AVFoundation
 
 final class NocturneUITests: XCTestCase {
     @MainActor private func openBrowserFixture(_ path: String, device: Bool = false) -> XCUIApplication {
@@ -57,6 +58,197 @@ final class NocturneUITests: XCTestCase {
         field.typeText(run)
         let track = app.buttons.matching(NSPredicate(format: "label BEGINSWITH[c] %@", title)).firstMatch
         XCTAssertTrue(track.waitForExistence(timeout: 14))
+    }
+
+    @MainActor private func openDeviceTrackLibrary() throws -> XCUIApplication {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone, "Медиатека iPhone")
+        let manager = FileManager.default
+        let folder = manager.temporaryDirectory.appendingPathComponent("Nocturne Queue Fixture", isDirectory: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
+        for (album, name, duration) in [("A Side", "Morning Fog", 21), ("A Side", "River Lights", 12), ("B Side", "Night Garden", 43)] {
+            let directory = folder.appendingPathComponent(album, isDirectory: true)
+            try manager.createDirectory(at: directory, withIntermediateDirectories: true)
+            let file = directory.appendingPathComponent(name + ".wav")
+            let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 22050, channels: 1))
+            let length = AVAudioFrameCount(22050 * duration)
+            let samples = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: length))
+            samples.frameLength = length
+            let channel = try XCTUnwrap(samples.floatChannelData?[0])
+            for i in 0..<Int(length) { channel[i] = 0.06 * sin(Float(i) * 0.09) }
+            try AVAudioFile(forWriting: file, settings: format.settings).write(from: samples)
+        }
+
+        let app = XCUIApplication()
+        app.launchArguments = ["-library.startMode", "device", "-AppleLanguages", "(ru)", "-AppleLocale", "ru_RU"]
+        app.launch()
+        app.open(folder)
+        selectTab("Медиатека", in: app)
+        return app
+    }
+
+    @MainActor private func revealDeviceControl(_ element: XCUIElement, in app: XCUIApplication, scrollingDown: Bool) {
+        // На симуляторе могут остаться другие импорты; LazyVStack создаёт строки по мере прокрутки.
+        for _ in 0..<18 {
+            if element.exists && element.isHittable { return }
+            let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.6, dy: scrollingDown ? 0.70 : 0.36))
+            let to = app.coordinate(withNormalizedOffset: CGVector(dx: 0.6, dy: scrollingDown ? 0.38 : 0.72))
+            from.press(forDuration: 0.03, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0)
+        }
+        XCTFail("Не удалось прокрутить к " + element.description)
+    }
+
+    @MainActor private func deviceRow(_ title: String, in app: XCUIApplication) -> XCUIElement {
+        app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'device.track.' AND label BEGINSWITH %@", title)).firstMatch
+    }
+
+    @MainActor func testDeviceTracksContinueAcrossSourceFolders() throws {
+        let app = try openDeviceTrackLibrary()
+        let tracks = app.segmentedControls["device.library-view"].buttons["Треки"]
+        XCTAssertTrue(tracks.waitForExistence(timeout: 12))
+        XCTAssertTrue(tracks.isSelected)
+        let first = "Morning Fog", middle = "River Lights", last = "Night Garden"
+        let one = deviceRow(first, in: app), two = deviceRow(middle, in: app), three = deviceRow(last, in: app)
+        let shuffleAll = app.buttons["Перемешать"].firstMatch
+        revealDeviceControl(three, in: app, scrollingDown: true)
+        XCTAssertLessThan(one.frame.midY, two.frame.midY)
+        XCTAssertLessThan(two.frame.midY, three.frame.midY)
+        let screenshot = XCTAttachment(screenshot: app.screenshot())
+        screenshot.name = "iPhone on-device track list"
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+        // Предыдущий режим перемешивания не должен менять порядок после нажатия на строку.
+        revealDeviceControl(shuffleAll, in: app, scrollingDown: false)
+        shuffleAll.tap()
+        revealDeviceControl(two, in: app, scrollingDown: true)
+        two.tap()
+        let mini = app.buttons["player.open"].firstMatch
+        let started = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS %@", middle), object: mini)
+        XCTAssertEqual(XCTWaiter.wait(for: [started], timeout: 8), .completed)
+        let next = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS %@", last), object: mini)
+        XCTAssertEqual(XCTWaiter.wait(for: [next], timeout: 28), .completed)
+        let shuffle = app.buttons["player.shuffle"]
+        for _ in 0..<2 where !shuffle.exists {
+            mini.coordinate(withNormalizedOffset: CGVector(dx: 0.18, dy: 0.5)).press(forDuration: 0.15)
+            _ = shuffle.waitForExistence(timeout: 4)
+        }
+        XCTAssertTrue(shuffle.exists, app.debugDescription)
+        XCTAssertFalse(shuffle.isSelected)
+    }
+
+    @MainActor func testManualDeviceAlbumsSelectTracksAndPersist() throws {
+        let app = try openDeviceTrackLibrary()
+        let picker = app.segmentedControls["device.library-view"]
+        let tracks = picker.buttons["Треки"], albums = picker.buttons["Альбомы"]
+        XCTAssertTrue(albums.waitForExistence(timeout: 12))
+        albums.tap()
+        let create = app.buttons["device.create-album"]
+        XCTAssertTrue(create.waitForExistence(timeout: 8))
+
+        func capture(_ name: String) {
+            let shot = XCTAttachment(screenshot: app.screenshot())
+            shot.name = name
+            shot.lifetime = .keepAlways
+            add(shot)
+        }
+
+        func card(_ name: String) -> XCUIElement {
+            app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'device.album.' AND label CONTAINS %@", name)).firstMatch
+        }
+        for folder in ["A Side", "B Side"] { XCTAssertFalse(card(folder).exists) }
+        let existing = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'device.album.'"))
+        if existing.count == 0 {
+            XCTAssertTrue(app.descendants(matching: .any)["device.albums-empty"].firstMatch.exists)
+            capture("Empty manual albums")
+        }
+
+        let nameField = app.textFields["device.album-name"]
+        let save = app.buttons["device.album-save"]
+        let chooseAll = app.descendants(matching: .any)["device.album-select-all"].firstMatch
+        func openCreator() {
+            for _ in 0..<2 where !nameField.exists {
+                revealDeviceControl(create, in: app, scrollingDown: false)
+                create.coordinate(withNormalizedOffset: CGVector(dx: 0.38, dy: 0.5)).press(forDuration: 0.15)
+                _ = nameField.waitForExistence(timeout: 5)
+            }
+            XCTAssertTrue(nameField.exists, app.debugDescription)
+        }
+        func choice(_ name: String) -> XCUIElement {
+            app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'device.album-choice.' AND label CONTAINS %@", name)).firstMatch
+        }
+        let firstTitle = "Morning Fog", middleTitle = "River Lights", lastTitle = "Night Garden"
+        let first = choice(firstTitle), middle = choice(middleTitle), last = choice(lastTitle)
+        let subsetName = card("Night Drive").exists ? "Night Drive " + UUID().uuidString.prefix(6) : "Night Drive"
+        let allName = card("Whole Collection").exists ? "Whole Collection " + UUID().uuidString.prefix(6) : "Whole Collection"
+        openCreator()
+        XCTAssertFalse(save.isEnabled)
+        first.tap()
+        last.tap()
+        XCTAssertFalse(save.isEnabled)
+        nameField.tap(); nameField.typeText(subsetName)
+        XCTAssertTrue(save.isEnabled)
+        save.tap()
+        let subset = card(subsetName)
+        XCTAssertTrue(subset.waitForExistence(timeout: 10))
+        subset.tap()
+        let subsetFirst = deviceRow(firstTitle, in: app), subsetLast = deviceRow(lastTitle, in: app)
+        XCTAssertTrue(subsetLast.waitForExistence(timeout: 8))
+        XCTAssertTrue(subsetFirst.exists)
+        XCTAssertFalse(deviceRow(middleTitle, in: app).exists)
+        app.buttons["Слушать"].firstMatch.tap()
+        let mini = app.buttons["player.open"].firstMatch
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS %@", firstTitle), object: mini)], timeout: 8), .completed)
+        app.buttons["Следующий трек"].firstMatch.tap()
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS %@", lastTitle), object: mini)], timeout: 8), .completed)
+
+        app.terminate()
+        app.launch()
+        selectTab("Медиатека", in: app)
+        XCTAssertTrue(subset.waitForExistence(timeout: 10))
+        XCTAssertTrue(albums.isSelected)
+        openCreator()
+        XCTAssertTrue(chooseAll.waitForExistence(timeout: 8), app.debugDescription)
+        nameField.tap(); nameField.typeText(allName + "\n")
+        XCTAssertFalse(save.isEnabled)
+        chooseAll.tap()
+        XCTAssertTrue(first.isSelected && middle.isSelected && last.isSelected)
+        capture("Device album track selection")
+        XCTAssertTrue(save.isEnabled)
+        chooseAll.tap()
+        XCTAssertFalse(first.isSelected || middle.isSelected || last.isSelected)
+        XCTAssertFalse(save.isEnabled)
+        chooseAll.tap()
+        save.tap()
+        let complete = card(allName)
+        XCTAssertTrue(complete.waitForExistence(timeout: 10))
+        XCTAssertTrue(subset.exists)
+        capture("User-created device albums")
+        complete.tap()
+        XCTAssertTrue(deviceRow(firstTitle, in: app).waitForExistence(timeout: 8))
+        XCTAssertTrue(deviceRow(middleTitle, in: app).exists)
+        XCTAssertTrue(deviceRow(lastTitle, in: app).exists)
+        // Одна песня есть в обоих альбомах. Обложка плеера должна вести в тот, из которого её запустили.
+        deviceRow(firstTitle, in: app).tap()
+        let sleeve = app.buttons["player.openArtworkAlbum"]
+        for _ in 0..<2 where !sleeve.exists {
+            mini.coordinate(withNormalizedOffset: CGVector(dx: 0.18, dy: 0.5)).press(forDuration: 0.15)
+            _ = sleeve.waitForExistence(timeout: 4)
+        }
+        XCTAssertEqual(sleeve.value as? String, allName)
+        app.buttons["Свернуть плеер"].tap()
+        app.terminate()
+        app.launch()
+        selectTab("Поиск", in: app)
+        let search = app.descendants(matching: .any)["search.field"].firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 8))
+        search.tap(); search.typeText(allName)
+        let result = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'search.device-album.' AND label == %@", allName)).firstMatch
+        XCTAssertTrue(result.waitForExistence(timeout: 10))
+        result.tap()
+        XCTAssertTrue(deviceRow(middleTitle, in: app).waitForExistence(timeout: 8))
+        selectTab("Медиатека", in: app)
+        XCTAssertTrue(card(allName).waitForExistence(timeout: 8))
+        tracks.tap()
+        XCTAssertTrue(deviceRow(firstTitle, in: app).waitForExistence(timeout: 8))
     }
 
     @MainActor func testSettingsDirectoryAndDetailScreens() throws {

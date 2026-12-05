@@ -385,6 +385,10 @@ export function AlbumView({ album, device = false }: { album: Album; device?: bo
           </div>
           <div className="album-actions">
             <PlayButtons songs={list} downloadable={!device} />
+            {device && <button className="btn" onClick={async () => {
+              if (await confirmAction(t('Удалить «{name}»?', { name: shown.name }), t('Музыкальные файлы останутся на этом устройстве.'), { confirm: t('Удалить'), danger: true }))
+                store.deleteDeviceAlbum(album.id)
+            }}>{t('Удалить альбом')}</button>}
             {!device && client && !offline && starredAlbums && (
               <button className="btn album-heart" aria-pressed={liked}
                 aria-label={liked ? t('Убрать альбом из избранного') : t('Добавить альбом в избранное')}
@@ -406,7 +410,7 @@ export function AlbumView({ album, device = false }: { album: Album; device?: bo
       </header>
       <section className="album-tracks">
         <h2 className="section-title">{t('Треки')}</h2>
-        {loaded ? <SongList songs={list} numbered browse /> : <SongListSkeleton />}
+        {loaded ? <SongList songs={list} numbered={!device} browse /> : <SongListSkeleton />}
       </section>
       <About html={albumNotes[album.id]} />
     </div>
@@ -656,6 +660,7 @@ export function SearchView() {
 
   const terms = query.trim().toLocaleLowerCase().split(/\s+/)
   const lists = query.trim() ? store.visiblePlaylists().filter((playlist) => terms.every((term) => playlist.name.toLocaleLowerCase().includes(term))) : []
+  const deviceAlbums = store.matchingDeviceAlbums(query)
 
   // Запрос уходит, когда человек перестал печатать, а не на каждую букву.
   useEffect(() => {
@@ -688,13 +693,17 @@ export function SearchView() {
       {search?.status === 'failed' && <p role="status" className="text-sm text-secondary">
         {t('Сервер недоступен')} <button className="btn btn-subtle" onClick={() => void store.search(query)}>{t('Повторить')}</button>
       </p>}
-      {search && !search.status && !search.songs.length && !search.albums.length && !search.artists.length && !lists.length && (
+      {search && !search.status && !search.songs.length && !search.albums.length && !search.artists.length && !lists.length && !deviceAlbums.length && (
         <p className="text-sm text-secondary">{t('По запросу «{query}» ничего не нашлось.', { query: search.query })}</p>
       )}
       {lists.length > 0 && <section className="space-y-2"><h2 className="section-title">{t('Плейлисты')}</h2>
         {lists.map((playlist) => <button key={playlist.id} className="btn mr-2" onClick={() => store.open({ kind: 'playlist', playlist })}>
           <Icon name="playlist" size={16} />{playlist.name}
         </button>)}</section>}
+      {deviceAlbums.length > 0 && <section className="space-y-3">
+        <h2 className="section-title">{t('Альбомы на компьютере')}</h2>
+        <AlbumGrid albums={deviceAlbums} device />
+      </section>}
       {search?.artists.length ? (
         <section className="space-y-3">
           <h2 className="section-title">{t('Артисты')}</h2>
@@ -818,19 +827,79 @@ function LocalEmpty() {
   )
 }
 
+function DeviceAlbumCreator({ songs, onClose }: { songs: Song[]; onClose: () => void }) {
+  const [name, setName] = useState('')
+  const [selected, setSelected] = useState(() => new Set<string>())
+  const [query, setQuery] = useState('')
+  const [limit, setLimit] = useState(100)
+  const filter = query.trim().toLocaleLowerCase()
+  const visible = filter ? songs.filter(song => [song.title, song.artist, song.album].some(value => value?.toLocaleLowerCase().includes(filter))) : songs
+  const selectedCount = songs.reduce((count, song) => count + Number(selected.has(song.id)), 0)
+  const allSelected = selectedCount === songs.length
+  return <form className="card space-y-3 p-4" aria-label={t('Создать альбом')} onSubmit={event => {
+    event.preventDefault()
+    const album = store.createDeviceAlbum(name, selected)
+    if (album) { onClose(); store.open({ kind: 'deviceAlbum', album }) }
+  }}>
+    <label className="block space-y-1">
+      <span>{t('Название альбома')}</span>
+      <input className="field w-full" autoFocus required value={name} onChange={event => setName(event.target.value)} />
+    </label>
+    <div className="flex flex-wrap items-center gap-3">
+      <button type="button" className="btn" onClick={() => setSelected(allSelected ? new Set() : new Set(songs.map(song => song.id)))}>
+        {t(allSelected ? 'Снять выбор' : 'Выбрать все')}
+      </button>
+      <span className="text-sm text-secondary" aria-live="polite">{t('Выбрано: {n}', { n: selectedCount })}</span>
+    </div>
+    {songs.length > 100 && <input className="field w-full" type="search" aria-label={t('Поиск в списке')} placeholder={t('Поиск в списке')}
+      value={query} onChange={event => { setQuery(event.target.value); setLimit(100) }} />}
+    <fieldset className="max-h-72 overflow-auto">
+      <legend className="sr-only">{t('Треки')}</legend>
+      {filter && !visible.length && <p className="text-sm text-secondary">{t('Ничего не нашлось')}</p>}
+      {visible.slice(0, limit).map(song => <label key={song.id} className="flex cursor-pointer items-center gap-3 py-2">
+        <input type="checkbox" checked={selected.has(song.id)} onChange={event => {
+          const next = new Set(selected)
+          if (event.target.checked) next.add(song.id)
+          else next.delete(song.id)
+          setSelected(next)
+        }} />
+        <span className="min-w-0"><span className="block truncate">{song.title}</span>
+          {song.artist && <span className="block truncate text-xs text-secondary">{song.artist}</span>}
+        </span>
+      </label>)}
+      {visible.length > limit && <button type="button" className="btn" onClick={() => setLimit(limit + 100)}>{t('Показать ещё')}</button>}
+    </fieldset>
+    <div className="flex gap-2">
+      <button type="submit" className="btn btn-accent" disabled={!name.trim() || !selectedCount}>{t('Сохранить')}</button>
+      <button type="button" className="btn" onClick={onClose}>{t('Отмена')}</button>
+    </div>
+  </form>
+}
+
 export function LocalView() {
-  const { local, webTracks, importing, failedImportSources } = useStore()
+  const { local, webTracks, importing, failedImportSources, view } = useStore()
   const [addingLink, setAddingLink] = useState(false)
   const linkButton = useRef<HTMLButtonElement>(null)
   const closeLink = () => { setAddingLink(false); requestAnimationFrame(() => linkButton.current?.focus()) }
-  const physical = local.filter(song => !isWebTrack(song.id))
-  const links = local.filter(song => isWebTrack(song.id))
-  const [showAlbums, setShowAlbums] = useState(false)
+  const showAlbums = view.kind === 'local' && view.albums
+  const [creatingAlbum, setCreatingAlbum] = useState(false)
   const groups = store.deviceLibrary.albums
   const button = 'btn'
+  const removeSelection = async (selection: Song[]) => {
+    const files = selection.filter(song => !isWebTrack(song.id))
+    const links = selection.map(song => webTracks[song.id]).filter(track => track !== undefined)
+    const message = [
+      files.length && t('Выбрано файлов: {n}. Их можно восстановить из системной корзины.', { n: files.length }),
+      links.length && t('Ссылки и их скачанные копии будут удалены с этого устройства.'),
+    ].filter(Boolean).join(' ')
+    const title = links.length ? t('Удалить из медиатеки?') : t('Переместить в корзину?')
+    if (!await confirmAction(title, message, { confirm: links.length ? t('Удалить') : t('В корзину'), danger: true })) return
+    if (files.length) await store.trashLocal(files)
+    for (const track of links) await store.removeWebTrack(track)
+  }
   return (
     <div className="space-y-6">
-      <Title action={<PlayButtons songs={local} />}>{t('На компьютере')}</Title>
+      <Title>{t('На компьютере')}</Title>
       <div className="flex flex-wrap gap-2">
         <button onClick={() => void store.importMusic('files')} disabled={importing} className={button}>
           <Icon name="add" size={14} />
@@ -853,28 +922,24 @@ export function LocalView() {
       </div>
       {addingLink && <WebTrackForm onClose={closeLink} />}
       {importing && <p className="text-sm text-secondary">{t('Добавляю музыку…')}</p>}
-      {groups.size > 0 && <div role="group" aria-label={t('На компьютере')} className="device-library-tabs">
-        <button aria-pressed={!showAlbums} onClick={() => setShowAlbums(false)}>{t('Треки')}</button>
-        <button aria-pressed={showAlbums} onClick={() => setShowAlbums(true)}>{t('Альбомы')}</button>
-      </div>}
-      {showAlbums && groups.size > 0 ? <AlbumGrid albums={[...groups.values()].map(group => group.album)} device /> : physical.length ? (
+      <div role="group" aria-label={t('На компьютере')} className="device-library-tabs">
+        <button aria-pressed={!showAlbums} onClick={() => { setCreatingAlbum(false); store.showLocalAlbums(false) }}>{t('Треки')}</button>
+        <button aria-pressed={!!showAlbums} onClick={() => store.showLocalAlbums(true)}>{t('Альбомы')}</button>
+      </div>
+      {showAlbums ? (
         <>
-          <p className="text-xs text-secondary">{t('Треков: {n}', { n: physical.length })}</p>
-          <SongList songs={physical} showAlbum onRemove={async (selected) => {
-            if (await confirmAction(t('Переместить в корзину?'), t('Выбрано файлов: {n}. Их можно восстановить из системной корзины.', { n: selected.length }), { confirm: t('В корзину'), danger: true }))
-              await store.trashLocal(selected)
-          }} removeLabel={t('В корзину')} />
+          {creatingAlbum ? <DeviceAlbumCreator songs={local} onClose={() => setCreatingAlbum(false)} /> :
+            <button className="btn btn-accent" disabled={!local.length} onClick={() => setCreatingAlbum(true)}>{t('Создать альбом')}</button>}
+          {groups.size ? <AlbumGrid albums={[...groups.values()].map(group => group.album)} device /> :
+            !creatingAlbum && <p className="text-sm text-secondary">{t(local.length ? 'Локальных альбомов пока нет.' : 'Добавьте музыку, чтобы создать альбом.')}</p>}
         </>
-      ) : (
-        links.length ? null : <LocalEmpty />
-      )}
-      {!!links.length && <section className="space-y-2" aria-label={t('Музыка по ссылкам')}>
-        <h2 className="section-title">{t('Музыка по ссылкам')}</h2>
-        <SongList songs={links} onRemove={async selection => {
-          if (await confirmAction(t('Удалить из медиатеки?'), t('Ссылки и их скачанные копии будут удалены с этого устройства.'), { confirm: t('Удалить'), danger: true }))
-            for (const song of selection) if (webTracks[song.id]) await store.removeWebTrack(webTracks[song.id]!)
-        }} />
-      </section>}
+      ) : local.length ? (
+        <>
+          <p className="text-xs text-secondary">{t('Треков: {n}', { n: local.length })}</p>
+          <SongList songs={local} showAlbum renderPlayButtons={songs => <PlayButtons songs={songs} />}
+            onRemove={removeSelection} removeLabel={local.some(song => isWebTrack(song.id)) ? t('Удалить') : t('В корзину')} />
+        </>
+      ) : <LocalEmpty />}
     </div>
   )
 }

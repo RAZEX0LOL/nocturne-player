@@ -98,24 +98,39 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
     var focusOnSource by mutableStateOf<Pair<CollectionTrack, String>?>(null); private set
     val playbackSource: CollectionTrack?
         get() {
-            playback.source?.let { return it }
+            playback.source?.let { source ->
+                // Старая очередь могла ссылаться на виртуальный альбом из тегов.
+                if (source.kind == "album" && isLocalId(source.collectionId) && source.collectionId !in deviceAlbumSongs) return null
+                return source
+            }
             val song = playback.current ?: return null
+            if (isLocalId(song.id)) return null
             val album = song.albumId?.takeIf { it.isNotBlank() } ?: return null
             return if ((client != null || demo) && song.album.isNotBlank()) CollectionTrack("album", album, song.album, 0) else null
         }
-    private fun localAlbumId(artist: String, name: String) = "local:album:" + accountHash("$artist\u0000$name")
-
+    private val deviceCollections = DeviceCollections(application)
+    private var savedAlbums by mutableStateOf(deviceCollections.albums())
+    private val deviceAlbumSongs by androidx.compose.runtime.derivedStateOf {
+        val byId = local.associateBy { it.id }
+        savedAlbums.associate { album -> album.id to album.tracks.mapNotNull(byId::get) }
+    }
     val deviceAlbums by androidx.compose.runtime.derivedStateOf {
-        local.filter { it.album.isNotBlank() }.groupBy { it.artist to it.album }.map { (key, tracks) ->
-            Album(localAlbumId(key.first, key.second), key.second, key.first, tracks.first().coverArt, tracks.size)
-        }.sortedBy { it.name.lowercase() }
+        savedAlbums.map { album ->
+            val songs = deviceAlbumSongs.getValue(album.id)
+            val artists = songs.map { it.artist }.distinct()
+            Album(album.id, album.name, artists.singleOrNull() ?: if (artists.isEmpty()) "Альбом на устройстве" else "Разные исполнители",
+                songs.firstNotNullOfOrNull { it.coverArt }, songs.size)
+        }
+    }
+    private val deviceArtistAlbums by androidx.compose.runtime.derivedStateOf {
+        deviceAlbums.flatMap { album -> deviceAlbumSongs.getValue(album.id).map { it.artist }.distinct().map { it to album } }
+            .groupBy({ it.first }, { it.second })
     }
     val deviceArtists by androidx.compose.runtime.derivedStateOf {
         local.groupBy { it.artist }.map { (name, songs) ->
-            Artist("local:artist:" + accountHash(name), name, songs.map { it.album }.filter(String::isNotBlank).distinct().size, songs.first().coverArt)
+            Artist("local:artist:" + accountHash(name), name, deviceArtistAlbums[name].orEmpty().size, songs.first().coverArt)
         }.sortedBy { it.name.lowercase() }
     }
-    private val deviceCollections = DeviceCollections(application)
     var devicePlaylists by mutableStateOf(deviceCollections.lists()); private set
     private var deviceStars by mutableStateOf(deviceCollections.favoriteIds)
     val favoriteSongs by androidx.compose.runtime.derivedStateOf { local.filter { it.id in deviceStars } + starred }
@@ -146,11 +161,12 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
 
     fun albumForSong(song: Song): Album? {
         if (song.id.startsWith("radio:")) return null
+        val source = playbackSource?.takeIf { playback.current?.id == song.id && it.kind == "album" }
         if (isLocalId(song.id)) {
-            if (song.album.isBlank()) return null
-            return Album(localAlbumId(song.artist, song.album), song.album, song.artist, song.coverArt)
+            val matches = savedAlbums.filter { song.id in it.tracks }
+            val id = matches.firstOrNull { it.id == source?.collectionId }?.id ?: matches.singleOrNull()?.id
+            return deviceAlbums.firstOrNull { it.id == id }
         }
-        val source = playback.source?.takeIf { playback.current?.id == song.id && it.kind == "album" }
         val id = song.albumId?.takeIf(String::isNotBlank) ?: source?.collectionId
         if (id != null) {
             return albums.firstOrNull { it.id == id } ?: Album(id, song.album.ifBlank { source?.title ?: tr("Альбом") }, song.artist, song.coverArt)
@@ -165,7 +181,8 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
         clearDetails()
         when (source.kind) {
             "playlist" -> openPlaylist(allPlaylists.firstOrNull { it.id == source.collectionId } ?: Playlist(source.collectionId, source.title))
-            "album" -> openAlbum(albums.firstOrNull { it.id == source.collectionId } ?: Album(source.collectionId, source.title, song.artist, song.coverArt))
+            "album" -> openAlbum(deviceAlbums.firstOrNull { it.id == source.collectionId } ?: albums.firstOrNull { it.id == source.collectionId }
+                ?: Album(source.collectionId, source.title, song.artist, song.coverArt))
             else -> return
         }
         focusOnSource = source to song.id
@@ -276,7 +293,7 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
             try {
                 reloadOnDisk()
                 if (checkingFirstLaunch && client == null && !demo &&
-                    (local.isNotEmpty() || devicePlaylists.isNotEmpty() || deviceStars.isNotEmpty())) {
+                    (local.isNotEmpty() || savedAlbums.isNotEmpty() || devicePlaylists.isNotEmpty() || deviceStars.isNotEmpty())) {
                     onDeviceOnly = true
                     vault.rememberMode(CredentialVault.Mode.device)
                 } else if (checkingFirstLaunch && client == null && !demo && !onDeviceOnly &&
@@ -622,10 +639,24 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
         }
     }
 
+    fun createDeviceAlbum(name: String, selectedIds: Set<String>) {
+        val ids = local.map { it.id }.filter { it in selectedIds }
+        if (name.isBlank() || ids.isEmpty()) return
+        deviceCollections.createAlbum(name.trim(), ids)
+        savedAlbums = deviceCollections.albums()
+    }
+
+    fun deleteDeviceAlbum() {
+        val item = detail?.takeIf { it.kind == "Альбом" && it.id in deviceAlbumSongs } ?: return
+        deviceCollections.remove(item.id)
+        savedAlbums = deviceCollections.albums()
+        search = search.copy(albums = search.albums.filterNot { it.id == item.id })
+        closeDetail()
+    }
+
     fun openAlbum(album: Album) {
         if (isLocalId(album.id)) {
-            val songs = local.filter { it.album == album.name && it.artist == album.artist }
-                .sortedWith(compareBy<Song> { it.track ?: Int.MAX_VALUE }.thenBy { it.title })
+            val songs = deviceAlbumSongs[album.id] ?: return
             loadDetail(Detail(album.name, album.coverArt, "Альбом", album.artist, id = album.id)) {
                 copy(songs = songs, loading = false)
             }
@@ -659,8 +690,8 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
     }
 
     fun openArtist(artist: Artist) = loadDetail(Detail(artist.name, artist.coverArt, "Исполнитель", id = artist.id)) {
-        if (isLocalId(artist.id)) return@loadDetail copy(albums = deviceAlbums.filter { it.artist == artist.name },
-            songs = local.filter { it.artist == artist.name && it.album.isBlank() }, loading = false)
+        if (isLocalId(artist.id)) return@loadDetail copy(albums = deviceArtistAlbums[artist.name].orEmpty(),
+            songs = local.filter { it.artist == artist.name }, loading = false)
         copy(albums = if (demo) albums.filter { it.artist == artist.name } else client?.artistAlbums(artist.id).orEmpty(), loading = false)
     }
 
@@ -1069,6 +1100,7 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
             reloadOnDisk()
             if (local.none { it.id == song.id }) {
                 deviceCollections.forgetTrack(song.id)
+                savedAlbums = deviceCollections.albums()
                 deviceStars = deviceCollections.favoriteIds
                 devicePlaylists = deviceCollections.lists()
             }
@@ -1228,7 +1260,11 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
         featuredLoading = true
         viewModelScope.launch {
             try {
-                val songs = if (demo) DemoLibrary.songs(album) else client?.songs(album.id).orEmpty()
+                val songs = when {
+                    isLocalId(album.id) -> deviceAlbumSongs[album.id].orEmpty()
+                    demo -> DemoLibrary.songs(album)
+                    else -> client?.songs(album.id).orEmpty()
+                }
                 if (version != sessionVersion || startingQueue !== queue) return@launch
                 val first = songs.indexOfFirst(::isPlayable)
                 if (first < 0) { notice = tr("Нет доступных треков"); return@launch }

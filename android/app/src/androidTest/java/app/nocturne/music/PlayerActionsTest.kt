@@ -200,11 +200,14 @@ class PlayerActionsTest {
                     assertNull(model.albumForSong(Song("radio:test", "Radio")))
                     assertEquals("unlisted", model.albumForSong(Song("remote", "Track", albumId = "unlisted"))?.id)
                     val local = model.local.first { it.album == directory.name }
+                    assertNull(model.albumForSong(local))
+                    model.createDeviceAlbum(directory.name, model.local.filter { it.album == directory.name }.mapTo(mutableSetOf()) { it.id })
                     model.openAlbum(requireNotNull(model.albumForSong(local)))
                 }
                 compose.waitUntil(10_000) { model.detail?.songs?.size == 2 && model.detail?.title == directory.name }
                 assertEquals(listOf(1, 2), model.detail!!.songs.map { it.track })
             } finally {
+                DeviceCollections(context).let { store -> store.albums().filter { it.name == directory.name }.forEach { store.remove(it.id) } }
                 compose.runOnIdle {
                     model.settings.chooseLanguage(oldLanguage)
                     model.settings.useCoverSwipe(oldSwipe)

@@ -96,6 +96,11 @@ export function CommandPalette({
         group: t('Плейлисты'),
         run: () => (onClose(), store.open({ kind: 'playlist', playlist })),
       })),
+      ...store.matchingDeviceAlbums(query).map(album => ({
+        id: album.id, title: album.name, subtitle: t('Альбом'), cover: album.coverArt,
+        icon: 'album' as IconName, group: t('Альбомы на компьютере'),
+        run: () => (onClose(), store.open({ kind: 'deviceAlbum', album })),
+      })),
     ].filter(Boolean) as Command[]
     const local = query.trim() ? actions.filter((command) => matches(`${command.title} ${command.subtitle ?? ''}`, query)) : actions.slice(0, 12)
     const remote: Command[] = [

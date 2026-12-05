@@ -15,6 +15,8 @@ export interface Song {
   artistId?: string
   album?: string
   albumId?: string
+  /** Альбом, из которого запущен локальный трек. Исходные теги файла хранятся отдельно. */
+  deviceAlbumId?: string
   coverArt?: string
   /** Секунды, дробные: сервер отдаёт длительность с долями. */
   duration?: number

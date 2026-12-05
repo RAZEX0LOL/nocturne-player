@@ -719,6 +719,7 @@ struct DownloadsList: View {
 struct PlayButtons: View {
     let songs: [Song]
     var playlistID: String? = nil
+    var deviceAlbumID: String? = nil
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(LibraryStore.self) private var library
     @Environment(PlayerStore.self) private var player
@@ -726,14 +727,15 @@ struct PlayButtons: View {
         // В List автоматический стиль объединяет нажатия кнопок одной строки: вместе
         // со «Слушать» срабатывает «Перемешать». У каждой кнопки должно быть своё действие.
         let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
-        let available = library.isOffline ? songs.filter(player.isPlayable) : songs
+        let available = library.isOffline || (library.onDeviceOnly && !NetworkMonitor.shared.isOnline)
+            ? songs.filter(player.isPlayable) : songs
         layout {
-            Button { player.play(available, shuffle: false, client: library.client, playlistID: playlistID) } label: {
+            Button { player.play(available, shuffle: false, client: library.client, playlistID: playlistID, deviceAlbumID: deviceAlbumID) } label: {
                 Label(available.count == songs.count ? String(localized: "Слушать") : String(localized: "Слушать доступные · \(available.count) из \(songs.count)"), systemImage: "play.fill")
                     .frame(maxWidth: .infinity, minHeight: 46)
                     .background(Theme.accent, in: RoundedRectangle(cornerRadius: Theme.radius(13))).foregroundStyle(Theme.onAccent)
             }
-            Button { player.play(available, at: available.indices.randomElement() ?? 0, shuffle: true, client: library.client, playlistID: playlistID) } label: {
+            Button { player.play(available, at: available.indices.randomElement() ?? 0, shuffle: true, client: library.client, playlistID: playlistID, deviceAlbumID: deviceAlbumID) } label: {
                 Label(String(localized: "Перемешать"), systemImage: "shuffle")
                     .frame(maxWidth: .infinity, minHeight: 46)
                     .background(Theme.raised, in: RoundedRectangle(cornerRadius: Theme.radius(13))).foregroundStyle(Theme.primary)
@@ -1616,6 +1618,11 @@ struct SearchView: View {
             (!library.isOffline || LocalLibrary.shared.isPlaylist($0.id) || library.pinnedPlaylists.contains($0.id)) }
     }
 
+    private var matchedDeviceAlbums: [DeviceAlbum] {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return LocalLibrary.shared.albums.filter { $0.title.localizedCaseInsensitiveContains(term) }
+    }
+
     private func nextPage() async {
         guard let client = library.client, let page = morePage, !loadingNext else { return }
         let key = request
@@ -1633,10 +1640,10 @@ struct SearchView: View {
 
     private func count(_ scope: Filter) -> Int {
         switch scope {
-        case .all: (result.artist?.count ?? 0) + (result.album?.count ?? 0) + (result.song?.count ?? 0) + matchedPlaylists.count
+        case .all: count(.artists) + count(.albums) + count(.songs) + count(.playlists)
         case .playlists: matchedPlaylists.count
         case .artists: result.artist?.count ?? 0
-        case .albums: result.album?.count ?? 0
+        case .albums: (result.album?.count ?? 0) + matchedDeviceAlbums.count
         case .songs: result.song?.count ?? 0
         }
     }
@@ -1745,10 +1752,15 @@ struct SearchView: View {
                 }
             }.id(Filter.artists)
         }
-        if show(.albums), let albums = result.album, !albums.isEmpty {
+        if show(.albums), count(.albums) > 0 {
             LazyVStack(alignment: .leading, spacing: 14) {
                 sectionHeading(String(localized: "Альбомы"))
-                ForEach(albums) { AlbumRow(album: $0) }
+                ForEach(matchedDeviceAlbums) { album in
+                    NavigationLink { DeviceAlbumView(album: album) } label: {
+                        Label(album.title, systemImage: "square.stack").frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    }.accessibilityIdentifier("search.device-album." + album.id)
+                }
+                ForEach(result.album ?? []) { AlbumRow(album: $0) }
             }.id(Filter.albums)
         }
         if show(.songs), let songs = result.song, !songs.isEmpty {

@@ -141,15 +141,13 @@ fn read_track(root: &Path, path: &Path, covers: &Path) -> LocalTrack {
     let hash = stable_hash(&relative);
     let stem = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
     let (number_from_name, title_from_name) = split_track_number(&stem);
-    let parent = path.parent().filter(|parent| *parent != root);
-    let folder_name = parent.and_then(|p| p.file_name()).map(|s| s.to_string_lossy().to_string());
 
     let mut track = LocalTrack {
         id: format!("local:{hash}"),
         path: path.to_string_lossy().to_string(),
         title: title_from_name,
         artist: None,
-        album: folder_name,
+        album: None,
         album_artist: None,
         disc: None,
         track: number_from_name,
@@ -168,7 +166,7 @@ fn read_track(root: &Path, path: &Path, covers: &Path) -> LocalTrack {
         track.title = title;
     }
     track.artist = clean(tag.artist()).or(track.artist);
-    track.album = clean(tag.album()).or(track.album);
+    track.album = clean(tag.album());
     track.album_artist = tag.get_string(&ItemKey::AlbumArtist).map(str::trim).filter(|text| !text.is_empty()).map(str::to_string);
     track.disc = tag.disk();
     track.track = tag.track().or(track.track);
@@ -631,6 +629,25 @@ mod tests {
         data.extend_from_slice(&samples.to_le_bytes());
         data.resize(44 + samples as usize, 128);
         fs::write(path, data).unwrap();
+    }
+
+    #[test]
+    fn imported_folder_is_not_an_album_tag() {
+        let area = tempfile::tempdir().unwrap();
+        let folder = area.path().join("Folder name");
+        fs::create_dir(&folder).unwrap();
+        let file = folder.join("01 - Recording.wav");
+        write_wav(&file, 1);
+        let read = || read_track(area.path(), &file, area.path());
+        let original = read();
+        assert_eq!(original.album, None);
+        assert_eq!(original.title, "Recording");
+        let mut tag = lofty::tag::Tag::new(lofty::tag::TagType::RiffInfo);
+        tag.set_album("Tagged album".to_owned());
+        tag.save_to_path(&file, lofty::config::WriteOptions::default()).unwrap();
+        let tagged = read();
+        assert_eq!(tagged.album.as_deref(), Some("Tagged album"));
+        assert_eq!(tagged.id, original.id);
     }
 
     #[test]

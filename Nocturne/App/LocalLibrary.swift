@@ -35,6 +35,12 @@ final class LocalLibrary {
         var size: Int
         var modified: Date?
         var web: WebSource?
+        var albumTagChecked: Bool?
+
+        var importFolder: String? {
+            guard web == nil, path.contains("/") else { return nil }
+            return ((path as NSString).deletingLastPathComponent as NSString).lastPathComponent
+        }
     }
 
     struct WebSource: Codable, Sendable {
@@ -58,12 +64,19 @@ final class LocalLibrary {
 
     /// Album order, then track number, then title.
     var songs: [Song] {
-        tracks.values.filter { $0.web?.confirmed != false }.map(\.song).sorted {
-            let lhs = ($0.album ?? "", $0.track ?? 0), rhs = ($1.album ?? "", $1.track ?? 0)
-            if lhs.0 != rhs.0 { return lhs.0.localizedStandardCompare(rhs.0) == .orderedAscending }
-            if lhs.1 != rhs.1 { return lhs.1 < rhs.1 }
-            return $0.title.localizedStandardCompare($1.title) == .orderedAscending
-        }
+        // Папка сохраняет привычный порядок импорта, но не становится альбомом трека.
+        let entries = tracks.values.filter { $0.web?.confirmed != false }
+            .map { (song: $0.song, sortAlbum: $0.song.album ?? $0.importFolder ?? "") }
+        return entries.sorted {
+            let album = $0.sortAlbum.localizedStandardCompare($1.sortAlbum)
+            if album != .orderedSame { return album == .orderedAscending }
+            let lhs = $0.song.track ?? 0, rhs = $1.song.track ?? 0
+            if lhs != rhs { return lhs < rhs }
+            let title = $0.song.title.localizedStandardCompare($1.song.title)
+            if title != .orderedSame { return title == .orderedAscending }
+            // Две копии с одинаковыми тегами должны сохранять порядок и после перезапуска.
+            return $0.song.id < $1.song.id
+        }.map(\.song)
     }
     var recentlyAdded: [Song] { tracks.values.filter { $0.web?.confirmed != false }.sorted { $0.added > $1.added }.map(\.song) }
     var totalSize: Int { tracks.values.reduce(0) { $0 + $1.size } }
@@ -81,6 +94,8 @@ final class LocalLibrary {
     private struct Collections: Codable {
         var favoriteIDs: [String] = []
         var playlists: [DevicePlaylist] = []
+        // В индексах, сохранённых до появления пользовательских альбомов, этого поля нет.
+        var albums: [DeviceAlbum]?
     }
     private var collections = Collections()
     private static let collectionsURL = URL.applicationSupportDirectory.appendingPathComponent("device-collections.json")
@@ -95,6 +110,30 @@ final class LocalLibrary {
         collections.playlists.first(where: { $0.id == id }).map { item in item.songIDs.compactMap { tracks[$0]?.song } }
     }
     func isPlaylist(_ id: String) -> Bool { collections.playlists.contains { $0.id == id } }
+
+    var albums: [DeviceAlbum] { collections.albums ?? [] }
+
+    func album(containing songID: String, preferredID: String?) -> DeviceAlbum? {
+        if let preferredID, let album = albums.first(where: { $0.id == preferredID && $0.songIDs.contains(songID) }) { return album }
+        return albums.first { $0.songIDs.contains(songID) }
+    }
+
+    func createAlbum(_ title: String, songIDs: [String]) throws {
+        let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, !songIDs.isEmpty, Set(songIDs).count == songIDs.count,
+              songIDs.allSatisfy({ id in tracks[id].map { $0.web?.confirmed != false } == true }) else {
+            throw DeviceAlbum.InvalidSelection()
+        }
+        var changed = collections
+        changed.albums = albums + [DeviceAlbum(id: UUID().uuidString, title: name, songIDs: songIDs)]
+        try persist(changed)
+    }
+
+    func deleteAlbum(_ id: String) throws {
+        var changed = collections
+        changed.albums = albums.filter { $0.id != id }
+        try persist(changed)
+    }
 
     private func persist(_ changed: Collections) throws {
         try FileManager.default.createDirectory(at: Self.collectionsURL.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -242,7 +281,10 @@ final class LocalLibrary {
         var changed = updated.count != local.count
         for (path, stamp) in files {
             let old = previous[path]
-            if let old, old.size == stamp.size, old.modified == stamp.modified { continue }
+            if let old, old.size == stamp.size, old.modified == stamp.modified {
+                // Старый индекс мог подставить имя папки. Только в этом случае один раз перечитываем тег.
+                if old.albumTagChecked == true || old.song.album == nil || old.song.album != old.importFolder { continue }
+            }
             var track = await Task.detached(priority: .utility) { await Self.readTrack(path: path) }.value
             guard generation == scanGeneration else { return }
             track.added = old?.added ?? track.added
@@ -372,14 +414,13 @@ final class LocalLibrary {
             if trackNumber == nil { trackNumber = Int(match.1) }
             fileName = String(match.2)
         }
-        let folder = url.deletingLastPathComponent().lastPathComponent
         if let artwork { try? artwork.write(to: artworkURL(for: id), options: .atomic) }
         let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
         let song = Song(id: id, title: title?.nilIfBlank ?? fileName, artist: artist?.nilIfBlank,
-                        album: album?.nilIfBlank ?? (folder == musicFolder.lastPathComponent ? nil : folder),
+                        album: album?.nilIfBlank,
                         coverArt: artwork == nil ? nil : id,
                         duration: seconds.flatMap { $0.isFinite ? $0 : nil }, suffix: url.pathExtension.lowercased(), size: Int64(size), track: trackNumber)
-        return Track(path: path, song: song, added: Date(), size: size)
+        return Track(path: path, song: song, added: Date(), size: size, albumTagChecked: true)
     }
 }
 
@@ -387,28 +428,14 @@ private extension String {
     var nilIfBlank: String? { trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : self }
 }
 
-/// Groups songs (on-device or downloaded) into album tiles for offline browsing.
-struct DeviceAlbum: Identifiable, Hashable {
+struct DeviceAlbum: Identifiable, Hashable, Codable {
     let id: String
     let title: String
-    let artist: String?
-    let coverArt: String?
-    let songs: [Song]
+    let songIDs: [String]
 
-    private static func key(for song: Song) -> String { "\(song.album ?? "")|\(song.artist ?? "")" }
+    @MainActor var songs: [Song] { songIDs.compactMap { LocalLibrary.shared.tracks[$0]?.song } }
 
-    @MainActor static func containing(_ song: Song, in library: LocalLibrary) -> DeviceAlbum? {
-        let key = key(for: song)
-        let members = library.tracks.values.lazy.map(\.song).filter { Self.key(for: $0) == key }
-        return group(Array(members)).first
-    }
-
-    static func group(_ songs: [Song]) -> [DeviceAlbum] {
-        let groups = Dictionary(grouping: songs, by: key(for:))
-        return groups.map { key, songs in
-            let sorted = songs.sorted { ($0.track ?? 0, $0.title) < ($1.track ?? 0, $1.title) }
-            return DeviceAlbum(id: key, title: sorted.first?.album ?? String(localized: "Без альбома"),
-                               artist: sorted.first?.artist, coverArt: sorted.first { $0.coverArt != nil }?.coverArt, songs: sorted)
-        }.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+    struct InvalidSelection: LocalizedError {
+        var errorDescription: String? { String(localized: "Укажи название и выбери доступные треки для альбома.") }
     }
 }

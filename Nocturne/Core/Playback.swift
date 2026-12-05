@@ -192,6 +192,7 @@ struct QueueSnapshot: Codable, Equatable, Sendable {
     var queue: PlaybackQueue
     var elapsed: Double
     var listening: ListeningSession? = nil
+    var deviceAlbumID: String? = nil
 }
 
 /// Одно прослушивание — одна отметка. Правила проверяются shared/cases/scrobbles.json.

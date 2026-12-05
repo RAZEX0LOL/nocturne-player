@@ -49,9 +49,11 @@ function TrackInformation({ song, version }: { song: Song; version?: string }) {
   useTransport()
   const [copied, setCopied] = useState(false)
   const data = store.trackDiagnostics(song)
+  const albumTag = store.albumTag(song)
   const source = data.source === 'local' ? t('Локальный файл') : data.source === 'download' ? t('Скачанная копия') : isWebTrack(song.id) ? t('Ссылка на аудиофайл') : t('Сервер')
   const rows = [
     [t('Название'), song.title], [t('Исполнитель'), song.artist ?? '—'],
+    ...(isLocalId(song.id) && albumTag ? [[t('Альбом'), albumTag]] : []),
     [t('Источник'), source], [t('Длительность в каталоге'), formatTime(song.duration) || '—'],
     ...(data.playerDurationSeconds === undefined ? [] : [[t('Длительность в плеере'), formatTime(data.playerDurationSeconds)]]),
     [t('Формат оригинала'), song.suffix?.toUpperCase() ?? '—'],
@@ -176,8 +178,10 @@ export function SongList({
   onDropSongs,
   playlistId,
   focusTrack,
+  renderPlayButtons,
 }: {
   songs: Song[]
+  renderPlayButtons?: (songs: Song[]) => React.ReactNode
   playlistId?: string
   focusTrack?: PlaylistTrack
   numbered?: boolean
@@ -192,6 +196,7 @@ export function SongList({
   onDropSongs?: (songs: Song[], insertAt?: number) => void
 }) {
   const { queue, playing, downloads, downloading, client, offline, settings } = useStore()
+  const library = store.deviceLibrary
   const origins = useMemo(() => playlistId ? playlistTracks(playlistId, songs) : undefined, [playlistId, songs])
   const currentOrigin = queue?.current?.origin
   const currentIndex = currentOrigin && currentOrigin.playlistId === playlistId ? playlistTrackIndex(currentOrigin, songs) : undefined
@@ -213,14 +218,16 @@ export function SongList({
   const rows = useMemo(() => {
     const normalize = (value: string) => value.normalize('NFD').replace(/\p{M}/gu, '').toLocaleLowerCase()
     const text = normalize(query.trim())
-    const indexed = songs.map((song, index) => ({ song, index })).filter(({ song }) => !text || normalize(`${song.title} ${song.artist ?? ''} ${song.album ?? ''}`).includes(text))
+    const albumName = (song: Song) => (showAlbum && isLocalId(song.id) ? store.albumRoute(song)?.album.name : undefined) ?? store.albumTag(song)
+    const indexed = songs.map((song, index) => ({ song, index, albumName: albumName(song) }))
+      .filter(({ song, albumName }) => !text || normalize(`${song.title} ${song.artist ?? ''} ${store.albumTag(song) ?? ''} ${albumName ?? ''}`).includes(text))
     if (!sort) return indexed
     const value = (song: Song): string | number => {
       switch (sort.key) {
         case 'created': return song.created ? Date.parse(song.created) || 0 : 0
         case 'artist': return (song.artist ?? '').toLocaleLowerCase()
         case 'title': return song.title.toLocaleLowerCase()
-        case 'album': return (song.album ?? '').toLocaleLowerCase()
+        case 'album': return (albumName(song) ?? '').toLocaleLowerCase()
         case 'rating': return store.ratingOf(song)
         case 'duration': return store.durationOf(song) ?? 0
       }
@@ -232,7 +239,7 @@ export function SongList({
       return (sort.descending ? -order : order) || a.index - b.index
     })
     return sorted
-  }, [songs, sort, query, downloads])
+  }, [songs, sort, query, downloads, showAlbum, library])
 
   const virtual = rows.length > 120
   const rowGroup = useRef<HTMLOListElement>(null)
@@ -422,6 +429,7 @@ export function SongList({
 
   return (
     <div className="space-y-3">
+      {renderPlayButtons?.(rows.map(row => row.song))}
       {(browse || songs.length >= 20) && <>
       <div className="flex flex-wrap items-center gap-2">
         <input className="field min-w-40 flex-1" aria-label={t('Поиск в списке')} placeholder={t('Поиск в списке')} value={query} onChange={(event) => setQuery(event.target.value)} />
@@ -456,7 +464,7 @@ export function SongList({
       {/* Постоянная высота удерживает прокрутку WebKit, пока React заменяет видимые строки. */}
       <ol ref={rowGroup} role="rowgroup" className={virtual ? 'virtual-song-rows' : undefined}
         style={virtual ? { height: rows.length * windowRows.height } : undefined}>
-        {rows.slice(first, end).map(({ song, index }, localIndex) => {
+        {rows.slice(first, end).map(({ song, index, albumName }, localIndex) => {
           const position = first + localIndex
           const current = song.id === currentId && (currentIndex === undefined || currentIndex === index)
           const starred = store.isFavorite(song)
@@ -534,7 +542,7 @@ export function SongList({
                   ) : (
                     (song.artist ?? t('Неизвестный исполнитель'))
                   )}
-                  {showAlbum && song.album ? <span className="md:hidden">{` · ${song.album}`}</span> : ''}
+                  {showAlbum && albumName ? <span className="md:hidden">{` · ${albumName}`}</span> : ''}
                 </span>
               </span>
               {showAlbum && (
@@ -548,10 +556,10 @@ export function SongList({
                       }}
                       tabIndex={-1}
                     >
-                      {song.album}
+                      {albumName}
                     </button>
                   ) : (
-                    song.album
+                    albumName
                   )}
                 </span>
               )}

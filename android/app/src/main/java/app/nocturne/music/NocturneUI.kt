@@ -361,11 +361,12 @@ internal val LocalCoverFiles = staticCompositionLocalOf<Map<String, String>> { e
         return
     }
     val playing = vm.playback.current
-    val source = vm.playback.source
+    val source = vm.playbackSource
     val currentAlbumId = if (source?.kind == "album") source.collectionId else playing?.albumId
-    val featured = vm.albums.firstOrNull { it.id == currentAlbumId }
-        ?: currentAlbumId?.let { id -> playing?.takeIf { it.album.isNotBlank() }?.let { Album(id, it.album, it.artist, it.coverArt) } }
-        ?: vm.recentlyPlayed ?: vm.albums.firstOrNull()
+    val currentAlbum = if (playing != null && isLocalId(playing.id)) vm.albumForSong(playing)
+        else vm.albums.firstOrNull { it.id == currentAlbumId }
+            ?: currentAlbumId?.let { id -> playing?.takeIf { it.album.isNotBlank() }?.let { Album(id, it.album, it.artist, it.coverArt) } }
+    val featured = currentAlbum ?: vm.recentlyPlayed ?: vm.albums.firstOrNull()
     LazyColumn(contentPadding = PaddingValues(horizontal = 18.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
         featured?.let { album -> item {
             BoxWithConstraints(Modifier.fillMaxWidth()) {
@@ -517,6 +518,11 @@ private fun androidx.compose.foundation.lazy.LazyListScope.recentSection(vm: Mus
         if (showAlbums) { category = "Альбомы"; handled() }
     }
     var deviceGroup by rememberSaveable { mutableStateOf("Треки") }
+    var createAlbum by rememberSaveable { mutableStateOf(false) }
+    if (createAlbum) CreateDeviceAlbum(vm.local, { createAlbum = false }) { name, ids ->
+        vm.createDeviceAlbum(name, ids)
+        createAlbum = false
+    }
     var createOnDevice by rememberSaveable { mutableStateOf<Boolean?>(null) }
     createOnDevice?.let { local -> CreatePlaylistDialog(local, { createOnDevice = null }) { name ->
         vm.createPlaylist(name, emptyList(), local); createOnDevice = null
@@ -546,9 +552,10 @@ private fun androidx.compose.foundation.lazy.LazyListScope.recentSection(vm: Mus
             }
             if (vm.offline) item { OfflineBanner(vm) }
             when (current) {
-                "На телефоне" -> localSection(vm, deviceGroup) { deviceGroup = it }
+                "На телефоне" -> localSection(vm, deviceGroup, { createAlbum = true }) { deviceGroup = it }
                 "Загрузки" -> downloadsSection(vm)
                 "Альбомы" -> {
+                    if (vm.onDeviceOnly) item { DeviceAlbumsHeader(vm) { createAlbum = true } }
                     if (!vm.demo && !vm.onDeviceOnly) item { LibraryStatus(vm) }
                     val albums = if (vm.onDeviceOnly) vm.deviceAlbums else vm.albums
                     items((albums.size + columns - 1) / columns, key = { "albums-" + albums[it * columns].id }) { row ->
@@ -585,25 +592,27 @@ private fun androidx.compose.foundation.lazy.LazyListScope.recentSection(vm: Mus
     }
 }
 
-private fun androidx.compose.foundation.lazy.LazyListScope.localSection(vm: MusicViewModel, group: String, choose: (String) -> Unit) {
+private fun androidx.compose.foundation.lazy.LazyListScope.localSection(vm: MusicViewModel, group: String, createAlbum: () -> Unit, choose: (String) -> Unit) {
     item { LocalControls(vm) }
-    if (vm.local.isEmpty()) {
-        item { EmptyState(tr("На телефоне пока нет музыки"), tr("Добавь файлы или папку кнопками выше. Поддерживаются MP3, M4A, AAC, FLAC, WAV, OGG.")) }
-    } else {
-        item { Text(tr("Треков: {n}", "n" to vm.local.size), color = Muted, style = MaterialTheme.typography.bodySmall) }
-        if (!vm.onDeviceOnly) item {
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("Треки", "Альбомы", "Артисты").forEach { kind ->
-                    FilterChip(selected = group == kind, onClick = { choose(kind) }, label = { Text(tr(kind)) })
-                }
+    if (vm.local.isNotEmpty()) item { Text(tr("Треков: {n}", "n" to vm.local.size), color = Muted, style = MaterialTheme.typography.bodySmall) }
+    if (!vm.onDeviceOnly) item {
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("Треки", "Альбомы", "Артисты").forEach { kind ->
+                FilterChip(selected = group == kind, onClick = { choose(kind) }, label = { Text(tr(kind)) })
             }
         }
-        when (if (vm.onDeviceOnly) "Треки" else group) {
-            "Альбомы" -> items(vm.deviceAlbums, key = { it.id }) { AlbumRow(it, vm) }
-            "Артисты" -> items(vm.deviceArtists, key = { it.id }) { artist ->
-                MusicRow(artist.name, tr("Альбомов: {n}", "n" to artist.albumCount), artist.coverArt, null) { vm.openArtist(artist) }
-            }
-            else -> itemsIndexed(vm.local) { index, song -> SongRow(song, vm) { vm.play(vm.local, index) } }
+    }
+    when (if (vm.onDeviceOnly) "Треки" else group) {
+        "Альбомы" -> {
+            item { DeviceAlbumsHeader(vm, createAlbum) }
+            items(vm.deviceAlbums, key = { it.id }) { AlbumRow(it, vm) }
+        }
+        "Артисты" -> items(vm.deviceArtists, key = { it.id }) { artist ->
+            MusicRow(artist.name, tr("Альбомов: {n}", "n" to artist.albumCount), artist.coverArt, null) { vm.openArtist(artist) }
+        }
+        else -> {
+            if (vm.local.isEmpty()) item { EmptyState(tr("На телефоне пока нет музыки"), tr("Добавь файлы или папку кнопками выше. Поддерживаются MP3, M4A, AAC, FLAC, WAV, OGG.")) }
+            itemsIndexed(vm.local) { index, song -> SongRow(song, vm) { vm.play(vm.local, index) } }
         }
     }
 }
@@ -700,7 +709,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.downloadsSection(vm: 
 }
 
 @Composable private fun AlbumRow(album: Album, vm: MusicViewModel) =
-    MusicRow(album.name, "${tr(album.artist)} · ${album.year ?: ""}", album.coverArt, vm.client) { vm.openAlbum(album) }
+    MusicRow(album.name, listOfNotNull(tr(album.artist), album.year?.toString()).joinToString(" · "), album.coverArt, vm.client) { vm.openAlbum(album) }
 
 @Composable private fun MusicRow(title: String, subtitle: String, cover: String?, client: NavidromeClient?, action: () -> Unit) {
     Row(Modifier.fillMaxWidth().clickable(onClick = action).padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -719,8 +728,10 @@ private fun androidx.compose.foundation.lazy.LazyListScope.downloadsSection(vm: 
     var order by remember(detail.title) { mutableStateOf(SongOrder.original) }
     var sorting by remember { mutableStateOf(false) }
     var deleting by rememberSaveable(detail.id) { mutableStateOf(false) }
-    if (deleting) AlertDialog(onDismissRequest = { deleting = false }, title = { Text(tr("Удалить плейлист?")) }, text = { Text(detail.title) },
-        confirmButton = { TextButton(onClick = { deleting = false; vm.deleteDevicePlaylist() }) { Text(tr("Удалить")) } },
+    val isAlbum = detail.kind == "Альбом"
+    if (deleting) AlertDialog(onDismissRequest = { deleting = false }, title = { Text(tr(if (isAlbum) "Удалить альбом?" else "Удалить плейлист?")) },
+        text = { Text(if (isAlbum) tr("Треки останутся в медиатеке.") else detail.title) },
+        confirmButton = { TextButton(onClick = { deleting = false; if (isAlbum) vm.deleteDeviceAlbum() else vm.deleteDevicePlaylist() }) { Text(tr("Удалить")) } },
         dismissButton = { TextButton(onClick = { deleting = false }) { Text(tr("Отмена")) } })
     var selecting by remember(detail.title) { mutableStateOf(false) }
     var selected by remember(detail.songs) { mutableStateOf(setOf<Int>()) }
@@ -794,8 +805,8 @@ private fun androidx.compose.foundation.lazy.LazyListScope.downloadsSection(vm: 
                     Text(tr("Новых треков: {n} · Показать", "n" to detail.addedIds.size))
                 }
             }
-            if (detail.kind == "Плейлист" && isLocalId(detail.id)) {
-                TextButton(onClick = { deleting = true }) { Text(tr("Удалить плейлист")) }
+            if ((isAlbum || detail.kind == "Плейлист") && isLocalId(detail.id)) {
+                TextButton(onClick = { deleting = true }) { Text(tr(if (isAlbum) "Удалить альбом" else "Удалить плейлист")) }
             }
             if (detail.kind == "Плейлист" && !isLocalId(detail.id) && vm.client != null && !detail.loading && detail.available) {
                 val pinned = detail.id in vm.pinnedIds
@@ -1135,7 +1146,7 @@ private fun Modifier.playerSwipe(onDown: () -> Unit, canDismiss: () -> Boolean =
 @Composable private fun PlayerStage(vm: MusicViewModel, song: Song, wide: Boolean, viewportHeight: Int,
     openSource: () -> Unit, openAlbum: (Album) -> Unit, close: () -> Unit, pinTransport: Boolean, preview: Boolean, showQueue: () -> Unit) {
     val scroll = rememberScrollState()
-    val album = remember(song, vm.albums, vm.playback.source) { vm.albumForSong(song) }
+    val album = remember(song, vm.albums, vm.deviceAlbums, vm.playback.source) { vm.albumForSong(song) }
     Layout(modifier = Modifier.fillMaxWidth().testTag("player_stage").verticalScroll(scroll), content = {
         val albumAction = if (album != null) {
             val name = tr("Открыть альбом «{album}»", "album" to album.name)

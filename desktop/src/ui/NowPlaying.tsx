@@ -130,6 +130,7 @@ export function NowPlaying({ onClose, onMini }: { onClose: () => void; onMini: (
 
   if (!song) return null
   const album = store.albumRoute(song)
+  const albumName = album?.album.name || store.albumTag(song)
   const Art = album ? 'button' : 'div'
   const openAlbum = () => { onClose(); store.openAlbumOf(song) }
 
@@ -206,8 +207,8 @@ export function NowPlaying({ onClose, onMini }: { onClose: () => void; onMini: (
             </div>
           </div>
           <section className="stage-notes">
-            {song.album && <button className="stage-album" disabled={!album} onClick={openAlbum}>
-              <Icon name="album" size={14} /><span>{song.album}</span>{album && <Icon name="chevronRight" size={13} />}
+            {albumName && <button className="stage-album" disabled={!album} onClick={openAlbum}>
+              <Icon name="album" size={14} /><span>{albumName}</span>{album && <Icon name="chevronRight" size={13} />}
             </button>}
             <div className="stage-heading">
               <h1 className="stage-title" title={song.title}>{song.title}</h1>

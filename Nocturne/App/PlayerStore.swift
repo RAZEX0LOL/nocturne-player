@@ -9,6 +9,7 @@ final class PlayerStore {
     static let shared = PlayerStore()
 
     private(set) var queue = PlaybackQueue()
+    private(set) var deviceAlbumID: String?
     /// What the user asked for; stays true while the stream buffers or waits for the network.
     private(set) var isPlaying = false
     private(set) var isBuffering = false
@@ -135,7 +136,7 @@ final class PlayerStore {
         return !offlineOnly || localFile?(song.id) != nil || directStreams[song.id] != nil
     }
 
-    func play(_ songs: [Song], at index: Int = 0, shuffle: Bool? = nil, client: NavidromeClient?, playlistID: String? = nil) {
+    func play(_ songs: [Song], at index: Int = 0, shuffle: Bool? = nil, client: NavidromeClient?, playlistID: String? = nil, deviceAlbumID: String? = nil) {
         guard songs.indices.contains(index) else { return }
         self.client = LibraryStore.shared.isDemo ? nil : (client ?? self.client)
         var list = songs, start = index
@@ -150,6 +151,7 @@ final class PlayerStore {
             list = playable.map(\.element); start = selected
         }
         let repeatMode = queue.repeatMode
+        self.deviceAlbumID = deviceAlbumID
         queue = PlaybackQueue(songs: list, startAt: start, shuffle: shuffle ?? queue.shuffle, playlistID: playlistID)
         queue.repeatMode = repeatMode
         startCurrent(at: 0, autoplay: true)
@@ -313,6 +315,7 @@ final class PlayerStore {
     func cycleRepeat() { repeatMode = repeatMode == .off ? .all : repeatMode == .all ? .one : .off }
 
     func stop() {
+        deviceAlbumID = nil
         serverSyncTask?.cancel()
         serverQueueTouched = false
         StatsStore.shared.observe(nil, session: nil)
@@ -361,6 +364,7 @@ final class PlayerStore {
               !restored.song.id.hasPrefix("radio-") else { return }
         self.client = client
         queue = snapshot.queue
+        deviceAlbumID = snapshot.deviceAlbumID
         listening = snapshot.listening
         listening?.recover(pending: pendingScrobbles)
         listeningEntry = queue.current?.id
@@ -383,6 +387,7 @@ final class PlayerStore {
               !snapshot.queue.items.contains(where: { DemoLibrary.audioAsset(for: $0.song.id) != nil }),
               snapshot.queue.current != nil else { return }
         queue = snapshot.queue
+        deviceAlbumID = snapshot.deviceAlbumID
         listening = snapshot.listening
         listening?.recover(pending: pendingScrobbles)
         listeningEntry = queue.current?.id
@@ -406,7 +411,7 @@ final class PlayerStore {
         // Демо — временная витрина: она не должна заменять личную очередь или попасть на сервер.
         guard !LibraryStore.shared.isDemo else { return }
         let account = client?.credentials.account ?? Self.onDeviceAccount
-        let snapshot = QueueSnapshot(account: account, queue: queue, elapsed: elapsed, listening: listening)
+        let snapshot = QueueSnapshot(account: account, queue: queue, elapsed: elapsed, listening: listening, deviceAlbumID: deviceAlbumID)
         guard let data = try? JSONEncoder().encode(snapshot) else { return }
         try? FileManager.default.createDirectory(at: Self.snapshotURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         try? data.write(to: Self.snapshotURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])

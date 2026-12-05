@@ -10,6 +10,8 @@ import { t } from '../i18n'
  * не открывая страницу — как в Feishin и Apple Music.
  */
 export function AlbumCard({ album, width, device = false }: { album: Album; width?: number; device?: boolean }) {
+  const localSongs = device ? store.deviceLibrary.albums.get(album.id)?.songs : undefined
+  const firstPlayable = localSongs?.findIndex(song => store.isPlayable(song)) ?? -1
   return (
     <div className="group relative min-w-0 shrink-0 snap-start" style={width ? { width } : undefined}>
       <button
@@ -23,12 +25,13 @@ export function AlbumCard({ album, width, device = false }: { album: Album; widt
         </span>
         <span className="block truncate font-medium">{album.name}</span>
         <span className="block truncate text-xs text-secondary">
-          {album.artist ?? t('Неизвестный исполнитель')}
+          {device ? t('Треков: {n}', { n: album.songCount ?? 0 }) : album.artist ?? t('Неизвестный исполнитель')}
           {album.year ? ` · ${album.year}` : ''}
         </span>
       </button>
       <button
-        onClick={() => device ? void store.play(store.deviceLibrary.albums.get(album.id)?.songs ?? [], 0, false) : void store.playAlbum(album)}
+        disabled={device && firstPlayable < 0}
+        onClick={() => localSongs ? void store.play(localSongs, firstPlayable) : void store.playAlbum(album)}
         className="btn-accent absolute bottom-[4.25rem] right-4 grid h-11 w-11 translate-y-1 place-items-center rounded-full opacity-0 shadow-lg transition-all duration-150 group-hover:translate-y-0 group-hover:opacity-100 focus-visible:opacity-100"
         title={t('Слушать')}
         aria-label={t('Слушать альбом {name}', { name: album.name })}

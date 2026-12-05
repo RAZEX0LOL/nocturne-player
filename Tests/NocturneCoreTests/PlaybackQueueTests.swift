@@ -79,9 +79,14 @@ final class PlaybackQueueTests: XCTestCase {
     func testSnapshotRoundTrip() throws {
         var queue = PlaybackQueue(songs: songs, startAt: 2, shuffle: true)
         queue.repeatMode = .all
-        let snapshot = QueueSnapshot(account: "joe@https://host", queue: queue, elapsed: 42)
+        var snapshot = QueueSnapshot(account: "joe@https://host", queue: queue, elapsed: 42, deviceAlbumID: "device-album-a")
         let decoded = try JSONDecoder().decode(QueueSnapshot.self, from: JSONEncoder().encode(snapshot))
         XCTAssertEqual(decoded, snapshot)
+        var legacy = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(snapshot)) as? [String: Any])
+        legacy.removeValue(forKey: "deviceAlbumID")
+        snapshot.deviceAlbumID = nil
+        let restored = try JSONDecoder().decode(QueueSnapshot.self, from: JSONSerialization.data(withJSONObject: legacy))
+        XCTAssertEqual(restored, snapshot)
     }
 
     func testPlaylistReturnPreservesDuplicateOccurrenceThroughQueueEditsAndRestore() throws {

@@ -113,7 +113,10 @@ try {
     window.__TAURI_INTERNALS__ = {invoke: async cmd => cmd==='local_library' ? {folder:'/fixture',tracks} : []}
     try { await store.loadOnDisk() } finally { delete window.__TAURI_INTERNALS__ }
     if (store.albumRoute({ id:'local:solo',title:'Без альбома' })) throw Error('Unlinked standalone file')
+    if (store.albumTag({id:'local:solo',title:'Без альбома',album:'Old folder'}) !== undefined) throw Error('Stale folder tag in restored queue')
     const archived = {id:'local:a',title:'Старая очередь'}
+    if (store.albumRoute(archived) || store.deviceLibrary.albums.size) throw Error('Imported tags created an album')
+    store.createDeviceAlbum('На диске', new Set(['local:a', 'local:b']))
     if (store.albumRoute(archived)?.album?.name !== 'На диске') throw Error('Restored local queue link')
   })
   const requestsBefore = remoteAlbums.length

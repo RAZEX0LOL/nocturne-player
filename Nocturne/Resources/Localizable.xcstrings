@@ -1221,10 +1221,18 @@
     "%lld треков · %@": {
       "localizations": {
         "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%lld tracks · %@"
-          }
+          "variations": { "plural": {
+            "one": { "stringUnit": { "state": "translated", "value": "%1$lld track · %2$@" } },
+            "other": { "stringUnit": { "state": "translated", "value": "%1$lld tracks · %2$@" } }
+          } }
+        },
+        "ru": {
+          "variations": { "plural": {
+            "one": { "stringUnit": { "state": "translated", "value": "%1$lld трек · %2$@" } },
+            "few": { "stringUnit": { "state": "translated", "value": "%1$lld трека · %2$@" } },
+            "many": { "stringUnit": { "state": "translated", "value": "%1$lld треков · %2$@" } },
+            "other": { "stringUnit": { "state": "translated", "value": "%1$lld трека · %2$@" } }
+          } }
         }
       }
     },
@@ -1397,7 +1405,9 @@
         }
       }
     },
-    "Без альбома": {},
+    "Без альбома": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "No album" } } }
+    },
     "Без лимита": {
       "localizations": {
         "en": {
@@ -1448,7 +1458,9 @@
         }
       }
     },
-    "Браузер": {},
+    "Браузер": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Browser" } } }
+    },
     "В избранное": {
       "localizations": {
         "en": {
@@ -1548,6 +1560,9 @@
           }
         }
       }
+    },
+    "Вид медиатеки": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Library view" } } }
     },
     "Включает похожие треки на тот, что играет сейчас.": {
       "localizations": {
@@ -1841,7 +1856,9 @@
         }
       }
     },
-    "Добавить музыку": {},
+    "Добавить музыку": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Add music" } } }
+    },
     "Добавить сервер": {
       "localizations": {
         "en": {
@@ -1937,7 +1954,9 @@
         }
       }
     },
-    "Доступно без сети": {},
+    "Доступно без сети": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Available offline" } } }
+    },
     "Искать в LRCLIB": {
       "localizations": {
         "en": {
@@ -2463,7 +2482,9 @@
         }
       }
     },
-    "Моя музыка": {},
+    "Моя музыка": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "My music" } } }
+    },
     "Мята": {
       "localizations": {
         "en": {
@@ -2995,7 +3016,9 @@
         }
       }
     },
-    "Папка": {},
+    "Папка": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Folder" } } }
+    },
     "Папка целиком": {},
     "Параллели": {
       "extractionState": "stale",
@@ -3808,6 +3831,27 @@
         }
       }
     },
+    "Не удалось создать альбом": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Couldn’t create album" } } }
+    },
+    "Создать альбом": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Create album" } } }
+    },
+    "Название альбома": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Album name" } } }
+    },
+    "Снять выбор": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Deselect all" } } }
+    },
+    "Собери свой альбом из треков, добавленных на устройство.": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Create an album from tracks you’ve added to this device." } } }
+    },
+    "Удалить альбом": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Delete album" } } }
+    },
+    "Укажи название и выбери доступные треки для альбома.": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Enter an album name and select tracks from your library." } } }
+    },
     "Создать": {
       "localizations": {
         "en": {
@@ -4211,7 +4255,9 @@
       }
     },
     "Файл уже есть в медиатеке": {},
-    "Файлы": {},
+    "Файлы": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Files" } } }
+    },
     "Файлы с %@": {},
     "Фильтр": {
       "localizations": {
