@@ -3,6 +3,7 @@ import type { Song } from '../core/models'
 import { replayGainVolume, type ReplayGainMode } from '../core/replaygain'
 import { debugLog } from '../debug'
 import { t } from '../i18n'
+import { fullyPlayed, type PlaybackEvent } from '../core/playback-observations'
 import { platformName } from '../native'
 
 /** Те же полосы, что в приложении на iPhone, чтобы настройки звучали одинаково. */
@@ -25,7 +26,8 @@ export const EQ_PRESETS: Record<string, number[]> = {
 class Deck {
   readonly element = new Audio()
   /** Чей трек уже загружен в элемент; адрес потока каждый раз новый, поэтому помним id. */
-  songID?: string
+  song?: Song
+  get songID() { return this.song?.id }
   sourceURL?: string
   resumeAt = 0
   /** Своя громкость в Web Audio: выравнивание ReplayGain и кроссфейд, до общего эквалайзера. */
@@ -51,9 +53,9 @@ class Deck {
 
   get fetching() { return !!this.request }
 
-  hold(songID: string, url: string, resumeAt = 0) {
+  hold(song: Song, url: string, resumeAt = 0) {
     this.clearLocalSource()
-    this.songID = songID
+    this.song = song
     this.sourceURL = url
     this.resumeAt = resumeAt
     if (platformName === 'linux' && url.startsWith('asset://localhost/')) {
@@ -97,7 +99,7 @@ class Deck {
   }
 
   readyForPlay() {
-    if (this.failed && this.asset && this.songID) this.hold(this.songID, this.asset)
+    if (this.failed && this.asset && this.song) this.hold(this.song, this.asset)
     return this.ready
   }
 
@@ -112,7 +114,7 @@ class Deck {
   }
 
   release() {
-    this.songID = undefined
+    this.song = undefined
     this.sourceURL = undefined
     this.resumeAt = 0
     this.element.pause()
@@ -177,6 +179,9 @@ export class AudioEngine {
   /** Пауза поставлена нами (кнопкой, клавишей, концом очереди), а не движком окна. */
   private pausedOnPurpose = true
 
+  onEvent?: (event: PlaybackEvent, position?: number, mediaError?: number) => void
+  onContext?: (state: AudioContextState) => void
+  onNaturalEnd?: (song: Song, url: string, duration: number) => void
   onEnded?: () => void
   /**
    * Переход начался раньше конца трека: следующий уже звучит. Плеер должен сдвинуть очередь
@@ -208,6 +213,7 @@ export class AudioEngine {
     })
     element.addEventListener('ended', () => {
       if (this.decks[index] !== deck || !element.ended) return
+      if (deck.song && deck.sourceURL && fullyPlayed(element.played, element.duration)) this.onNaturalEnd?.(deck.song, deck.sourceURL, element.duration)
       // Уходящий элемент доиграл под новым — отпускаем его, переход закончен.
       if (this.transition?.from === index) return this.finishTransition()
       if (mine()) this.onEnded?.()
@@ -234,10 +240,11 @@ export class AudioEngine {
       this.onStateChange?.(false, false)
     })
     element.addEventListener('waiting', () => mine() && this.onStateChange?.(!element.paused, true))
-    for (const name of ['play', 'playing', 'pause', 'waiting', 'stalled', 'suspend', 'ended', 'error']) {
-      element.addEventListener(name, () =>
-        debugLog(`audio${index} ${name} t=${element.currentTime.toFixed(1)} ctx=${this.context?.state ?? '-'}`),
-      )
+    for (const name of ['play', 'playing', 'pause', 'waiting', 'stalled', 'suspend', 'ended', 'error'] as const) {
+      element.addEventListener(name, () => {
+        if (mine() && name !== 'suspend' && deck.songID) this.onEvent?.(name, Math.round(element.currentTime), element.error?.code)
+        debugLog(`audio${index} ${name} t=${element.currentTime.toFixed(1)} ctx=${this.context?.state ?? '-'}`)
+      })
     }
     element.addEventListener('error', () => {
       if (!element.error) return
@@ -295,6 +302,7 @@ export class AudioEngine {
       deck.level.connect(this.filters[0]!)
     }
     context.onstatechange = () => {
+      this.onContext?.(context.state)
       debugLog(`context ${context.state}`)
       if (!this.pausedOnPurpose && this.active !== AudioEngine.DIRECT && context.state !== 'running' && context.state !== 'closed') {
         void context.resume().catch(() => {})
@@ -317,14 +325,14 @@ export class AudioEngine {
     if (direct || this.active === AudioEngine.DIRECT) {
       this.deck.release()
       this.active = direct ? AudioEngine.DIRECT : 0
-      this.deck.hold(song.id, url)
+      this.deck.hold(song, url)
     } else if (this.spare.songID === song.id) {
       // Трек уже скачан во второй элемент — играем его, а не начинаем загрузку заново.
       debugLog(`swap to prepared deck ${1 - this.active}`)
       this.deck.release()
       this.active = 1 - this.active
     } else {
-      this.deck.hold(song.id, url)
+      this.deck.hold(song, url)
     }
     this.deck.trackVolume = replayGainVolume(mode, song)
     this.setLevel(this.deck, this.deck.trackVolume)
@@ -469,7 +477,7 @@ export class AudioEngine {
     if (this.spare.songID === song.id || this.deck.songID === song.id) return
     this.cancelTransitionStart()
     debugLog(`prepare next in deck ${1 - this.active}`)
-    this.spare.hold(song.id, url)
+    this.spare.hold(song, url)
   }
 
   clearPrepared() {
@@ -499,8 +507,8 @@ export class AudioEngine {
   }
 
   restoreOutput(songID: string) {
-    const { sourceURL, trackVolume } = this.deck
-    if (this.deck.songID !== songID || !sourceURL) return false
+    const { sourceURL, trackVolume, song } = this.deck
+    if (!song || song.id !== songID || !sourceURL) return false
     const autoplay = !this.pausedOnPurpose && !this.element.ended
     const direct = this.active === AudioEngine.DIRECT
     const position = songID.startsWith('radio:') ? 0 : this.position
@@ -523,7 +531,7 @@ export class AudioEngine {
     this.setVolume(this.volume)
     this.setRate(this.rate)
     this.deck.trackVolume = trackVolume
-    this.deck.hold(songID, sourceURL, position)
+    this.deck.hold(song, sourceURL, position)
     this.pausedOnPurpose = !autoplay
     if (autoplay) void this.play()
     return true

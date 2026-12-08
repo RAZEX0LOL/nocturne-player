@@ -144,3 +144,90 @@ final class NavidromeClientTests: XCTestCase {
         XCTAssertEqual(response.album?.song?.first?.userRating, 4)
     }
 }
+
+private final class InterruptedAudioProtocol: URLProtocol, @unchecked Sendable {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+    override func startLoading() {
+        let url = request.url!
+        let offset = request.value(forHTTPHeaderField: "Range")
+        let isResume = offset == "bytes=4-" && request.value(forHTTPHeaderField: "If-Range") == "\"v1\""
+        if url.path == "/stale", isResume {
+            let response = HTTPURLResponse(url: url, statusCode: 416, httpVersion: nil, headerFields: nil)!
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocolDidFinishLoading(self)
+            return
+        }
+        let replaced = url.path == "/stale" || (url.path == "/changed" && isResume)
+        let status = isResume && !replaced ? 206 : 200
+        var headers = ["Content-Type": "audio/mpeg", "ETag": replaced ? "\"v2\"" : "\"v1\"",
+                       "Content-Length": status == 206 ? "6" : "10"]
+        if status == 206 { headers["Content-Range"] = "bytes 4-9/10" }
+        let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: headers)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        let bytes = replaced ? "ABCDEFGHIJ" : (isResume ? "456789" : "0123")
+        client?.urlProtocol(self, didLoad: Data(bytes.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+}
+
+extension NavidromeClientTests {
+    func testFreshTransferResumesVerifiedBytesAfterRelaunchOrReplacesChangedSource() async throws {
+        for endpoint in ["same", "changed"] {
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: folder) }
+            let url = URL(string: "https://music.example/" + endpoint)!
+            let config = URLSessionConfiguration.ephemeral
+            config.protocolClasses = [InterruptedAudioProtocol.self]
+            func fresh() -> ResumableAudioTransfer {
+                ResumableAudioTransfer(folder: folder, nameForResponse: { _ in "example.mp3" }, progress: { _ in })
+            }
+            do { _ = try await fresh().fetch(url, configuration: config); XCTFail("Truncated transfer succeeded") }
+            catch { XCTAssertEqual((error as? URLError)?.code, .networkConnectionLost) }
+            XCTAssertEqual(ResumableAudioTransfer.savedProgress(in: folder), 0.4)
+            let result = try await fresh().fetch(url, configuration: config)
+            XCTAssertEqual(try Data(contentsOf: result.file), Data((endpoint == "same" ? "0123456789" : "ABCDEFGHIJ").utf8))
+        }
+    }
+
+    func testOutdatedRangeRestartsFromZeroInOneAttempt() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let checkpoint = ResumableAudioTransfer.Checkpoint(validator: "\"v1\"", expected: 10, name: "test.mp3")
+        try JSONEncoder().encode(checkpoint).write(to: folder.appendingPathComponent("checkpoint.json"))
+        try Data("0123".utf8).write(to: folder.appendingPathComponent("audio.part"))
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [InterruptedAudioProtocol.self]
+        let transfer = ResumableAudioTransfer(folder: folder, nameForResponse: { _ in "example.mp3" }, progress: { _ in })
+        let result = try await transfer.fetch(URL(string: "https://music.example/stale")!, configuration: config)
+        XCTAssertEqual(try Data(contentsOf: result.file), Data("ABCDEFGHIJ".utf8))
+    }
+
+    func testConnectionFeedbackDistinguishesPathCredentialsAndDNS() {
+        let host = URL(string: "http://nas.example.ts.net:4533")
+        let wrongPath = NavidromeClient.connectionMessage(MusicError.http(404), server: host)
+        XCTAssertEqual(wrongPath, NavidromeClient.connectionMessage(MusicError.invalidResponse, server: host))
+        XCTAssertNotEqual(wrongPath, NavidromeClient.connectionMessage(MusicError.server(40), server: host))
+        XCTAssertTrue(NavidromeClient.connectionMessage(URLError(.cannotFindHost), server: host).contains("MagicDNS"))
+        XCTAssertFalse(NavidromeClient.connectionMessage(URLError(.cannotConnectToHost), server: URL(string: "https://nas.example")).contains("Tailscale"))
+    }
+
+    func testOriginalStreamDurationFollowsRecordingVersion() throws {
+        let seed = Song(id: "s1", title: "Test", duration: 192, suffix: "mp3", size: 125_500)
+        let saved = try XCTUnwrap(StreamDurationRecord(seed, seconds: 100))
+        XCTAssertTrue(saved.matches(seed))
+        var changed = seed
+        changed.size = 130_000
+        XCTAssertFalse(saved.matches(changed))
+        changed = seed
+        changed.updated = "2026-02-01"
+        XCTAssertFalse(saved.matches(changed))
+        changed = seed
+        changed.changed = "2026-02-01"
+        XCTAssertFalse(saved.matches(changed))
+        XCTAssertNil(StreamDurationRecord(seed, seconds: .infinity))
+        XCTAssertNil(StreamDurationRecord(Song(id: "s1", title: "No revision"), seconds: 100))
+    }
+}

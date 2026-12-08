@@ -148,24 +148,43 @@ enum WebImport {
         try? LocalLibrary.shared.writeWebTrack(track)
     }
 
+    static func transferFolder(_ address: WebAudioAddress) -> URL {
+        URL.applicationSupportDirectory.appendingPathComponent("WebTransfers", isDirectory: true)
+            .appendingPathComponent(String(address.id.dropFirst("local:web:".count)), isDirectory: true)
+    }
+
     @MainActor static func download(_ address: WebAudioAddress, player: PlayerStore) {
         do { guard try begin(address, title: nil, page: nil, player: player) else { return } }
         catch { player.show(String(localized: "Загрузка не удалась")); return }
         player.show(String(localized: "Загрузка началась"))
+        let folder = transferFolder(address).appendingPathComponent("direct", isDirectory: true)
+        let model = BrowserModel.shared
+        model.progressByTrack[address.id] = ResumableAudioTransfer.savedProgress(in: folder) ?? 0
         Task {
+            defer { model.progressByTrack[address.id] = nil }
             do {
-                let (temporary, response) = try await URLSession.shared.download(from: address.url)
-                defer { try? FileManager.default.removeItem(at: temporary) }
-                if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) { throw LinkError.unreachable }
-                guard canImport(response, allowUnknownFile: true) else { throw LinkError.notAudio }
-                let folder = stagingFolder()
-                defer { try? FileManager.default.removeItem(at: folder) }
-                let file = folder.appendingPathComponent(fileName(for: response))
-                try FileManager.default.moveItem(at: temporary, to: file)
-                try await finish(file, id: address.id, player: player)
+                let transfer = ResumableAudioTransfer(folder: folder, nameForResponse: { response in
+                    canImport(response, allowUnknownFile: true) ? fileName(for: response) : nil
+                }, progress: { fraction in
+                    Task { @MainActor in
+                        if model.progressByTrack[address.id] != nil { model.progressByTrack[address.id] = fraction }
+                    }
+                })
+                let result = try await transfer.fetch(address.url)
+                let staging = stagingFolder()
+                defer { try? FileManager.default.removeItem(at: staging) }
+                let file = staging.appendingPathComponent(result.name)
+                try FileManager.default.linkItem(at: result.file, to: file)
+                do { try await finish(file, id: address.id, player: player) }
+                catch let error as LinkError {
+                    try? FileManager.default.removeItem(at: folder)
+                    throw error
+                }
+                try? FileManager.default.removeItem(at: folder)
             } catch {
                 failed(address.id)
-                player.show((error as? LinkError)?.localizedDescription ?? LinkError.unreachable.localizedDescription)
+                let reason = (error as? URLError)?.code == .cannotDecodeContentData ? LinkError.notAudio : LinkError.unreachable
+                player.show((error as? LinkError)?.localizedDescription ?? reason.localizedDescription)
             }
         }
     }
@@ -283,22 +302,40 @@ struct WebDownloadRow: View {
                     Image(systemName: "play.fill").frame(minWidth: 44, minHeight: 44)
                 }.accessibilityLabel(String(localized: "Слушать"))
             } else if track.web?.transfer == .downloading {
-                ProgressView()
+                if let progress = BrowserModel.shared.progressByTrack[track.song.id], progress > 0 {
+                    Text(progress.formatted(.percent.precision(.fractionLength(0)))).monospacedDigit()
+                } else { ProgressView() }
             } else if let source = track.web?.address {
+                let browser = BrowserModel.shared
+                let direct = WebImport.transferFolder(source).appendingPathComponent("direct")
+                if let resume = browser.savedResume(source) {
+                    Button(resumeLabel(resume.fraction)) { browser.resume(source, saved: resume, player: player) }
+                } else if track.web?.page == nil || ResumableAudioTransfer.savedProgress(in: direct) != nil {
+                    let fraction = ResumableAudioTransfer.savedProgress(in: direct)
+                    Button(fraction.map(resumeLabel) ?? String(localized: "Повторить")) { WebImport.download(source, player: player) }
+                }
                 if let page = track.web?.page {
                     Button(String(localized: "Открыть страницу")) {
                         AddMusicCoordinator.shared.browserStart = page
                         AddMusicCoordinator.shared.request = .browser
                     }
-                } else {
-                    Button(String(localized: "Повторить")) { WebImport.download(source, player: player) }
                 }
             }
-        }
+        }.buttonStyle(.borderless)
+    }
+
+    private func resumeLabel(_ fraction: Double) -> String {
+        if fraction <= 0 { return String(localized: "Продолжить загрузку") }
+        let percent = fraction.formatted(.percent.precision(.fractionLength(0)))
+        return String(localized: "Продолжить с \(percent)")
     }
 
     private var status: String {
         if LocalLibrary.shared.url(for: track.song.id) != nil { return String(localized: "Доступно без сети") }
+        if track.web?.transfer != .downloading, let source = track.web?.address,
+           BrowserModel.shared.savedResume(source) != nil || ResumableAudioTransfer.savedProgress(in: WebImport.transferFolder(source).appendingPathComponent("direct")) != nil {
+            return String(localized: "Загрузка приостановлена")
+        }
         return track.web?.transfer == .downloading ? String(localized: "Скачивается") : String(localized: "Загрузка не удалась")
     }
 }
@@ -378,6 +415,36 @@ private struct WebView: UIViewRepresentable {
 
 @MainActor @Observable
 final class BrowserModel: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
+    static let shared = BrowserModel()
+    var progressByTrack: [String: Double] = [:]
+    struct Resume: Codable {
+        let data: Data
+        let filename: String
+        let fraction: Double
+    }
+    private func browserFolder(_ address: WebAudioAddress) -> URL {
+        WebImport.transferFolder(address).appendingPathComponent("browser", isDirectory: true)
+    }
+    func savedResume(_ address: WebAudioAddress) -> Resume? {
+        guard let data = try? Data(contentsOf: browserFolder(address).appendingPathComponent("resume.json")),
+              let saved = try? JSONDecoder().decode(Resume.self, from: data),
+              (saved.filename as NSString).lastPathComponent == saved.filename,
+              !saved.filename.isEmpty, saved.filename != ".", saved.filename != ".." else { return nil }
+        return saved
+    }
+    func resume(_ address: WebAudioAddress, saved: Resume, player: PlayerStore) {
+        do { guard try WebImport.begin(address, title: nil, page: nil, player: player) else { return } }
+        catch { player.show(String(localized: "Загрузка не удалась")); return }
+        self.player = player
+        webView.resumeDownload(fromResumeData: saved.data) { [self] download in
+            let folder = browserFolder(address)
+            let file = folder.appendingPathComponent("payload", isDirectory: true).appendingPathComponent(saved.filename)
+            register(download, file: file, trackID: address.id, checkpointable: true)
+            progressByTrack[address.id] = saved.fraction
+            download.delegate = self
+        }
+    }
+
     struct Item: Identifiable { let id: ObjectIdentifier; var name: String; var progress: Double }
     struct Media: Identifiable {
         let address: WebAudioAddress
@@ -411,7 +478,7 @@ final class BrowserModel: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownlo
         return view
     }()
     @ObservationIgnored weak var player: PlayerStore?
-    @ObservationIgnored private var active: [ObjectIdentifier: (download: WKDownload, file: URL, trackID: String?)] = [:]
+    @ObservationIgnored private var active: [ObjectIdentifier: (download: WKDownload, file: URL, trackID: String?, checkpointable: Bool)] = [:]
     @ObservationIgnored private var progressTask: Task<Void, Never>?
     @ObservationIgnored private var originalScheduling: WKPreferences.InactiveSchedulingPolicy?
 
@@ -492,6 +559,7 @@ final class BrowserModel: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownlo
             player?.show(String(localized: "Nocturne Player сохраняет только аудиофайлы"))
             return nil
         }
+        if let resumed = active[ObjectIdentifier(download)] { return resumed.file }
         let name = WebImport.fileName(for: response, preferredName: suggestedFilename)
         let original = download.originalRequest
         let source = original?.httpMethod == "GET" ? original?.url.flatMap { WebAudioAddress($0.absoluteString) } : nil
@@ -499,18 +567,38 @@ final class BrowserModel: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownlo
             do { guard try WebImport.begin(source, title: (name as NSString).deletingPathExtension, page: webView.url, player: player) else { return nil } }
             catch { player.show(String(localized: "Загрузка не удалась")); return nil }
         }
-        let file = WebImport.stagingFolder().appendingPathComponent(name)
+        let folder: URL
+        if let source {
+            // Отдельная папка принадлежит только этой попытке. WebKit может ссылаться на
+            // частичный файл после закрытия браузера и перезапуска приложения.
+            var directory = browserFolder(source)
+            try? FileManager.default.removeItem(at: directory)
+            folder = directory.appendingPathComponent("payload", isDirectory: true)
+            do { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
+            catch { WebImport.failed(source.id); return nil }
+            var flags = URLResourceValues()
+            flags.isExcludedFromBackup = true
+            try? directory.setResourceValues(flags)
+        } else { folder = WebImport.stagingFolder() }
+        let file = folder.appendingPathComponent(name)
+        let http = response as? HTTPURLResponse
+        let supportsResume = http?.value(forHTTPHeaderField: "Accept-Ranges")?.lowercased() == "bytes"
+            && (http?.value(forHTTPHeaderField: "ETag") != nil || http?.value(forHTTPHeaderField: "Last-Modified") != nil)
+        register(download, file: file, trackID: source?.id, checkpointable: supportsResume)
+        return file
+    }
+
+    private func register(_ download: WKDownload, file: URL, trackID: String?, checkpointable: Bool) {
         let id = ObjectIdentifier(download)
         if active.isEmpty {
-            // На iPhone WebKit может приостановить сетевой процесс, когда браузер закрывают во время загрузки.
             let preferences = webView.configuration.preferences
             originalScheduling = preferences.inactiveSchedulingPolicy
             preferences.inactiveSchedulingPolicy = .throttle
         }
-        active[id] = (download, file, source?.id)
+        active[id] = (download, file, trackID, checkpointable)
+        if let trackID { progressByTrack[trackID] = 0 }
         downloads.append(Item(id: id, name: file.deletingPathExtension().lastPathComponent, progress: 0))
         trackProgress()
-        return file
     }
 
     func downloadDidFinish(_ download: WKDownload) {
@@ -518,6 +606,11 @@ final class BrowserModel: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownlo
         guard let item = removeDownload(download) else { return }
         let player = player ?? .shared
         Task {
+            defer {
+                if let id = item.trackID, let address = LocalLibrary.shared.tracks[id]?.web?.address {
+                    try? FileManager.default.removeItem(at: browserFolder(address))
+                }
+            }
             do { try await WebImport.finish(item.file, id: item.trackID, player: player) }
             catch {
                 WebImport.failed(item.trackID)
@@ -529,9 +622,39 @@ final class BrowserModel: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownlo
     func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
         Log.library.error("Browser: download failed \(Log.describe(error), privacy: .public)")
         if let item = removeDownload(download) {
-            try? FileManager.default.removeItem(at: item.file.deletingLastPathComponent())
+            storeResume(resumeData, item: item, fraction: download.progress.fractionCompleted)
             WebImport.failed(item.trackID)
             player?.show(String(localized: "Загрузка не удалась"))
+        }
+    }
+
+    private func storeResume(_ data: Data?, item: (file: URL, trackID: String?), fraction: Double) {
+        if let data, !data.isEmpty, let id = item.trackID, let address = LocalLibrary.shared.tracks[id]?.web?.address {
+            let saved = Resume(data: data, filename: item.file.lastPathComponent, fraction: min(1, max(0, fraction)))
+            do {
+                try JSONEncoder().encode(saved).write(to: browserFolder(address).appendingPathComponent("resume.json"),
+                                                     options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+                return
+            } catch {}
+        }
+        if let id = item.trackID, let address = LocalLibrary.shared.tracks[id]?.web?.address {
+            try? FileManager.default.removeItem(at: browserFolder(address))
+        } else { try? FileManager.default.removeItem(at: item.file.deletingLastPathComponent()) }
+    }
+
+    func checkpointBrowserDownloads() {
+        let pending = active.values.filter { $0.trackID != nil && $0.checkpointable }
+        guard !pending.isEmpty else { return }
+        let background = UIApplication.shared.beginBackgroundTask(expirationHandler: nil)
+        Task {
+            defer { if background != .invalid { UIApplication.shared.endBackgroundTask(background) } }
+            for item in pending {
+                let fraction = item.download.progress.fractionCompleted
+                let data = await item.download.cancel()
+                guard let removed = removeDownload(item.download) else { continue }
+                storeResume(data, item: removed, fraction: fraction)
+                WebImport.failed(removed.trackID)
+            }
         }
     }
 
@@ -539,6 +662,7 @@ final class BrowserModel: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownlo
         let id = ObjectIdentifier(download)
         guard let item = active.removeValue(forKey: id) else { return nil }
         downloads.removeAll { $0.id == id }
+        if let trackID = item.trackID { progressByTrack[trackID] = nil }
         if active.isEmpty, let originalScheduling {
             webView.configuration.preferences.inactiveSchedulingPolicy = originalScheduling
             self.originalScheduling = nil
@@ -552,8 +676,10 @@ final class BrowserModel: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownlo
         progressTask = Task { [weak self] in
             while let self, !self.active.isEmpty {
                 for index in self.downloads.indices {
-                    if let download = self.active[self.downloads[index].id]?.download {
-                        self.downloads[index].progress = download.progress.fractionCompleted
+                    if let item = self.active[self.downloads[index].id] {
+                        let fraction = item.download.progress.fractionCompleted
+                        self.downloads[index].progress = fraction
+                        if let id = item.trackID { self.progressByTrack[id] = fraction }
                     }
                 }
                 try? await Task.sleep(for: .milliseconds(300))

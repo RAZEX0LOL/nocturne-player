@@ -12,6 +12,70 @@ import org.junit.Test
 class LifecycleStorageTest {
     private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
 
+    @Test fun importAndExportPortablePlaylistTracksAcrossDevices() = runBlocking {
+        val library = LocalLibrary(context)
+        val collections = DeviceCollections(context)
+        val original = File.createTempFile("shared-playlist-", ".nocturneplaylist",context.cacheDir)
+        val output = File(context.getExternalFilesDir(null),"android.nocturneplaylist")
+        val previous = library.scan().map { it.id }.toSet()
+        val previousLists = collections.lists().map { it.id }.toSet()
+        try {
+            InstrumentationRegistry.getInstrumentation().context.assets.open("road.nocturneplaylist").use { input ->
+                original.outputStream().use { input.copyTo(it) }
+            }
+            val inspection = library.inspectPlaylist(android.net.Uri.fromFile(original))
+            try {
+                assertEquals("Дорога",inspection.manifest.name)
+                val id = library.installPlaylist(inspection,collections)
+                library.scan()
+                assertEquals(id,library.installPlaylist(inspection,collections))
+                val ids = collections.tracks(id)
+                assertEquals(3,ids.size)
+                assertEquals(ids.first(),ids.last())
+                assertNotEquals(ids[0],ids[1])
+                library.exportPlaylist(android.net.Uri.fromFile(output),"Дорога",ids)
+                val again = library.inspectPlaylist(android.net.Uri.fromFile(output))
+                try {
+                    assertEquals(inspection.manifest.order.map { inspection.manifest.files[it].sha256 },again.manifest.order.map { again.manifest.files[it].sha256 })
+                } finally { again.staging.deleteRecursively() }
+            } finally { inspection.staging.deleteRecursively() }
+        } finally {
+            original.delete()
+            collections.lists().filter { it.id !in previousLists }.forEach { collections.remove(it.id) }
+            library.scan().filter { it.id !in previous }.forEach(library::remove)
+        }
+    }
+
+    @Test fun resumesInterruptedWebTransferOnDevice() = runBlocking {
+        val audio = context.assets.open("listening/demo_0.m4a").use { it.readBytes() }
+        val server = okhttp3.mockwebserver.MockWebServer()
+        val web = WebTracks.get(context)
+        val store = DownloadStore.get(context)
+        val settings = Settings(context)
+        server.enqueue(okhttp3.mockwebserver.MockResponse().setHeader("ETag","\"original\"").setHeader("Content-Type","audio/mp4")
+            .setBody(okio.Buffer().write(audio)).setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.DISCONNECT_DURING_RESPONSE_BODY))
+        val link = requireNotNull(DirectAudioLink.parse(server.url("/partial.m4a").toString()))
+        try {
+            web.enqueue(link)
+            web.run(store,settings)
+            server.takeRequest()
+            val failed = requireNotNull(web.entries.value[link.id])
+            assertEquals(WebTracks.Status.failed,failed.status)
+            assertTrue(failed.received in 1 until audio.size.toLong())
+            val offset = failed.received.toInt()
+            server.enqueue(okhttp3.mockwebserver.MockResponse().setResponseCode(206).setHeader("ETag","\"original\"")
+                .setHeader("Content-Range","bytes $offset-${audio.lastIndex}/${audio.size}")
+                .setBody(okio.Buffer().write(audio,offset,audio.size-offset)))
+            web.enqueue(link)
+            web.run(store,settings)
+            val resumed = server.takeRequest()
+            assertEquals("bytes=$offset-",resumed.getHeader("Range"))
+            assertEquals("\"original\"",resumed.getHeader("If-Range"))
+            assertEquals(WebTracks.Status.saved,web.entries.value[link.id]?.status)
+            assertArrayEquals(audio,File(requireNotNull(web.path(link.id))).readBytes())
+        } finally { web.remove(link.id,false); server.shutdown() }
+    }
+
     @Test fun queuedDownloadsAreDurableAndOwned() = runBlocking {
         val owner = "test-${UUID.randomUUID()}@https://a"
         val other = "test-${UUID.randomUUID()}@https://b"

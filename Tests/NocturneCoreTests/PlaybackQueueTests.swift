@@ -136,3 +136,45 @@ final class PlaybackQueueTests: XCTestCase {
         XCTAssertEqual(ReplayGainMode.track.volume(for: Song(id: "n", title: "No tags")), 1)
     }
 }
+
+extension PlaybackQueueTests {
+    func testPortablePlaylistRoundTripAndRejection() throws {
+        let cases = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("shared/cases/playlist-transfer/road.nocturneplaylist")
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: root) }
+        let (source, files) = try PlaylistArchive.unpack(cases, into: root.appendingPathComponent("source"))
+        XCTAssertEqual(source.name, "Дорога")
+        XCTAssertEqual(source.order, [1, 0, 1])
+        XCTAssertEqual(files.map(\.lastPathComponent), ["Ночь.wav", "Morning.wav"])
+        let written = root.appendingPathComponent("export.nocturneplaylist")
+        try PlaylistArchive.write(name: source.name, songs: source.order.map { files[$0] }, to: written)
+        let (manifest, restored) = try PlaylistArchive.unpack(written, into: root.appendingPathComponent("copy"))
+        XCTAssertEqual(manifest.name, source.name)
+        XCTAssertEqual(try manifest.order.map { try Data(contentsOf: restored[$0]) }, try source.order.map { try Data(contentsOf: files[$0]) })
+        XCTAssertEqual(restored.count, 2)
+        let original = try Data(contentsOf: cases)
+        let headerSize = original[8..<12].reduce(0) { ($0 << 8) | Int($1) }
+        let payload = original.dropFirst(12 + headerSize)
+        func invalidManifest(name: String, order: [Int]) throws -> Data {
+            var members = source.files.map { ["name": $0.name, "size": $0.size, "sha256": $0.sha256] as [String: Any] }
+            members[0]["name"] = name
+            let json = try JSONSerialization.data(withJSONObject: ["name": "Дорога", "files": members, "order": order])
+            var length = UInt32(json.count).bigEndian
+            return Data("NCTPL001".utf8) + withUnsafeBytes(of: &length) { Data($0) } + json + payload
+        }
+        let invalidHeaders = try [invalidManifest(name: "../track.wav", order: [0, 1]),
+                                  invalidManifest(name: "CON.wav", order: [0, 1]),
+                                  invalidManifest(name: "valid.wav", order: [0, 2])]
+        var brokenHash = original
+        brokenHash[brokenHash.count - 1] ^= 0xFF
+        for invalid in invalidHeaders + [brokenHash, original.dropLast(), original + Data([1]), Data("NCTPL001".utf8) + Data(repeating: 255, count: 4)] {
+            let input = root.appendingPathComponent("invalid"), stage = root.appendingPathComponent("staging")
+            try invalid.write(to: input)
+            XCTAssertThrowsError(try PlaylistArchive.unpack(input, into: stage))
+            XCTAssertFalse(fm.fileExists(atPath: stage.path))
+        }
+    }
+}

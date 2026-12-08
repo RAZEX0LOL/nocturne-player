@@ -1,6 +1,75 @@
 {
   "sourceLanguage": "ru",
   "strings": {
+    "Подготовка плейлиста…": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Preparing playlist…" } } }
+    },
+    "Адрес отвечает, но API Navidrome не найден. Проверь путь к серверу. Добавлять /rest не нужно.": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "The address responded, but the Navidrome API was not found. Check the server path and leave off /rest." } } }
+    },
+    "Navidrome отвечает. Проверь логин и пароль.": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Navidrome responded. Check your username and password." } } }
+    },
+    "Адрес отвечает, но доступ запрещён. Проверь авторизацию на сервере или прокси.": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "The address responded, but access was denied. Check the server or proxy access settings." } } }
+    },
+    "Защищённое соединение не установлено. Проверь сертификат и имя сервера.": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "The secure connection failed. Check the certificate and the server name." } } }
+    },
+    "Имя сервера не найдено. Проверь подключение к Tailscale и имя устройства в MagicDNS.": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "The server name could not be resolved. Check Tailscale and the device name in MagicDNS." } } }
+    },
+    "Имя сервера не найдено. Проверь адрес и DNS.": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "The server name could not be resolved. Check the address and DNS." } } }
+    },
+    "Нет ответа от сервера. Проверь Tailscale на обоих устройствах и порт Navidrome.": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "No server response. Check Tailscale on both devices and the Navidrome port." } } }
+    },
+    "Нет ответа от сервера. Проверь сеть, адрес и порт Navidrome.": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "No server response. Check your connection, the address and the Navidrome port." } } }
+    },
+    "Проверить подключение": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Test connection" } } }
+    },
+    "Navidrome отвечает. Вход выполнен.": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Navidrome responded. Sign-in succeeded." } } }
+    },
+    "Пропал звук": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Sound went silent" } } }
+    },
+    "Скопировать отчёт о звуке": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Copy sound report" } } }
+    },
+    "Отчёт сохранён. Его можно скопировать в меню плеера.": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Sound report saved. You can copy it from the player menu." } } }
+    },
+    "Продолжить загрузку": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Resume download" } } }
+    },
+    "Продолжить с %@": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Resume from %@" } } }
+    },
+    "Загрузка приостановлена": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Download paused" } } }
+    },
+    "Импортировать плейлист с файлами": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Import a playlist with files" } } }
+    },
+    "Экспортировать с файлами": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Export with files" } } }
+    },
+    "Плейлист «%@» в медиатеке": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "“%@” is in your library" } } }
+    },
+    "Файл плейлиста повреждён или имеет неизвестный формат.": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "The playlist file is damaged or its format is unknown." } } }
+    },
+    "Один из треков имеет неподдерживаемый для переноса формат.": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "One of the tracks uses a format that cannot be transferred." } } }
+    },
+    "Для экспорта нужны аудиофайлы всех треков на этом устройстве.": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Export requires an imported audio file on this device for every track." } } }
+    },
     "На паузе": {
       "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Paused" } } }
     },

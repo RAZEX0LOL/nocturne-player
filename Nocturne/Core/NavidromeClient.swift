@@ -115,6 +115,36 @@ struct NavidromeClient: Sendable {
         [.timedOut, .networkConnectionLost, .cannotConnectToHost, .dnsLookupFailed, .cannotFindHost].contains(error.code)
     }
 
+    static func connectionMessage(_ error: Error, server: URL?) -> String {
+        switch error {
+        case MusicError.invalidResponse, MusicError.http(404), MusicError.http(405):
+            return String(localized: "Адрес отвечает, но API Navidrome не найден. Проверь путь к серверу. Добавлять /rest не нужно.")
+        case MusicError.server(40):
+            return String(localized: "Navidrome отвечает. Проверь логин и пароль.")
+        case MusicError.http(401), MusicError.http(403):
+            return String(localized: "Адрес отвечает, но доступ запрещён. Проверь авторизацию на сервере или прокси.")
+        case let known as MusicError: return known.localizedDescription
+        case let network as URLError:
+            switch network.code {
+            case .notConnectedToInternet: return MusicError.offline.localizedDescription
+            case .secureConnectionFailed, .serverCertificateHasBadDate, .serverCertificateUntrusted,
+                 .serverCertificateHasUnknownRoot, .serverCertificateNotYetValid:
+                return String(localized: "Защищённое соединение не установлено. Проверь сертификат и имя сервера.")
+            case .cannotFindHost, .dnsLookupFailed:
+                if let server, Credentials.magicDNSHost(for: server) != nil {
+                    return String(localized: "Имя сервера не найдено. Проверь подключение к Tailscale и имя устройства в MagicDNS.")
+                }
+                return String(localized: "Имя сервера не найдено. Проверь адрес и DNS.")
+            default: break
+            }
+        default: break
+        }
+        if let server, Credentials.magicDNSHost(for: server) != nil {
+            return String(localized: "Нет ответа от сервера. Проверь Tailscale на обоих устройствах и порт Navidrome.")
+        }
+        return String(localized: "Нет ответа от сервера. Проверь сеть, адрес и порт Navidrome.")
+    }
+
     private func perform(_ endpoint: String, parameters: [String: String], repeated: [URLQueryItem]) async throws -> ServerResponse {
         let (data, response) = try await session.data(from: url(endpoint, parameters: parameters, repeated: repeated))
         guard let http = response as? HTTPURLResponse else { throw MusicError.invalidResponse }
@@ -443,5 +473,152 @@ struct LrclibClient: Sendable {
     private func fetch(_ url: URL) async -> Data? {
         guard let (data, response) = try? await session.data(from: url), (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
         return data
+    }
+}
+
+/// Загрузки пользователя переживают обрыв и перезапуск. Запись идёт на последовательной
+/// очереди URLSession, поэтому каждый подтверждённый префикс файла готов для следующего Range.
+final class ResumableAudioTransfer: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    struct Checkpoint: Codable {
+        let validator: String?
+        let expected: Int64?
+        let name: String
+    }
+    struct Result: Sendable { let file: URL; let name: String }
+    private struct StaleRange: Error {}
+    private let folder: URL
+    private let nameForResponse: @Sendable (HTTPURLResponse) -> String?
+    private let progress: @Sendable (Double) -> Void
+    private var completion: CheckedContinuation<Result, Error>?
+    private var handle: FileHandle?
+    private var checkpoint: Checkpoint?
+    private var count: Int64 = 0
+    private var failure: Error?
+    private var lastProgress = Date.distantPast
+    private var partial: URL { folder.appendingPathComponent("audio.part") }
+    private var metadata: URL { folder.appendingPathComponent("checkpoint.json") }
+
+    init(folder: URL, nameForResponse: @escaping @Sendable (HTTPURLResponse) -> String?,
+         progress: @escaping @Sendable (Double) -> Void) {
+        self.folder = folder
+        self.nameForResponse = nameForResponse
+        self.progress = progress
+    }
+
+    static func savedProgress(in folder: URL) -> Double? {
+        guard let data = try? Data(contentsOf: folder.appendingPathComponent("checkpoint.json")),
+              let saved = try? JSONDecoder().decode(Checkpoint.self, from: data),
+              saved.validator != nil, let expected = saved.expected, expected > 0,
+              let count = try? folder.appendingPathComponent("audio.part").resourceValues(forKeys: [.fileSizeKey]).fileSize,
+              count > 0, Int64(count) <= expected else { return nil }
+        return Double(count) / Double(expected)
+    }
+
+    func fetch(_ url: URL, configuration: URLSessionConfiguration = .ephemeral) async throws -> Result {
+        do { return try await attempt(url, configuration: configuration) }
+        catch is StaleRange {
+            // Следующая попытка начинается с нуля, предыдущая сессия завершает свои callbacks отдельно.
+            let fresh = ResumableAudioTransfer(folder: folder, nameForResponse: nameForResponse, progress: progress)
+            return try await fresh.attempt(url, configuration: configuration)
+        }
+    }
+
+    private func attempt(_ url: URL, configuration: URLSessionConfiguration) async throws -> Result {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        var folder = folder
+        var flags = URLResourceValues()
+        flags.isExcludedFromBackup = true
+        try? folder.setResourceValues(flags)
+        checkpoint = (try? Data(contentsOf: metadata)).flatMap { try? JSONDecoder().decode(Checkpoint.self, from: $0) }
+        count = Int64((try? partial.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+        if let checkpoint, let expected = checkpoint.expected, expected > 0, expected == count {
+            return Result(file: partial, name: checkpoint.name)
+        }
+        var request = URLRequest(url: url)
+        request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+        if let validator = checkpoint?.validator, count > 0 {
+            request.setValue("bytes=\(count)-", forHTTPHeaderField: "Range")
+            request.setValue(validator, forHTTPHeaderField: "If-Range")
+        }
+        return try await withCheckedThrowingContinuation { continuation in
+            completion = continuation
+            let session = URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
+            session.dataTask(with: request).resume()
+            session.finishTasksAndInvalidate()
+        }
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        do {
+            guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+            let requestedRange = dataTask.originalRequest?.value(forHTTPHeaderField: "Range") != nil
+            if http.statusCode == 416 && requestedRange { discardPartial(); throw StaleRange() }
+            guard [200, 206].contains(http.statusCode) else { throw URLError(.badServerResponse) }
+            guard let name = nameForResponse(http) else { throw URLError(.cannotDecodeContentData) }
+            let etag = http.value(forHTTPHeaderField: "ETag")
+            let validator = etag.flatMap { $0.hasPrefix("W/") ? nil : $0 } ?? http.value(forHTTPHeaderField: "Last-Modified")
+            var expected = http.expectedContentLength > 0 ? http.expectedContentLength : nil
+            let encoded = http.value(forHTTPHeaderField: "Content-Encoding")?.lowercased()
+            let identity = encoded == nil || encoded == "identity"
+            if !identity { expected = nil }
+            if http.statusCode == 206 {
+                guard identity, let value = http.value(forHTTPHeaderField: "Content-Range"),
+                      let parts = value.wholeMatch(of: /bytes (\d+)-(\d+)\/(\d+)/),
+                      let first = Int64(parts.1), let last = Int64(parts.2), let total = Int64(parts.3),
+                      first == count, last >= first, total > 0, last == total - 1,
+                      expected == nil || expected == last - first + 1,
+                      checkpoint?.expected == nil || checkpoint?.expected == total,
+                      count == 0 || (checkpoint?.validator != nil && (validator == nil || validator == checkpoint?.validator))
+                else {
+                    discardPartial()
+                    if requestedRange { throw StaleRange() }
+                    throw URLError(.badServerResponse)
+                }
+                expected = total
+            } else {
+                // Источник сменился или проигнорировал Range: начинаем файл с нуля.
+                count = 0
+                try Data().write(to: partial, options: .atomic)
+            }
+            if !FileManager.default.fileExists(atPath: partial.path) { try Data().write(to: partial) }
+            let saved = Checkpoint(validator: identity ? (validator ?? (http.statusCode == 206 ? checkpoint?.validator : nil)) : nil,
+                                   expected: expected, name: name)
+            try JSONEncoder().encode(saved).write(to: metadata, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            checkpoint = saved
+            handle = try FileHandle(forWritingTo: partial)
+            try handle?.seekToEnd()
+            completionHandler(.allow)
+        } catch { failure = error; completionHandler(.cancel) }
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        guard failure == nil, let handle else { return }
+        do {
+            try handle.write(contentsOf: data)
+            count += Int64(data.count)
+            if let expected = checkpoint?.expected, Date().timeIntervalSince(lastProgress) >= 0.3 {
+                progress(min(1, Double(count) / Double(expected)))
+                lastProgress = Date()
+            }
+        } catch { failure = error; dataTask.cancel() }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        do { try handle?.close() } catch { failure = error }
+        handle = nil
+        defer { completion = nil }
+        if let error = failure ?? error {
+            completion?.resume(throwing: error)
+        } else if let checkpoint, count > 0, checkpoint.expected == nil || checkpoint.expected == count {
+            completion?.resume(returning: Result(file: partial, name: checkpoint.name))
+        } else { completion?.resume(throwing: URLError(.networkConnectionLost)) }
+    }
+
+    private func discardPartial() {
+        try? FileManager.default.removeItem(at: partial)
+        try? FileManager.default.removeItem(at: metadata)
+        checkpoint = nil
+        count = 0
     }
 }

@@ -85,7 +85,7 @@ try {
   const trigger = stage.getByRole('button', { name: 'Вывод звука', exact: true })
   const outputMenu = stage.getByRole('dialog', { name: 'Вывод звука' })
   await trigger.click()
-  await outputMenu.getByRole('button', { name: 'Восстановить звук' }).waitFor()
+  await outputMenu.getByRole('button', { name: 'Пропал звук' }).waitFor()
   await page.evaluate(() => {
     window.__TAURI_INTERNALS__ = { invoke: async command => {
       if (command === 'open_sound_settings') window.openedSystemSound = true
@@ -103,8 +103,13 @@ try {
     audio.setLevel(audio.deck, 0)
   })
   await page.waitForFunction(() => window.__engine.position > 1.2 && window.signalRMS() < 0.0001)
-  await outputMenu.getByRole('button', { name: 'Восстановить звук' }).click()
-  await outputMenu.waitFor({ state: 'hidden' })
+  await outputMenu.getByRole('button', { name: 'Пропал звук' }).click()
+  await outputMenu.getByRole('button', {name:'Скопировать отчёт о звуке'}).waitFor()
+  const report = await page.evaluate(() => JSON.parse(localStorage.getItem('nocturne.v2.soundReport.device')).data)
+  assert.ok(report.events.some(item => item.event === 'restore'))
+  assert.ok(report.events.every(item => item.secondsAgo >= 0 && item.secondsAgo <= 30))
+  assert.doesNotMatch(JSON.stringify(report), /https?:|demo|access_token/)
+  await outputMenu.getByRole('button', {name:'Закрыть'}).click()
   await page.waitForFunction(() => window.__engine.playing && window.signalRMS() > 0.02)
   assert.deepEqual(await page.evaluate(() => window.queueSnapshot()), before)
   await page.keyboard.press('Escape')

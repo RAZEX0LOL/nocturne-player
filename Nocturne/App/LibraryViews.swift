@@ -1339,6 +1339,9 @@ struct PlaylistDetailView: View {
     @State private var error: String?
     @State private var loading = true
     @State private var confirmDelete = false
+    @State private var exportTask: Task<Void, Never>?
+    @State private var exportURL: URL?
+    @State private var showingExport = false
     @Environment(\.dynamicTypeSize) private var typeSize
     var body: some View {
         let focusRow = focusedTrack?.row(in: songs)
@@ -1358,9 +1361,33 @@ struct PlaylistDetailView: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
+                    if onDevice {
+                        Button(String(localized: "Экспортировать с файлами"), systemImage: "square.and.arrow.up") {
+                            exportTask = Task {
+                                defer { exportTask = nil }
+                                do {
+                                    let url = try await LocalLibrary.shared.exportPlaylist(playlist.id)
+                                    guard !Task.isCancelled else {
+                                        try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
+                                        return
+                                    }
+                                    exportURL = url
+                                    showingExport = true
+                                } catch { if !Task.isCancelled { player.error = error.localizedDescription } }
+                            }
+                        }.disabled(exportTask != nil || songs.isEmpty).accessibilityIdentifier("playlist.export")
+                    }
                     Button(String(localized: "Удалить плейлист"), systemImage: "trash", role: .destructive) { confirmDelete = true }
                 } label: { Image(systemName: "ellipsis") }.disabled(!onDevice && (library.client == nil || offline))
+                    .accessibilityLabel(String(localized: "Ещё")).accessibilityIdentifier("playlist.options")
             }
+        }
+        .onDisappear { exportTask?.cancel() }
+        .sheet(isPresented: $showingExport, onDismiss: {
+            if let exportURL { try? FileManager.default.removeItem(at: exportURL.deletingLastPathComponent()) }
+            exportURL = nil
+        }) {
+            if let exportURL { PlaylistExportPicker(source: exportURL) { showingExport = false } }
         }
         .confirmationDialog(String(localized: "Удалить «\(playlist.name)»?"), isPresented: $confirmDelete, titleVisibility: .visible) {
             Button(String(localized: "Удалить"), role: .destructive) {
@@ -1392,6 +1419,7 @@ struct PlaylistDetailView: View {
                     .font(Theme.listeningMono(.caption)).fontDesign(nil).foregroundStyle(Theme.secondary)
             }
             PlayButtons(songs: playable, playlistID: playlist.id)
+            if exportTask != nil { ProgressView(String(localized: "Подготовка плейлиста…")) }
             pinControls.frame(maxWidth: .infinity)
         }.frame(maxWidth: .infinity)
     }

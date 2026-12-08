@@ -7,7 +7,7 @@ export interface WebTrack {
   song: Song
   url: string
   saved: boolean
-  transfer?: { state: 'loading' | 'ready' | 'failed'; at: number }
+  transfer?: { state: 'loading' | 'ready' | 'failed'; at: number; expired?: boolean }
 }
 
 export async function makeWebTrack(input: string): Promise<WebTrack | undefined> {

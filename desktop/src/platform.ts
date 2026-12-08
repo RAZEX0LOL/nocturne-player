@@ -54,6 +54,15 @@ export async function importItems(paths: string[]): Promise<{ added: number; ski
   return invoke('import_items', { paths })
 }
 
+export async function pickPlaylistPackage() {
+  const { open } = await import('@tauri-apps/plugin-dialog')
+  return open({ multiple: false, filters: [{ name: 'Nocturne Player', extensions: ['nocturneplaylist'] }] })
+}
+
+export const previewPlaylistPackage = (path: string) => invoke<{name: string; tracks: number}>('preview_playlist_package', {path})
+export const importPlaylistPackage = (path: string) => invoke<{name: string; ids: string[]}>('import_playlist_package', {path})
+export const exportPlaylistPackage = (name: string, paths: string[]) => invoke<boolean>('export_playlist_package', {name, paths})
+
 export async function removeLocal(path: string) {
   await invoke('remove_local', { path })
 }
@@ -85,6 +94,16 @@ export async function openFolder(path: string) {
 
 export async function downloadTrack(url: string, song: Song, account: string, coverUrl?: string, automatic = false, limitBytes?: number): Promise<DownloadedTrack> {
   return invoke('download_track', { url, id: song.id, song, account, coverUrl, automatic, limitBytes })
+}
+
+export interface WebProgress {received: number; total?: number; resumable: boolean}
+export async function webTransferProgress(ids: string[]) {
+  return isDesktop() && ids.length ? (await invoke<Record<string, WebProgress>>('web_transfer_progress', {ids}) ?? {}) : {}
+}
+
+export async function openAudioLink(url: string) {
+  const { openUrl } = await import('@tauri-apps/plugin-opener')
+  if (/^https?:\/\//i.test(url)) await openUrl(url)
 }
 
 export async function downloads(account: string): Promise<DownloadedTrack[]> {

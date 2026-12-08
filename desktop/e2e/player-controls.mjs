@@ -72,7 +72,7 @@ try {
   await page.waitForFunction(() => window.__engine.decks.every(deck => deck.element.playbackRate === 1.5))
   await tools.getByRole('button', { name: 'Вывод звука' }).click()
   const outputMenu = room.getByRole('dialog', { name: 'Вывод звука' })
-  await outputMenu.getByRole('button', { name: 'Восстановить звук' }).waitFor()
+  await outputMenu.getByRole('button', { name: 'Пропал звук' }).waitFor()
   await outputMenu.getByRole('button', { name: 'Выбрать устройство в системе' }).click()
   await room.getByRole('status').getByText(/Выберите устройство/).waitFor()
   await outputMenu.getByRole('button', { name: 'Закрыть' }).click()

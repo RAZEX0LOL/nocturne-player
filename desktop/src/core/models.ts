@@ -26,6 +26,8 @@ export interface Song {
   bitDepth?: number
   size?: number
   created?: string
+  updated?: string
+  changed?: string
   track?: number
   starred?: string
   userRating?: number
@@ -38,12 +40,19 @@ export interface Song {
 }
 
 /** Длительность относится к файлу текущего аккаунта и версии записи в каталоге. */
-export function displayDuration(song: Song, copy?: { song: Song; measuredDuration?: number }): number | undefined {
+type MeasuredCopy = { song: Song; measuredDuration?: number }
+
+export function measuredCopyDuration(song: Song, copy?: MeasuredCopy): number | undefined {
   const seconds = copy?.measuredDuration
-  if (!copy || seconds === undefined || !Number.isFinite(seconds) || seconds <= 0 || song.streamUrl) return song.duration
+  if (!copy || seconds === undefined || !Number.isFinite(seconds) || seconds <= 0 || song.streamUrl) return
   const saved = copy.song
   return song.id === saved.id && song.size === saved.size && song.created === saved.created &&
-    song.suffix === saved.suffix && song.duration === saved.duration ? seconds : song.duration
+    song.updated === saved.updated && song.changed === saved.changed &&
+    song.suffix === saved.suffix && song.duration === saved.duration ? seconds : undefined
+}
+
+export function displayDuration(song: Song, copy?: MeasuredCopy): number | undefined {
+  return measuredCopyDuration(song, copy) ?? song.duration
 }
 
 export interface Album {

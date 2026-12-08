@@ -15,13 +15,14 @@ data class Song(
     val albumId: String? = null,
     val suffix: String? = null, val bitRate: Int? = null, val samplingRate: Int? = null,
     val bitDepth: Int? = null, val size: Long? = null, val created: String? = null,
-    val measuredCopySeconds: Double? = null,
+    val measuredCopySeconds: Double? = null, val changed: String? = null, val updated: String? = null,
 ) {
-    fun displayDuration(copy: Song?): Double? {
+    fun measuredDuration(copy: Song?): Double? {
         if (copy == null || id != copy.id || size != copy.size || created != copy.created ||
-            suffix != copy.suffix || duration != copy.duration) return duration
-        return copy.measuredCopySeconds?.takeIf { it.isFinite() && it > 0 } ?: duration
+            suffix != copy.suffix || duration != copy.duration || changed != copy.changed || updated != copy.updated) return null
+        return copy.measuredCopySeconds?.takeIf { it.isFinite() && it > 0 }
     }
+    fun displayDuration(copy: Song?) = measuredDuration(copy) ?: duration
 }
 
 /** Теги громкости OpenSubsonic, в децибелах. */

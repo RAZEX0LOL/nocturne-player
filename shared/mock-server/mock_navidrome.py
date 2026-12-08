@@ -8,6 +8,7 @@ from urllib.parse import urlparse, parse_qs
 TRACK_SECONDS = float(sys.argv[1]) if len(sys.argv) > 1 else 8
 # Пароль, которым подписаны запросы: тестовый, для проверки алгоритма подписи.
 PASSWORD = os.environ.get("NOCTURNE_MOCK_PASSWORD", "demo")
+RESUMED_WEB = {}
 FAIL_STREAMS = set()  # song ids whose stream returns 500 once (retry check)
 
 # 22 кГц, а не телефонные 8: WebKit пропускает 8-килогерцовый звук через Web Audio тишиной, и
@@ -173,6 +174,43 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(b"offline", "text/plain", status=503)
         # Интернет-радио — чужой поток без подписи Subsonic и без CORS, как у настоящих станций.
         if url.path.startswith("/api/"): return self.native("GET")
+        if url.path in ("/web-resume-fixture", "/web-resume-audio", "/web-resume-status"):
+            run = q.get("run", "")
+            if not (run.isascii() and run.isalnum() and len(run) <= 16):
+                return self.reply(b"invalid run", status=400)
+            if url.path == "/web-resume-fixture":
+                return self.reply(('<meta name="viewport" content="width=device-width,initial-scale=1">'
+                                   '<style>body{margin:0}a{display:block;height:48px}</style>'
+                                   f'<a href="/web-resume-audio?run={run}" download>Download audio</a>'
+                                   '<script>document.cookie="webimport=active; path=/; max-age=3600";location.hash="ready"</script>').encode(), "text/html")
+            if url.path == "/web-resume-status":
+                return self.reply(json.dumps(RESUMED_WEB.get(run, [])).encode())
+            print("Browser resume fixture", run, "Range", self.headers.get("Range", "none"), flush=True)
+            if "webimport=active" not in self.headers.get("Cookie", ""):
+                return self.reply(b"Login required", status=403)
+            data = AUDIO["t0"]
+            byte_range = self.headers.get("Range", "")
+            try: start = int(byte_range.removeprefix("bytes=").split("-")[0]) if byte_range else 0
+            except ValueError: return self.reply(b"", status=416)
+            if not 0 <= start < len(data): return self.reply(b"", status=416)
+            RESUMED_WEB.setdefault(run, []).append(start)
+            self.send_response(206 if byte_range else 200)
+            self.send_header("Content-Type", "audio/wav")
+            self.send_header("ETag", '"resume-fixture-v1"')
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Content-Disposition", f'attachment; filename="Resume-{run}.wav"')
+            self.send_header("Content-Length", str(len(data) - start))
+            if byte_range: self.send_header("Content-Range", f"bytes {start}-{len(data)-1}/{len(data)}")
+            self.end_headers()
+            if start == 0:
+                # Половина тела уже записана, когда UI-тест отправляет приложение в фон.
+                middle = len(data) // 2
+                self.wfile.write(data[:middle]); self.wfile.flush()
+                time.sleep(20)
+                start = middle
+            try: self.wfile.write(data[start:])
+            except (BrokenPipeError, ConnectionResetError): pass
+            return
         if url.path == "/web-import-fixture":
             links = (b'<a href="/web-import-fixture?page=files" target="_blank">Open download page</a>' if "page" not in q else
                      b'<a href="/web-import-file" download="Browser named.wav">Download named audio</a><br>'

@@ -221,7 +221,7 @@ struct Toast: View {
     }
 }
 
-@MainActor private struct PlaybackOutputInfo {
+@MainActor struct PlaybackOutputInfo {
     let kinds: String
     let title: String
     let systemVolume: Float?
@@ -378,8 +378,8 @@ struct SongInformationView: View {
                                 LabeledContent(String(localized: "Громкость плеера"), value: output.percentage(output.playerVolume))
                             }.padding(.vertical, 4)
                         }
-                        Button { player.restoreAudioOutput() } label: {
-                            Label(String(localized: "Восстановить звук"), systemImage: "speaker.wave.2")
+                        Button { player.reportMissingSound() } label: {
+                            Label(String(localized: "Пропал звук"), systemImage: "speaker.wave.2")
                         }.accessibilityIdentifier("track.restore-output")
                     } header: { Text(String(localized: "Вывод звука")) }
                 }

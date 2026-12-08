@@ -127,7 +127,7 @@ class NavidromeClient(
                 cached?.write(key, response)
                 return response
             } catch (failure: NetworkFailure) {
-                if (attempt >= retryDelaysSeconds.size || !(endpoint == "ping" || endpoint.startsWith("get") || endpoint.startsWith("search"))) return cached?.takeIf { allowCachedFallback }?.read(key) ?: throw MusicException("Не удалось связаться с сервером. Проверь сеть и адрес Navidrome.", MusicException.Kind.network)
+                if (attempt >= retryDelaysSeconds.size || !(endpoint == "ping" || endpoint.startsWith("get") || endpoint.startsWith("search"))) return cached?.takeIf { allowCachedFallback }?.read(key) ?: throw if (endpoint == "ping") connectionIssue(failure.cause) else MusicException("Не удалось связаться с сервером. Проверь сеть и адрес Navidrome.", MusicException.Kind.network)
                 delay((retryDelaysSeconds[attempt] * 1000).toLong())
                 attempt += 1
             }
@@ -135,7 +135,18 @@ class NavidromeClient(
     }
 
     /** Обрыв связи: единственная причина, по которой запрос стоит повторить. */
-    private class NetworkFailure : Exception()
+    private class NetworkFailure(cause: IOException) : Exception(cause)
+
+    private fun connectionIssue(cause: Throwable?): MusicException {
+        val hint = when {
+            cause is javax.net.ssl.SSLException -> "Не удалось установить защищённое соединение. Проверь сертификат сервера."
+            Credentials.isTailscaleHttpAddress(credentials.server.toString()) -> "Не удалось связаться с устройством Tailscale. Проверь подключение на обоих устройствах и порт Navidrome."
+            cause is java.net.UnknownHostException -> "Не удалось определить адрес сервера. Проверь имя и сетевое подключение."
+            cause is java.net.ConnectException -> "Не удалось подключиться к порту. Проверь порт и запущен ли Navidrome."
+            else -> "Не удалось связаться с сервером. Проверь сеть и адрес Navidrome."
+        }
+        return MusicException(hint, MusicException.Kind.network)
+    }
 
     private suspend fun perform(
         endpoint: String,
@@ -146,13 +157,23 @@ class NavidromeClient(
         continuation.invokeOnCancellation { call.cancel() }
         call.enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
-                if (!continuation.isCancelled) continuation.resumeWithException(NetworkFailure())
+                if (!continuation.isCancelled) continuation.resumeWithException(NetworkFailure(e))
             }
             override fun onResponse(call: Call, response: Response) {
                 response.use {
                     try {
+                        if (endpoint == "ping") when {
+                            it.code == 404 || it.isRedirect || it.isSuccessful && it.header("Content-Type").orEmpty().startsWith("text/html", true) ->
+                                throw MusicException("Сервер ответил, но по этому пути Navidrome не найден. Проверь путь в адресе.")
+                            it.code == 401 || it.code == 403 ->
+                                throw MusicException("Сервер отклонил вход. Проверь данные доступа и разрешения.", MusicException.Kind.auth)
+                        }
                         if (!it.isSuccessful) throw MusicException("Сервер вернул HTTP {status}.", values = mapOf("status" to "${it.code}"))
-                        val parsed = decode(it.body?.string() ?: "")
+                        val body = it.body?.string().orEmpty()
+                        if (endpoint == "ping" && body.trimStart().let { page ->
+                            page.startsWith("<html",true) || page.startsWith("<!doctype html",true)
+                        }) throw MusicException("Сервер ответил, но по этому пути Navidrome не найден. Проверь путь в адресе.")
+                        val parsed = decode(body)
                         continuation.resume(parsed)
                     } catch (error: Exception) {
                         continuation.resumeWithException(if (error is MusicException) error else MusicException("Сервер вернул неожиданный ответ."))
@@ -340,12 +361,14 @@ class NavidromeClient(
             albumId = o.optional("albumId"),
             suffix = o.optional("suffix"), bitRate = o["bitRate"]?.jsonPrimitive?.intOrNull,
             samplingRate = o["samplingRate"]?.jsonPrimitive?.intOrNull, bitDepth = o["bitDepth"]?.jsonPrimitive?.intOrNull,
-            size = o["size"]?.jsonPrimitive?.longOrNull, created = o.optional("created"),
+            size = o["size"]?.jsonPrimitive?.longOrNull, created = o.optional("created"), changed = o.optional("changed"), updated = o.optional("updated"),
         )
 
         /** Обратная операция к [song]: в таком виде трек ложится на диск и читается обратно. */
         fun describe(song: Song) = buildJsonObject {
             put("id", song.id)
+            song.changed?.let { put("changed", it) }
+            song.updated?.let { put("updated", it) }
             put("title", song.title)
             put("artist", song.artist)
             put("album", song.album)

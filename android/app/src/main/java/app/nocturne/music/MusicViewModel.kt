@@ -75,9 +75,28 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
     private var deviceFiles by mutableStateOf(emptyList<Song>())
     val local by androidx.compose.runtime.derivedStateOf { deviceFiles + webEntries.values.filter { it.verified }.sortedBy { it.title.lowercase() }.map { it.song } }
     var downloaded by mutableStateOf(emptyList<Song>()); private set
-    private val localIds by androidx.compose.runtime.derivedStateOf { local.mapTo(hashSetOf()) { it.id } }
+    private val localById by androidx.compose.runtime.derivedStateOf { local.associateBy { it.id } }
+    private val localIds get() = localById.keys
     private val downloadedByID by androidx.compose.runtime.derivedStateOf { downloaded.associateBy { it.id } }
-    fun displayDuration(song: Song) = webEntries[song.id]?.duration ?: song.displayDuration(downloadedByID[song.id])
+    private val durationKeys = android.util.LruCache<Pair<String,Song>,String>(1024)
+    private fun cachedDurationKey(account: String, song: Song): String? {
+        val lookup = account to song
+        return (durationKeys.get(lookup) ?: durationKey(account,song).orEmpty().also { durationKeys.put(lookup,it) }).ifEmpty { null }
+    }
+
+    private val durations = application.getSharedPreferences("completed-streams", android.content.Context.MODE_PRIVATE)
+    var durationRevision by mutableStateOf(0); private set
+    private val durationWatcher = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> durationRevision++ }
+    init { durations.registerOnSharedPreferenceChangeListener(durationWatcher) }
+    fun displayDuration(song: Song): Double? {
+        song.measuredDuration(downloadedByID[song.id])?.let { return it }
+        webEntries[song.id]?.duration?.let { return it }
+        if (!isLocalId(song.id)) client?.credentials?.account?.let { owner ->
+            val key = cachedDurationKey(owner, song)
+            if (key != null && durations.contains(key)) return durations.getLong(key,0) / 1000.0
+        }
+        return song.duration
+    }
     var downloading by mutableStateOf(emptySet<String>()); private set
     var importing by mutableStateOf(false); private set
     private val detailHistory = mutableListOf<Detail>()
@@ -439,6 +458,19 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
 
     // MARK: - Подключение
 
+    fun checkConnection() {
+        val api = client ?: return
+        if (connecting) return
+        connecting = true
+        viewModelScope.launch {
+            try {
+                api.request("ping", allowCachedFallback = false)
+                if (client === api) notice = tr("Navidrome доступен. Вход выполнен.")
+            } catch (e: Exception) { if (client === api) report(e) }
+            finally { connecting = false }
+        }
+    }
+
     fun connect(server: String, username: String, password: String, onSuccess: () -> Unit) {
         if (connecting) return
         connecting = true; error = null
@@ -698,8 +730,7 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
 
     fun openPlaylist(playlist: Playlist) {
         if (isLocalId(playlist.id)) {
-            val byId = local.associateBy { it.id }
-            val songs = deviceCollections.tracks(playlist.id).mapNotNull(byId::get)
+            val songs = visibleDevicePlaylist(playlist.id)
             loadDetail(Detail(playlist.name, songs.firstOrNull()?.coverArt, "Плейлист", id = playlist.id)) {
                 copy(songs = songs, loading = false)
             }
@@ -1035,6 +1066,55 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
         }
     }
 
+    var incomingPlaylist by mutableStateOf<LocalLibrary.PlaylistImport?>(null); private set
+    fun inspectPlaylist(uri: Uri) {
+        if (importing || incomingPlaylist != null) return
+        importing = true
+        viewModelScope.launch {
+            try { incomingPlaylist = localLibrary.inspectPlaylist(uri) }
+            catch (e: CancellationException) { throw e }
+            catch (_: Exception) { error = tr("Не удалось прочитать файл плейлиста. Проверь формат и целостность.") }
+            finally { importing = false }
+        }
+    }
+
+    fun closePlaylistImport() {
+        val item = incomingPlaylist ?: return
+        incomingPlaylist = null
+        viewModelScope.launch(Dispatchers.IO) { item.staging.deleteRecursively() }
+    }
+
+    fun acceptPlaylistImport() {
+        val item = incomingPlaylist ?: return
+        if (importing) return
+        importing = true
+        incomingPlaylist = null
+        viewModelScope.launch {
+            try {
+                localLibrary.installPlaylist(item, deviceCollections)
+                reloadOnDisk()
+                devicePlaylists = deviceCollections.lists()
+                notice = tr("Плейлист сохранён на устройстве")
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { error = tr("Не удалось сохранить плейлист. Проверь свободное место.") }
+            finally { withContext(NonCancellable + Dispatchers.IO) { item.staging.deleteRecursively() }; importing = false }
+        }
+    }
+
+    private fun visibleDevicePlaylist(id: String) = PlaylistPackage.visibleTracks(deviceCollections.tracks(id),localById)
+    private fun exportOrder(id: String) = PlaylistPackage.exportOrder(visibleDevicePlaylist(id),localLibrary::pathOf)
+    fun canExportPlaylist(id: String) = exportOrder(id) != null
+
+    fun exportPlaylist(id: String, uri: Uri) {
+        val list = devicePlaylists.firstOrNull { it.id == id } ?: return
+        val ids = exportOrder(id) ?: run { error = tr("Для переноса нужны локальные аудиофайлы всех треков."); return }
+        viewModelScope.launch {
+            try { localLibrary.exportPlaylist(uri,list.name,ids); notice = tr("Плейлист экспортирован") }
+            catch (e: CancellationException) { throw e }
+            catch (_: Exception) { error = tr("Не удалось экспортировать файлы плейлиста.") }
+        }
+    }
+
     fun rescan() { viewModelScope.launch { reloadOnDisk(); notice = tr("Треков на телефоне: {n}", "n" to local.size) } }
 
     enum class WebAction { play, queue, download }
@@ -1068,6 +1148,12 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
             catch (_: Exception) { error = tr("Не удалось открыть аудиофайл. Проверь ссылку и подключение к интернету.") }
             finally { checkingWebLink = false }
         }
+    }
+
+    fun replaceWebSource(id: String, raw: String) {
+        val link = DirectAudioLink.parse(raw) ?: return
+        webTracks.replaceSource(id,link)
+        DownloadService.resume(getApplication())
     }
 
     fun downloadWeb(link: DirectAudioLink) {
@@ -1211,6 +1297,15 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
     fun audioOutput(song: Song) = currentPlayer(song)?.let { audioOutputInfo(getApplication(), it.volume) }
     fun mediaDuration(song: Song) = currentPlayer(song)?.duration?.takeIf { it > 0 }
 
+    var soundReport by mutableStateOf<String?>(null)
+    fun reportSilentPlayback(song: Song) {
+        val player = currentPlayer(song) ?: return
+        val context = getApplication<Application>()
+        soundReport = PlaybackEvidence.capture(context, player.currentPosition, player.playWhenReady, settings.equalizerEnabled,
+            settings.fadeSeconds, audioOutputInfo(context,player.volume))
+        restoreAudioOutput(song)
+    }
+    fun lastSoundReport() = getApplication<Application>().getSharedPreferences("audio-incident", android.content.Context.MODE_PRIVATE).getString("last",null)
     fun restoreAudioOutput(song: Song) {
         val player = currentPlayer(song) ?: return
         val resume = player.playWhenReady && player.playbackState != Player.STATE_ENDED
@@ -1368,14 +1463,19 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
     }
 
     private fun mediaItem(song: Song, api: NavidromeClient?): MediaItem {
-        val uri = when (sourceOf(song)) {
+        val source = sourceOf(song)
+        val quality = settings.quality(onWifi)
+        val uri = when (source) {
             SourceKind.local -> waveformPath(song)?.let { Uri.fromFile(File(it)).toString() }
             SourceKind.download -> waveformPath(song)?.let { Uri.fromFile(File(it)).toString() }
-            SourceKind.stream -> webEntries[song.id]?.link?.url ?: api?.stream(song.id, settings.quality(onWifi))
+            SourceKind.stream -> webEntries[song.id]?.source?.url ?: api?.stream(song.id, quality)
             SourceKind.unavailable -> null
         }
         val extras = Bundle().apply {
             putString("coverId", song.coverArt)
+            if (source == SourceKind.stream && quality == StreamQuality.original && api != null && !isLocalId(song.id)) {
+                cachedDurationKey(api.credentials.account,song)?.let { putString("durationKey",it) }
+            }
             putLong("durationMillis", ((song.duration ?: 0.0) * 1000).toLong())
         }
         val artwork = song.coverArt?.let { cover ->
@@ -1742,7 +1842,7 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
         }
     }
 
-    override fun onCleared() { MediaController.releaseFuture(controllerFuture); super.onCleared() }
+    override fun onCleared() { durations.unregisterOnSharedPreferenceChangeListener(durationWatcher); MediaController.releaseFuture(controllerFuture); super.onCleared() }
 
     private data class LibraryResult(
         val albums: List<Album>,

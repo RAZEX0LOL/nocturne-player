@@ -24,6 +24,22 @@
 				<string>com.microsoft.waveform-audio</string>
 			</array>
 		</dict>
+		<dict>
+			<key>CFBundleTypeName</key><string>Nocturne Playlist</string>
+			<key>CFBundleTypeRole</key><string>Viewer</string>
+			<key>LSHandlerRank</key><string>Owner</string>
+			<key>LSItemContentTypes</key><array><string>app.nocturne.playlist</string></array>
+		</dict>
+	</array>
+	<key>UTExportedTypeDeclarations</key>
+	<array>
+		<dict>
+			<key>UTTypeIdentifier</key><string>app.nocturne.playlist</string>
+			<key>UTTypeDescription</key><string>Nocturne Playlist</string>
+			<key>UTTypeConformsTo</key><array><string>public.data</string></array>
+			<key>UTTypeTagSpecification</key>
+			<dict><key>public.filename-extension</key><array><string>nocturneplaylist</string></array></dict>
+		</dict>
 	</array>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>

@@ -221,6 +221,48 @@ class PlayerActionsTest {
         }
     }
 
+    @Test fun naturalRawStreamCompletionCorrectsListDurationAndKeepsIncidentReport() {
+        source(catalogSeconds = 192).use { server ->
+            val endpoint = server.url("/").toString()
+            val model = compose.runOnUiThread { ViewModelProvider(compose.activity)[MusicViewModel::class.java] }
+            val speed = model.settings.speed
+            val wifi = model.settings.wifiQuality
+            val cellular = model.settings.cellularQuality
+            try {
+                compose.runOnUiThread {
+                    model.settings.chooseWifiQuality(app.nocturne.core.StreamQuality.original)
+                    model.settings.chooseCellularQuality(app.nocturne.core.StreamQuality.original)
+                    model.connect(endpoint,"test","demo") {}
+                }
+                compose.waitUntil(90_000) { !model.connecting && model.albums.any { it.id == "album" } && !model.loading }
+                val track = app.nocturne.core.Song("t0","Diagnostic",size=1234567,created="2026-01-01",suffix="m4a",duration=192.0)
+                compose.runOnUiThread { model.setSpeed(2f); model.play(listOf(track)) }
+                compose.waitUntil(30_000) { model.playback.playing && model.playback.position > 250 }
+                compose.runOnUiThread { model.toggle() }
+                compose.waitUntil(10_000) { !model.playback.playing }
+                compose.onNodeWithTag("mini_player").performClick()
+                compose.onNodeWithTag("player_output").performClick()
+                compose.onNodeWithText(tr("Пропал звук")).performClick()
+                compose.onNodeWithText(tr("Отчёт о звуке")).assertIsDisplayed()
+                compose.onNodeWithText(tr("Готово")).performClick()
+                compose.runOnUiThread {
+                    assertTrue(model.lastSoundReport()!!.contains("events"))
+                    assertFalse(model.lastSoundReport()!!.contains("Diagnostic"))
+                    // Восстановление могло переподготовить поток на ненулевой позиции.
+                    model.play(listOf(track))
+                }
+                val deadline = SystemClock.elapsedRealtime() + 45_000
+                while (compose.runOnUiThread { model.displayDuration(track) == track.duration } && SystemClock.elapsedRealtime() < deadline) {
+                    SystemClock.sleep(150)
+                }
+                assertTrue("actual="+model.displayDuration(track), model.displayDuration(track)?.let { it in 23.0..25.0 } == true)
+                assertEquals(192.0, model.displayDuration(track.copy(size=1234568))!!,0.0)
+            } finally {
+                compose.runOnUiThread { model.setSpeed(speed); model.settings.chooseWifiQuality(wifi); model.settings.chooseCellularQuality(cellular); model.disconnect() }
+            }
+        }
+    }
+
     @Test fun recoverOutputPreservesPlaybackAndPauseWithShortCatalogDuration() {
         source(catalogSeconds = 8).use { server ->
             val endpoint = server.url("/").toString()
@@ -363,6 +405,7 @@ class PlayerActionsTest {
                 screenshot("plain")
                 dismissLyrics()
                 compose.onNodeWithTag("player_output").performTouchInput { click() }
+                compose.onNodeWithText(tr("Выбрать устройство")).performClick()
                 if (Build.VERSION.SDK_INT >= 34) {
                     val end = SystemClock.elapsedRealtime() + 12_000
                     while (instrumentation.uiAutomation.rootInActiveWindow?.packageName != "com.android.systemui" && SystemClock.elapsedRealtime() < end) {

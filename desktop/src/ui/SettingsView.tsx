@@ -3,7 +3,7 @@ import type { ReactNode } from 'react'
 import { EQ_BANDS, EQ_PRESETS } from '../audio/engine'
 import { store, useStore } from '../state/store'
 import { Icon, type IconName } from './Icon'
-import { ServerForm } from './Connect'
+import { ConnectionCheck, ServerForm } from './Connect'
 import { Slider } from './Slider'
 import { AppearanceSettings } from './AppearanceSettings'
 import { askText } from './Dialogs'
@@ -320,6 +320,7 @@ export function SettingsView() {
         <SettingsCard icon="playlist" title={serverless || !client ? t('Музыка на устройстве') : client.credentials.account}
           description={t('Личные файлы и плейлисты на компьютере доступны с сервером и без него.')}>
           <button ref={serverAction} className="btn btn-accent" onClick={() => setAddingServer(true)}>{client ? t('Сменить сервер') : t('Подключить сервер')}</button>
+          {client && <ConnectionCheck key={client.credentials.account} client={client} />}
           {client && <button className="btn" onClick={() => void store.disconnect()}>{t('Отключить сервер')}</button>}
         </SettingsCard>
       ))}

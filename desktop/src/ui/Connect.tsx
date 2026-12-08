@@ -1,7 +1,20 @@
 import { useEffect, useRef, useState } from 'react'
-import { serverTransportHint } from '../core/client'
+import { serverTransportHint, type NavidromeClient } from '../core/client'
 import { store } from '../state/store'
 import { t } from '../i18n'
+
+export function ConnectionCheck({ client }: { client: NavidromeClient }) {
+  const [message, setMessage] = useState('')
+  const [busy, setBusy] = useState(false)
+  const check = async () => {
+    setBusy(true); setMessage('')
+    try { await client.ping(); setMessage(t('Navidrome доступен. Вход выполнен.')) }
+    catch (error) { setMessage(error instanceof Error ? error.message : t('Не удалось связаться с сервером. Проверь сеть и адрес Navidrome.')) }
+    finally { setBusy(false) }
+  }
+  return <div><button className="btn" disabled={busy} onClick={() => void check()}>{t(busy ? 'Подключаюсь…' : 'Проверить подключение')}</button>
+    {message && <p role="status" className="text-sm text-secondary">{message}</p>}</div>
+}
 
 export function ServerForm({ onBack }: { onBack: () => void }) {
   const [server, setServer] = useState('')

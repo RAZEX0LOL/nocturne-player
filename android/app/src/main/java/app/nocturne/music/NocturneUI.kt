@@ -740,9 +740,26 @@ private fun androidx.compose.foundation.lazy.LazyListScope.downloadsSection(vm: 
         items(history, key = { it.link.id }) { entry ->
             Column {
                 Text(entry.title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                Text("${entry.link.host} · ${vm.webStatus(entry)}", style = MaterialTheme.typography.bodyMedium, color = Muted)
+                val progress = if (entry.expected > 0 && entry.received > 0) " · ${entry.percent}%" else ""
+                Text("${entry.source.host} · ${vm.webStatus(entry)}$progress", style = MaterialTheme.typography.bodyMedium, color = Muted)
                 when (entry.status) {
-                    WebTracks.Status.failed, WebTracks.Status.removed -> TextButton(onClick = { vm.downloadWeb(entry.link) }) { Text(tr("Повторить")) }
+                    WebTracks.Status.failed, WebTracks.Status.removed -> {
+                        TextButton(onClick = { vm.downloadWeb(entry.link) }, modifier = Modifier.testTag("retry_web_${entry.link.id}")) {
+                            Text(if (entry.received > 0 && entry.validator != null && entry.expected > 0) tr("Продолжить с {n}%", "n" to entry.percent) else tr("Повторить"))
+                        }
+                        if (entry.status == WebTracks.Status.failed) {
+                            var updating by remember { mutableStateOf(false) }
+                            TextButton(onClick = { updating = true }) { Text(tr("Обновить ссылку")) }
+                            if (updating) {
+                                var address by remember { mutableStateOf("") }
+                                AlertDialog(onDismissRequest = { updating = false }, title = { Text(tr("Обновить ссылку")) },
+                                    text = { OutlinedTextField(address,{address = it},label = { Text(tr("Аудиоссылка")) }, singleLine = true) },
+                                    confirmButton = { TextButton(enabled = app.nocturne.core.DirectAudioLink.parse(address) != null,
+                                        onClick = { updating = false; vm.replaceWebSource(entry.link.id,address) }) { Text(tr("Скачать")) } },
+                                    dismissButton = { TextButton(onClick = { updating = false }) { Text(tr("Отмена")) } })
+                            }
+                        }
+                    }
                     WebTracks.Status.saved -> TextButton(onClick = { vm.play(listOf(entry.song)) }) { Text(tr("Слушать")) }
                     else -> Unit
                 }
@@ -782,6 +799,13 @@ private fun androidx.compose.foundation.lazy.LazyListScope.downloadsSection(vm: 
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable private fun LocalControls(vm: MusicViewModel) {
+    val playlist = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let(vm::inspectPlaylist) }
+    vm.incomingPlaylist?.let { item ->
+        AlertDialog(onDismissRequest = vm::closePlaylistImport, title = { Text(item.manifest.name) },
+            text = { Text(tr("Импортировать треков: {n}. Уже имеющиеся файлы будут использованы повторно.", "n" to item.manifest.order.size)) },
+            confirmButton = { TextButton(onClick = vm::acceptPlaylistImport) { Text(tr("Импортировать")) } },
+            dismissButton = { TextButton(onClick = vm::closePlaylistImport) { Text(tr("Отмена")) } })
+    }
     val files = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris: List<Uri> -> vm.importMusic(uris) }
     val folder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? -> uri?.let { vm.importMusic(listOf(it)) } }
     var linkOpen by rememberSaveable { mutableStateOf(false) }
@@ -795,6 +819,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.downloadsSection(vm: 
             OutlinedButton(onClick = vm::rescan, enabled = !vm.importing) { Text(tr("Обновить")) }
         }
         OutlinedButton(onClick = { linkOpen = true }) { Icon(Icons.Rounded.Link, null); Spacer(Modifier.width(6.dp)); Text(tr("Добавить по ссылке")) }
+        TextButton(onClick = { playlist.launch(arrayOf("*/*")) }, enabled = !vm.importing) { Text(tr("Импортировать плейлист из файла")) }
         if (vm.importing) Text(tr("Добавляю музыку…"), color = Muted, style = MaterialTheme.typography.bodySmall)
         if (vm.importFailures.isNotEmpty()) TextButton(onClick = { vm.importMusic(vm.importFailures) }, enabled = !vm.importing) {
             Text(tr("Повторить импорт: {n}", "n" to vm.importFailures.size))
@@ -844,6 +869,9 @@ private fun androidx.compose.foundation.lazy.LazyListScope.downloadsSection(vm: 
     var order by remember(detail.title) { mutableStateOf(SongOrder.original) }
     var sorting by remember { mutableStateOf(false) }
     var deleting by rememberSaveable(detail.id) { mutableStateOf(false) }
+    val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+        uri?.let { vm.exportPlaylist(detail.id, it) }
+    }
     val isAlbum = detail.kind == "Альбом"
     if (deleting) AlertDialog(onDismissRequest = { deleting = false }, title = { Text(tr(if (isAlbum) "Удалить альбом?" else "Удалить плейлист?")) },
         text = { Text(if (isAlbum) tr("Треки останутся в медиатеке.") else detail.title) },
@@ -852,7 +880,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.downloadsSection(vm: 
     var selecting by remember(detail.title) { mutableStateOf(false) }
     var selected by remember(detail.songs) { mutableStateOf(setOf<Int>()) }
     var playlistPicker by remember { mutableStateOf(false) }
-    val entries = remember(detail.songs, query, order, vm.downloaded) { order.entries(detail.songs, query, vm::displayDuration) }
+    val entries = remember(detail.songs, query, order, vm.downloaded, vm.durationRevision) { order.entries(detail.songs, query, vm::displayDuration) }
     val songs = remember(entries) { entries.map { it.value } }
     val chosen = entries.filter { it.index in selected }.map { it.value }
     val playingId = vm.playback.current?.id
@@ -922,6 +950,13 @@ private fun androidx.compose.foundation.lazy.LazyListScope.downloadsSection(vm: 
                 }
             }
             if ((isAlbum || detail.kind == "Плейлист") && isLocalId(detail.id)) {
+                if (!isAlbum) {
+                    val exportable = vm.canExportPlaylist(detail.id)
+                    TextButton(onClick = { export.launch(detail.title.replace(Regex("[^\\p{L}\\p{N} ._-]"), "_") + ".nocturneplaylist") }, enabled = exportable) {
+                        Text(tr("Экспортировать с файлами"))
+                    }
+                    if (!exportable) Text(tr("Для переноса нужны локальные аудиофайлы всех треков."), color = Muted)
+                }
                 TextButton(onClick = { deleting = true }) { Text(tr(if (isAlbum) "Удалить альбом" else "Удалить плейлист")) }
             }
             if (detail.kind == "Плейлист" && !isLocalId(detail.id) && vm.client != null && !detail.loading && detail.available) {
@@ -953,7 +988,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.downloadsSection(vm: 
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             SectionTitle(tr("Треки"))
-                            val duration = remember(songs, vm.downloaded) { songs.sumOf { vm.displayDuration(it) ?: 0.0 } }
+                            val duration = remember(songs, vm.downloaded, vm.durationRevision) { songs.sumOf { vm.displayDuration(it) ?: 0.0 } }
                             Text(tr("Треков: {n}", "n" to songs.size) + if (duration > 0) " · ${timeLabel((duration * 1000).toLong())}" else "",
                                 style = MaterialTheme.typography.bodySmall, color = Muted)
                         }
@@ -1066,7 +1101,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.downloadsSection(vm: 
                 color = Muted, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
         }
         if (vm.isDownloaded(song)) Icon(Icons.Rounded.DownloadDone, tr("Скачано"), tint = Muted, modifier = Modifier.size(18.dp))
-        Text(timeLabel(((vm.displayDuration(song) ?: 0.0) * 1000).toLong()), color = Muted, style = MaterialTheme.typography.bodySmall)
+        key(vm.durationRevision) { Text(timeLabel(((vm.displayDuration(song) ?: 0.0) * 1000).toLong()), color = Muted, style = MaterialTheme.typography.bodySmall) }
         Box {
             IconButton(onClick = { menu = true }) { Icon(Icons.Rounded.MoreVert, tr("Действия с треком"), tint = Muted) }
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
@@ -1157,6 +1192,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.downloadsSection(vm: 
     if (showInformation) SongInformationDialog(song, vm) { showInformation = false }
     var showQueue by rememberSaveable { mutableStateOf(initialQueue) }
     var showLyrics by rememberSaveable { mutableStateOf(false) }
+    var outputMenu by rememberSaveable { mutableStateOf(false) }
     var showLocalRoutes by rememberSaveable { mutableStateOf(false) }
     val context = LocalContext.current
     val accent = MaterialTheme.colorScheme.primary
@@ -1198,7 +1234,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.downloadsSection(vm: 
                     }
                     if (compactLandscape) PlayerTransport(vm, Modifier.align(Alignment.CenterHorizontally))
                     PlayerTools(vm, showLyrics = { showLyrics = true }, showOutput = {
-                        if (!showSystemAudioOutput(context)) showLocalRoutes = true
+                        outputMenu = true
                     })
                 }
                 if (inspector && showQueue) Surface(Modifier.width(320.dp).fillMaxHeight().testTag("queue_inspector"), color = Surface) {
@@ -1211,6 +1247,21 @@ private fun androidx.compose.foundation.lazy.LazyListScope.downloadsSection(vm: 
                 Box(Modifier.testTag("queue_sheet")) { PlayerQueue(vm) { showQueue = false } }
             }
         }
+    }
+    if (outputMenu) AlertDialog(onDismissRequest = { outputMenu = false }, title = { Text(tr("Аудиовыход")) },
+        text = { Column {
+            TextButton(onClick = { outputMenu = false; if (!showSystemAudioOutput(context)) showLocalRoutes = true }) { Text(tr("Выбрать устройство")) }
+            TextButton(onClick = { outputMenu = false; vm.playback.current?.let(vm::reportSilentPlayback) }) { Text(tr("Пропал звук")) }
+            vm.lastSoundReport()?.let { report -> TextButton(onClick = { outputMenu = false; vm.soundReport = report }) { Text(tr("Последний отчёт")) } }
+        } }, confirmButton = { TextButton(onClick = { outputMenu = false }) { Text(tr("Готово")) } })
+    vm.soundReport?.let { report ->
+        AlertDialog(onDismissRequest = { vm.soundReport = null }, title = { Text(tr("Отчёт о звуке")) },
+            text = { Text(tr("События последних 30 секунд сохранены на устройстве.")) },
+            confirmButton = { TextButton(onClick = {
+                context.getSystemService(android.content.ClipboardManager::class.java).setPrimaryClip(android.content.ClipData.newPlainText("Nocturne Player",report))
+                vm.soundReport = null
+            }) { Text(tr("Скопировать отчёт")) } },
+            dismissButton = { TextButton(onClick = { vm.soundReport = null }) { Text(tr("Готово")) } })
     }
     if (showLocalRoutes) LocalOutputDialog { showLocalRoutes = false }
     if (showLyrics) ModalBottomSheet(onDismissRequest = { showLyrics = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = Background) {

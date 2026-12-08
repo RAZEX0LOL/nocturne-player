@@ -22,6 +22,18 @@ final class PlayerStore {
     }
     var usesExternalPlayback: Bool { player.isExternalPlaybackActive }
     #endif
+    private struct SoundEvent { let time: TimeInterval; let message: String }
+    @ObservationIgnored private var nextSoundSample: TimeInterval = 0
+    @ObservationIgnored private var recentSoundEvents: [SoundEvent] = []
+    private(set) var soundReport: String? = UserDefaults.standard.string(forKey: "player.lastSoundReport")
+
+    private final class StreamMeasurement: NSObject {
+        let song: Song
+        let account: String
+        init(song: Song, account: String) { self.song = song; self.account = account }
+    }
+    @ObservationIgnored private let measurements = NSMapTable<AVPlayerItem, StreamMeasurement>.weakToStrongObjects()
+
     var error: String?
     /// Short confirmation shown as a toast ("Добавлено в очередь").
     var notice: String?
@@ -111,7 +123,10 @@ final class PlayerStore {
         })
         notifications.append(center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] note in
             let reason = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
-            MainActor.assumeIsolated { if reason == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue { self?.pause() } }
+            MainActor.assumeIsolated {
+                self?.recordSound("route reason=\(reason ?? 0)")
+                if reason == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue { self?.pause() }
+            }
         })
         notifications.append(center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.mediaServicesReset() }
@@ -121,6 +136,10 @@ final class PlayerStore {
             guard let item = note.object as? AVPlayerItem else { return }
             let id = ObjectIdentifier(item)
             MainActor.assumeIsolated { self?.itemFailed(id) }
+        })
+        notifications.append(center.addObserver(forName: AVPlayerItem.didPlayToEndTimeNotification, object: nil, queue: .main) { [weak self] note in
+            guard let item = note.object as? AVPlayerItem else { return }
+            MainActor.assumeIsolated { self?.confirmedEnd(of: item) }
         })
         network.onReconnect = { [weak self] in self?.networkRestored() }
         bindRemoteCommands()
@@ -250,6 +269,7 @@ final class PlayerStore {
     func toggle() { isPlaying ? pause() : resume() }
 
     func pause() {
+        recordSound("pause")
         let capturePosition = isPlaying && player.timeControlStatus == .playing && currentItem != nil && player.currentItem === currentItem && !isLive
         if isPlaying { serverQueueTouched = true }
         StatsStore.shared.observe(nil, session: nil)
@@ -264,6 +284,7 @@ final class PlayerStore {
 
     func resume() {
         guard current != nil else { return }
+        recordSound("resume")
         serverQueueTouched = true
         let finished = duration > 0 && elapsed >= duration - 0.5
         guard player.status != .failed, let currentItem, currentItem.status != .failed, player.currentItem === currentItem else {
@@ -280,6 +301,7 @@ final class PlayerStore {
     func seek(_ seconds: Double) {
         guard seconds.isFinite else { return }
         serverQueueTouched = true
+        if let item = currentItem ?? preparingItem { measurements.removeObject(forKey: item) }
         let value = min(max(0, seconds), max(duration, 0))
         elapsed = value
         if currentItem != nil { player.seek(to: CMTime(seconds: value, preferredTimescale: 600)) }
@@ -534,6 +556,30 @@ final class PlayerStore {
         return time
     }
 
+    private func recordSound(_ event: String) {
+        let now = ProcessInfo.processInfo.systemUptime
+        recentSoundEvents.removeAll { now - $0.time > 30 }
+        if recentSoundEvents.count >= 96 { recentSoundEvents.removeFirst() }
+        let output = PlaybackOutputInfo(self)
+        let effects = AudioEffects.shared
+        let systemVolume = output.systemVolume.map { String($0) } ?? "unknown"
+        let details = "queue=\(queue.position) pos=\(Int(elapsed)) playing=\(isPlaying) route=\(output.kinds) volume=\(output.playerVolume) systemVolume=\(systemVolume) eq=\(effects.settings.enabled) fade=\(effects.fadeSeconds)"
+        recentSoundEvents.append(SoundEvent(time: now, message: event + " " + details))
+    }
+
+    func reportMissingSound() {
+        recordSound("user-reported-silence")
+        let now = ProcessInfo.processInfo.systemUptime
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+        let report = (["Nocturne Player Apple " + version] + recentSoundEvents.map {
+            String(format: "%+.1fs ", $0.time - now) + $0.message
+        }).joined(separator: "\n")
+        soundReport = report
+        UserDefaults.standard.set(report, forKey: "player.lastSoundReport")
+        restoreAudioOutput()
+        show(String(localized: "Отчёт сохранён. Его можно скопировать в меню плеера."))
+    }
+
     func restoreAudioOutput() {
         syncCurrentItem()
         guard current != nil else { return }
@@ -550,6 +596,7 @@ final class PlayerStore {
     }
 
     func refreshAudioEffects() {
+        recordSound("effects-changed")
         syncCurrentItem()
         guard preparingItem != nil || currentItem != nil else { return }
         if isLive { prepareNext(); return }
@@ -558,6 +605,8 @@ final class PlayerStore {
 
     private func startCurrent(at time: Double, autoplay: Bool, reason: StartReason = .selection) {
         guard let song = current, let item = makeItem(for: song) else { return }
+        recordSound("start-\(reason)")
+        if time > 0 { measurements.removeObject(forKey: item) }
         StatsStore.shared.observe(nil, session: nil)
         if player.status == .failed { replacePlayer() }
         Log.player.notice("Start \(song.id, privacy: .public) at \(time, privacy: .public)s, retry \(reason == .retry, privacy: .public)")
@@ -604,10 +653,22 @@ final class PlayerStore {
         } else if let local = localFile?(song.id) { item = AVPlayerItem(url: local) } else {
             guard let url = streamURL(for: song) else { return nil }
             item = AVPlayerItem(url: url)
+            if let client, !LocalLibrary.isLocal(song.id),
+               URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.contains(URLQueryItem(name: "format", value: "raw")) == true {
+                measurements.setObject(StreamMeasurement(song: song, account: client.credentials.account), forKey: item)
+            }
         }
         // На скорости 1,5× голос не должен становиться «мультяшным».
         item.audioTimePitchAlgorithm = .timeDomain
         return item
+    }
+
+    private func confirmedEnd(of item: AVPlayerItem) {
+        guard let measured = measurements.object(forKey: item), item.status == .readyToPlay, item.error == nil else { return }
+        measurements.removeObject(forKey: item)
+        // currentTime продолжает двигаться, пока главный поток доставляет уведомление;
+        // на загруженном устройстве позиция в этот момент уже бывает длиннее самого файла.
+        DownloadStore.shared.recordStreamEnd(item.duration.seconds, song: measured.song, account: measured.account)
     }
 
     /// Фонограммы входят в Assets.car: AVPlayer нужен файловый URL, поэтому распаковываем атомарно.
@@ -712,6 +773,7 @@ final class PlayerStore {
         if let next = nextItem, actual === next.item {
             if let old = currentItem { itemObservations[ObjectIdentifier(old)] = nil }
             queue.jump(to: next.position)
+            recordSound("next-item")
             currentItem = next.item
             nextItem = nil
             retryCount = 0
@@ -767,6 +829,7 @@ final class PlayerStore {
     private func currentFailed() {
         guard let failedItem = currentItem, handledFailure !== failedItem else { return }
         handledFailure = failedItem
+        recordSound("item-failed code=\((failedItem.error as NSError?)?.code ?? 0)")
         Log.player.error("Item failed: \(Log.describe(failedItem.error), privacy: .public), retry \(self.retryCount, privacy: .public), online \(self.network.isOnline, privacy: .public)")
         let position = elapsed
         // Don't let AVQueuePlayer run ahead to the preloaded track while we recover this one.
@@ -916,6 +979,11 @@ final class PlayerStore {
         if isPlaying, player.timeControlStatus == .playing, seconds.isFinite {
             elapsed = max(0, seconds)
         }
+        let now = ProcessInfo.processInfo.systemUptime
+        if isPlaying, now >= nextSoundSample {
+            nextSoundSample = now + 5
+            recordSound("playback")
+        }
         if let itemDuration = currentItem?.duration.seconds, itemDuration.isFinite, itemDuration > 0 {
             duration = itemDuration
             if let url = (currentItem?.asset as? AVURLAsset)?.url, url.isFileURL, let song = current,
@@ -939,10 +1007,12 @@ final class PlayerStore {
         let buffering = (preparingItem != nil && isPlaying) || (status == .waitingToPlayAtSpecifiedRate && player.currentItem != nil) || waitingForNetwork
         guard buffering != isBuffering else { return }
         isBuffering = buffering
+        recordSound(buffering ? "buffering" : "buffer-ready")
         updateNowPlaying()
     }
 
     private func interruption(began: Bool, options: UInt) {
+        recordSound(began ? "interruption-began" : "interruption-ended")
         if began {
             let wasPlaying = isPlaying
             pause()
@@ -1024,6 +1094,7 @@ final class PlayerStore {
     }
 
     private func mediaServicesReset() {
+        recordSound("media-services-reset")
         Log.player.notice("Media services reset; rebuilding player")
         waitingForNetwork = false
         replacePlayer()

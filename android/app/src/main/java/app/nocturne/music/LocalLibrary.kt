@@ -9,6 +9,7 @@ import java.io.IOException
 import java.security.MessageDigest
 import java.security.DigestInputStream
 import app.nocturne.core.LOCAL_ID_PREFIX
+import app.nocturne.core.PlaylistPackage
 import app.nocturne.core.Song
 import java.io.File
 import kotlinx.coroutines.Dispatchers
@@ -106,6 +107,53 @@ class LocalLibrary(private val context: Context) {
             } catch (_: Exception) { result.failed += uri }
         }
         result
+    }
+
+    internal data class PlaylistImport(val manifest: PlaylistPackage.Manifest, val staging: File)
+
+    internal suspend fun inspectPlaylist(uri: Uri): PlaylistImport = withContext(Dispatchers.IO) {
+        val temp = java.nio.file.Files.createTempDirectory(context.cacheDir.toPath(), "playlist-").toFile()
+        try {
+            val stream = context.contentResolver.openInputStream(uri) ?: throw IOException()
+            val manifest = stream.use { PlaylistPackage.read(it, temp) }
+            PlaylistImport(manifest, temp)
+        } catch (e: Exception) { temp.deleteRecursively(); throw e }
+    }
+
+    internal suspend fun installPlaylist(item: PlaylistImport, collections: DeviceCollections): String = withContext(Dispatchers.IO) {
+        val m = item.manifest
+        val sizes = m.files.mapTo(mutableSetOf()) { it.size }
+        val existing = folder.walkTopDown().filter { it.isFile && it.extension.lowercase() in AUDIO_EXTENSIONS && it.length() in sizes }
+            .associateByTo(mutableMapOf()) { PlaylistPackage.digest(it) }
+        val added = mutableListOf<File>()
+        try {
+            val ids = m.files.mapIndexed { index, member ->
+                val file = existing.getOrPut(member.sha256) {
+                    val destination = unique(File(folder, member.name))
+                    val tmp = File.createTempFile(".playlist-", ".part", folder)
+                    try {
+                        File(item.staging, index.toString()).copyTo(tmp, overwrite = true)
+                        if (!tmp.renameTo(destination)) throw IOException()
+                        added += destination
+                        destination
+                    } finally { tmp.delete() }
+                }
+                LOCAL_ID_PREFIX + stableHash(file.relativeTo(folder).path)
+            }
+            val order = m.order.map(ids::get)
+            collections.lists().firstOrNull { it.name == m.name && collections.tracks(it.id) == order }?.id
+                ?: collections.create(m.name, order)
+        } catch (e: Exception) { added.forEach { it.delete() }; throw e }
+    }
+
+    internal suspend fun exportPlaylist(uri: Uri, name: String, ids: List<String>) = withContext(Dispatchers.IO) {
+        val sources = ids.map { id -> pathOf(id)?.let(::File) ?: throw IOException() }
+        val temporary = File.createTempFile("playlist-", ".tmp", context.cacheDir)
+        try {
+            temporary.outputStream().use { PlaylistPackage.write(name,sources,it) }
+            val target = context.contentResolver.openOutputStream(uri,"wt") ?: throw IOException()
+            target.use { out -> temporary.inputStream().use { it.copyTo(out) } }
+        } finally { temporary.delete() }
     }
 
     private fun safeName(name: String?): String =

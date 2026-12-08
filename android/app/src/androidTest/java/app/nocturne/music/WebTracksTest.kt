@@ -86,7 +86,7 @@ class WebTracksTest {
             reject.set(false)
             compose.onNodeWithTag("tab_1").performClick()
             compose.onNodeWithText(tr("Загрузки")).performScrollTo().performClick()
-            compose.onNodeWithText(tr("Повторить")).performScrollTo().performClick()
+            compose.onNodeWithTag("retry_web_${link.id}").performScrollTo().performClick()
             compose.waitUntil(25_000) { model.webEntries[link.id]?.status == WebTracks.Status.saved }
             server.shutdown()
             compose.runOnIdle { model.play(listOf(song)) }

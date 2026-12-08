@@ -38,6 +38,7 @@ final class DownloadStore {
         var requiredBytes: Int64? = nil
     }
 
+    private var streamDurations: [String: StreamDurationRecord] = [:]
     private(set) var items: [String: Item] = [:]
     private(set) var active: [String: State] = [:]
     var pendingSongs: [Song] {
@@ -106,13 +107,15 @@ final class DownloadStore {
             return
         }
         self.client = client
-        items = [:]; active = [:]
+        items = [:]; active = [:]; streamDurations = [:]
         requestedSongIDs.removeAll(); resumeEverything = false
         guard let client else { directory = nil; return }
         for transfer in transfers.values where transfer.account == client.credentials.account { active[transfer.song.id] = .queued }
         Task { await resumePending() }
         let folder = Self.folder(for: client.credentials.account)
         directory = folder
+        if let data = try? Data(contentsOf: folder.appendingPathComponent("stream-durations.json")),
+           let saved = try? JSONDecoder().decode([String: StreamDurationRecord].self, from: data) { streamDurations = saved }
         if let data = try? Data(contentsOf: folder.appendingPathComponent("index.json")),
            let saved = try? JSONDecoder().decode([String: Item].self, from: data) {
             // Drop entries whose files were removed behind our back.
@@ -127,7 +130,21 @@ final class DownloadStore {
 
     func displayDuration(_ song: Song) -> Double? {
         let item = items[song.id]
-        return song.displayDuration(measured: item?.measuredDuration, copy: item?.song)
+        if let item, let measured = item.measuredDuration, measured.isFinite, measured > 0,
+           song.matchesRecording(item.song) { return measured }
+        if let record = streamDurations[song.id], record.matches(song) { return record.seconds }
+        return song.duration
+    }
+
+    func recordStreamEnd(_ seconds: Double, song: Song, account: String) {
+        guard client?.credentials.account == account, let directory,
+              let record = StreamDurationRecord(song, seconds: seconds), record != streamDurations[song.id] else { return }
+        var records = streamDurations
+        records[song.id] = record
+        do {
+            try JSONEncoder().encode(records).write(to: directory.appendingPathComponent("stream-durations.json"), options: .atomic)
+            streamDurations = records
+        } catch { Log.library.notice("Stream duration could not be saved") }
     }
 
     // Старый индекс без измерения заполняется при первом проигрывании именно этого файла.

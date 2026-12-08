@@ -255,6 +255,10 @@ final class LocalLibrary {
 
     private actor ImportWorker {
         func copy(_ urls: [URL]) -> ImportResult { LocalLibrary.copyIntoLibrary(urls) }
+
+        func installPlaylist(_ url: URL) throws -> InstalledPlaylist {
+            try LocalLibrary.installPlaylist(url)
+        }
     }
     private let worker = ImportWorker()
     @ObservationIgnored private var importCount = 0
@@ -310,6 +314,126 @@ final class LocalLibrary {
             try? FileManager.default.removeItem(at: Self.artworkURL(for: song.id))
         }
         save()
+    }
+
+    private struct InstalledPlaylist: Sendable {
+        let manifest: PlaylistArchive.Manifest
+        let paths: [String]
+        let createdFolder: URL?
+    }
+
+    private var importingPlaylist = false
+
+    func importPlaylist(_ url: URL) async throws -> String {
+        guard !importingPlaylist else { throw CocoaError(.fileLocking) }
+        importingPlaylist = true
+        importCount += 1
+        isImporting = true
+        defer { importingPlaylist = false; importCount -= 1; isImporting = importCount > 0 }
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        let installed = try await worker.installPlaylist(url)
+        do {
+            // Перечитываем только нужные файлы: обновление всей библиотеки может идти параллельно при открытии приложения.
+            var entries: [Track] = []
+            for path in installed.paths {
+                if let existing = tracks[Self.songID(path)], existing.path == path { entries.append(existing) }
+                else { entries.append(await Task.detached(priority: .utility) { await Self.readTrack(path: path) }.value) }
+            }
+            guard installed.paths.allSatisfy({ FileManager.default.fileExists(atPath: Self.musicFolder.appendingPathComponent($0).path) })
+            else { throw PlaylistArchive.Failure.missing }
+            let ids = installed.manifest.order.map { entries[$0].song.id }
+            let name = installed.manifest.name
+            var next = collections
+            if !next.playlists.contains(where: { $0.name == name && $0.songIDs == ids }) {
+                next.playlists.append(DevicePlaylist(id: "device-playlist-" + UUID().uuidString, name: name, songIDs: ids))
+                try persist(next)
+            }
+            scanGeneration += 1
+            for entry in entries { tracks[entry.song.id] = entry }
+            save()
+            // Если обычный импорт уже сканировал диск, его устаревший результат будет заменён полным индексом.
+            Task { await scan() }
+            return name
+        } catch {
+            if let folder = installed.createdFolder { try? FileManager.default.removeItem(at: folder) }
+            await scan()
+            throw error
+        }
+    }
+
+    func exportPlaylist(_ id: String) async throws -> URL {
+        guard let playlist = collections.playlists.first(where: { $0.id == id }) else { throw PlaylistArchive.Failure.missing }
+        let root = Self.musicFolder.resolvingSymlinksInPath().standardizedFileURL.path + "/"
+        // Удалённые из медиатеки позиции уже скрыты в открытом плейлисте; сохраняем тот же видимый порядок.
+        let visible = playlist.songIDs.compactMap { tracks[$0] }
+        let urls = try visible.map { track in
+            guard track.web == nil, let file = url(for: track.song.id),
+                  file.resolvingSymlinksInPath().standardizedFileURL.path.hasPrefix(root) else { throw PlaylistArchive.Failure.missing }
+            return file
+        }
+        let name = playlist.name
+        let job = Task.detached(priority: .userInitiated) {
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+            let url = folder.appendingPathComponent(Self.exportName(name)).appendingPathExtension(PlaylistArchive.fileExtension)
+            do { try PlaylistArchive.write(name: name, songs: urls, to: url); return url }
+            catch { try? FileManager.default.removeItem(at: folder); throw error }
+        }
+        return try await withTaskCancellationHandler { try await job.value } onCancel: { job.cancel() }
+    }
+
+    private nonisolated static func exportName(_ name: String) -> String {
+        let forbidden = CharacterSet(charactersIn: "/\\:<>|?*\".").union(.controlCharacters)
+        let clean = name.components(separatedBy: forbidden).joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+        var basename = ""
+        for character in clean {
+            if basename.utf8.count + String(character).utf8.count > 160 { break }
+            basename.append(character)
+        }
+        return basename.isEmpty ? "Nocturne" : basename
+    }
+
+    private nonisolated static func installPlaylist(_ archive: URL) throws -> InstalledPlaylist {
+        let fm = FileManager.default
+        let stage = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let (manifest, unpacked) = try PlaylistArchive.unpack(archive, into: stage)
+        defer { try? fm.removeItem(at: stage) }
+        guard let catalog = audioFiles() else { throw CocoaError(.fileReadUnknown) }
+        var matched: [String: String] = [:]
+        let sizes = Set(manifest.files.map(\.size)), hashes = Set(manifest.files.map(\.sha256))
+        for (path, stamp) in catalog.sorted(by: { $0.key < $1.key }) where sizes.contains(Int64(stamp.size)) {
+            if let hash = try? PlaylistArchive.fingerprint(musicFolder.appendingPathComponent(path)).sha256,
+               hashes.contains(hash), matched[hash] == nil { matched[hash] = path }
+        }
+        let scratch = musicFolder.appendingPathComponent(".playlist-" + UUID().uuidString)
+        defer { try? fm.removeItem(at: scratch) }
+        var directory = exportName(manifest.name), suffix = 1
+        while fm.fileExists(atPath: musicFolder.appendingPathComponent(directory).path) {
+            suffix += 1
+            directory = exportName(manifest.name) + " " + String(suffix)
+        }
+        let final = musicFolder.appendingPathComponent(directory)
+        var created = false
+        var paths: [String] = []
+        for (index, entry) in manifest.files.enumerated() {
+            if let path = matched[entry.sha256] { paths.append(path); continue }
+            if !created { try fm.createDirectory(at: scratch, withIntermediateDirectories: false); created = true }
+            var destination = scratch.appendingPathComponent(entry.name), number = 1
+            while fm.fileExists(atPath: destination.path) {
+                number += 1
+                let base = exportName((entry.name as NSString).deletingPathExtension)
+                destination = scratch.appendingPathComponent(base + " " + String(number)).appendingPathExtension((entry.name as NSString).pathExtension)
+            }
+            try fm.moveItem(at: unpacked[index], to: destination)
+            paths.append(directory + "/" + destination.lastPathComponent)
+        }
+        if created { try fm.moveItem(at: scratch, to: final) }
+        return InstalledPlaylist(manifest: manifest, paths: paths, createdFolder: created ? final : nil)
+    }
+
+    private nonisolated static func songID(_ path: String) -> String {
+        idPrefix + SHA256.hash(data: Data(path.utf8)).prefix(10).map { String(format: "%02x", $0) }.joined()
     }
 
     private func save() {
@@ -384,7 +508,7 @@ final class LocalLibrary {
     /// Reads tags with AVFoundation; falls back to the file and folder names.
     private nonisolated static func readTrack(path: String) async -> Track {
         let url = musicFolder.appendingPathComponent(path)
-        let id = idPrefix + SHA256.hash(data: Data(path.utf8)).prefix(10).map { String(format: "%02x", $0) }.joined()
+        let id = songID(path)
         let asset = AVURLAsset(url: url)
         var title: String?, artist: String?, album: String?, trackNumber: Int?, artwork: Data?
         for item in (try? await asset.load(.commonMetadata)) ?? [] {

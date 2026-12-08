@@ -29,6 +29,7 @@ val buildNumber: Int = System.getenv("NOCTURNE_BUILD_NUMBER")?.toIntOrNull()
 android {
     namespace = "app.nocturne.music"
     compileSdk = 36
+    sourceSets["androidTest"].assets.srcDir(rootProject.file("../shared/cases/playlist-transfer"))
     defaultConfig {
         applicationId = "app.nocturne.music"
         minSdk = 26

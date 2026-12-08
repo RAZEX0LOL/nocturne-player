@@ -12,10 +12,12 @@ import {
   type LyricLine,
   type Playlist,
   type RadioStation,
-  displayDuration, type Song,
+  measuredCopyDuration, type Song,
   type StructuredLyrics,
 } from '../core/models'
 import { indexDeviceAlbums, type SavedDeviceAlbum } from '../core/device-albums'
+import { platformName } from '../native'
+import { PlaybackTrace, recordVersion } from '../core/playback-observations'
 import { moveItems } from '../core/order'
 import { lrclibLyrics } from '../core/lrc'
 import { effectiveReplayGain } from '../core/replaygain'
@@ -305,6 +307,8 @@ class Store {
   private runningDownloads = false
   private repairingDownload?: string
   private measuredCopies = new Map<string, platform.DownloadedTrack>()
+  private readonly playbackTrace = new PlaybackTrace()
+  private streamDurations = new Map<string, [string, number]>()
   private diskDownloads: platform.DownloadedTrack[] = []
   private viewListeners = new Set<() => void>()
   private transportListeners = new Set<() => void>()
@@ -345,6 +349,7 @@ class Store {
     this.listening = undefined
     this.palettes.clear()
     this.measuredCopies.clear()
+    this.streamDurations = new Map(client ? this.repository(client.credentials.account)?.read<[string, [string, number]][]>('streamDurations') ?? [] : [])
     this.diskDownloads = []
     this.patch({ client, serverless: !client, queue: undefined, remoteQueue: undefined, palette: undefined, lyrics: undefined,
       position: 0, duration: 0, songs: {}, artistAlbums: {}, artistExtras: {}, albumNotes: {}, genreAlbums: {},
@@ -433,6 +438,19 @@ class Store {
   private sleepTimer?: ReturnType<typeof setTimeout>
 
   constructor() {
+    this.engine.onEvent = (event, position, mediaError) => this.playbackTrace.record(event, {position, mediaError})
+    this.engine.onContext = context => this.playbackTrace.record('audio-context', {context})
+    navigator.mediaDevices?.addEventListener?.('devicechange', () => this.playbackTrace.record('output-devices'))
+    this.engine.onNaturalEnd = (song, url, seconds) => {
+      if (!this.state.client || isLocalId(song.id) || isRadio(song) || new URL(url).searchParams.get('format') !== 'raw') return
+      const version = recordVersion(song)
+      if (!version) return
+      this.streamDurations.delete(song.id)
+      if (this.streamDurations.size >= 5000) this.streamDurations.delete(this.streamDurations.keys().next().value!)
+      this.streamDurations.set(song.id, [version, seconds])
+      this.repository()?.write('streamDurations', [...this.streamDurations])
+      this.patch({queueVersion: this.state.queueVersion + 1})
+    }
     this.engine.onEnded = () => void this.advance(true)
     // Кроссфейд или стык без паузы: следующий трек уже звучит, очередь догоняет его.
     this.engine.onAdvance = () => void this.advance(true)
@@ -711,7 +729,7 @@ class Store {
     const pending = () => !signal?.aborted && attempt === this.connectAttempt
     try {
       const client = new NavidromeClient(new Credentials(server, username, password))
-      await client.ping()
+      await client.ping(signal)
       if (!pending()) return
       if (!await saveCredentials(client.credentials.account, { server, username, password }, pending)) return
       localStorage.setItem(STARTED_KEY, '1')
@@ -1563,7 +1581,10 @@ class Store {
   // MARK: - Своя музыка и загрузки
 
   durationOf(song: Song) {
-    return displayDuration(song, this.state.downloads[song.id] ? this.measuredCopies.get(song.id) : undefined)
+    const copy = this.state.downloads[song.id] ? this.measuredCopies.get(song.id) : undefined
+    const stream = this.streamDurations.get(song.id)
+    const observed = stream && recordVersion(song) === stream[0] ? stream[1] : undefined
+    return measuredCopyDuration(song, copy) ?? observed ?? song.duration
   }
 
   /** Перечитывает папку музыки и список загрузок: файлы могли добавить через проводник. */
@@ -1667,17 +1688,27 @@ class Store {
       const latest = this.state.webTracks[id]!
       if (!this.writeWebTrack({ ...latest, saved: true, song: { ...latest.song, duration: copy.measuredDuration ?? latest.song.duration }, transfer: { at, state: 'ready' } })) return t('Не удалось сохранить изменения на устройстве.')
       this.showNotice(t('Доступно без сети'))
-    } catch {
-      this.writeWebTrack({ ...this.state.webTracks[id]!, transfer: { at, state: 'failed' } })
-      return t('Не удалось скачать аудиофайл. Проверьте ссылку и повторите загрузку.')
+    } catch (error) {
+      const expired = String(error).includes('web_link_expired')
+      this.writeWebTrack({ ...this.state.webTracks[id]!, transfer: { at, state: 'failed', expired } })
+      return t(expired ? 'Ссылка недоступна. Откройте источник и проверьте доступ к файлу.' : 'Не удалось скачать аудиофайл. Проверьте ссылку и повторите загрузку.')
     } finally { this.webDownloadTasks.delete(id) }
+  }
+
+  async discardWebTransfer(track: WebTrack) {
+    if (track.transfer?.state !== 'failed' || this.webDownloadTasks.has(track.song.id)) return
+    if (!track.saved) return this.removeWebTrack(track)
+    try {
+      await platform.removeDownload(track.song.id, WEB_DOWNLOAD_OWNER)
+      this.writeWebTrack({ ...track, transfer: undefined })
+    } catch { this.showNotice(t('Не удалось удалить загрузку.')) }
   }
 
   async removeWebTrack(track: WebTrack) {
     const id = track.song.id
     if (this.webDownloadTasks.has(id)) return
     try {
-      if (this.webCopies.has(id)) await platform.removeDownload(id, WEB_DOWNLOAD_OWNER)
+      if (this.webCopies.has(id) || track.transfer) await platform.removeDownload(id, WEB_DOWNLOAD_OWNER)
       this.webCopies.delete(id)
       const tracks = { ...this.state.webTracks }
       delete tracks[id]
@@ -1685,6 +1716,40 @@ class Store {
       this.webRevision++
       this.patch({ webTracks: tracks, local: this.withWebSongs(this.state.local, tracks) })
     } catch { this.patch({ error: t('Не удалось сохранить изменения на устройстве.') }) }
+  }
+
+  async exportPlaylist(id: string) {
+    const list = this.state.deviceCollection.lists[id]
+    if (!list || !list.songs.length || this.state.importing) return
+    const paths = list.songs.map(song => this.localPaths.get(song.id))
+    if (paths.some(path => !path || !/\.(mp3|m4[ab]|aac|flac|wav|aiff?)$/i.test(path)))
+      return this.showNotice(t('Для переноса нужны локальные аудиофайлы поддерживаемого формата.'))
+    this.patch({importing: true})
+    try {
+      if (await platform.exportPlaylistPackage(list.playlist.name, paths as string[])) this.showNotice(t('Плейлист экспортирован'))
+    } catch { this.patch({error: t('Не удалось сохранить файл плейлиста.')}) }
+    finally { this.patch({importing: false}) }
+  }
+
+  async importPlaylist(confirm: (name: string, tracks: number) => Promise<boolean>) {
+    if (this.state.importing) return
+    this.patch({importing: true})
+    try {
+      const path = await platform.pickPlaylistPackage()
+      if (!path) return
+      const preview = await platform.previewPlaylistPackage(path)
+      if (!await confirm(preview.name, preview.tracks)) return
+      const { name, ids } = await platform.importPlaylistPackage(path)
+      await this.loadOnDisk()
+      const byId = new Map(this.state.local.map(song => [song.id, song]))
+      const songs = ids.map(id => byId.get(id))
+      if (songs.some(song => !song)) throw new Error('library_changed')
+      const existing = Object.values(this.state.deviceCollection.lists).find(list => list.playlist.name === name &&
+        list.songs.length === ids.length && list.songs.every((song,index) => song.id === ids[index]))
+      const playlist = existing?.playlist ?? await this.createPlaylist(name, songs as Song[], true)
+      if (playlist) this.open({kind:'playlist', playlist})
+    } catch { this.patch({error: t('Не удалось импортировать плейлист. Проверьте файл и свободное место.')}) }
+    finally { this.patch({importing: false}) }
   }
 
   async importMusic(kind: 'files' | 'folder') {
@@ -1901,8 +1966,22 @@ class Store {
     }
   }
 
+  get soundReport() { return deviceRepository.read<object>('soundReport') }
+
+  reportLostSound(song: Song, version?: string) {
+    if (this.state.queue?.current?.song.id !== song.id) return
+    const {eq, fadeSeconds} = this.state.settings
+    this.playbackTrace.record('restore', {eq: eq.enabled, fade: fadeSeconds, position: Math.round(this.engine.position)})
+    const report = { platform: platformName, version, output: this.engine.outputInfo(song.id), events: this.playbackTrace.snapshot() }
+    const saved = deviceRepository.write('soundReport', report)
+    if (!this.restoreAudioOutput(song)) return this.showNotice(t('Восстановление недоступно. Запустите трек снова.'))
+    this.showNotice(t(saved ? 'Восстановление звука запущено. Отчёт сохранён на устройстве.' : 'Восстановление звука запущено. Отчёт сохранить не удалось.'))
+  }
+
   restoreAudioOutput(song: Song) {
-    if (this.state.queue?.current?.song.id === song.id && this.engine.restoreOutput(song.id)) void this.prepareNext()
+    if (this.state.queue?.current?.song.id !== song.id || !this.engine.restoreOutput(song.id)) return false
+    void this.prepareNext()
+    return true
   }
 
   async removeDownload(song: Song) {
@@ -2046,6 +2125,7 @@ class Store {
     this.startedAt = restoredListening?.startedAt ?? Date.now()
     this.scrobbled = restoredListening?.submitted ?? false
     this.listening = restoredListening ?? { account: this.queueOwner ?? 'on-device', songId: song.id, playId: crypto.randomUUID(), startedAt: this.startedAt, submitted: false }
+    this.playbackTrace.record('track', {position: Math.round(from)})
     this.currentSource = { entryId: entry.id, source }
     await this.engine.load(url, song, this.replayGainFor(queue.position), autoplay, isWebTrack(song.id) && source === 'stream', from)
     if (!current() || this.state.queue !== queue || attempt !== this.loadAttempt) return
@@ -2395,6 +2475,8 @@ class Store {
 
   update(change: Partial<Settings>) {
     const settings = { ...this.state.settings, ...change }
+    if (change.eq || change.fadeSeconds !== undefined)
+      this.playbackTrace.record('effects', {eq: settings.eq.enabled, fade: settings.fadeSeconds})
     localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings))
     // Уведомления содержат уже переведённый текст. При смене языка убираем старую подсказку сразу.
     this.patch(change.language && change.language !== this.state.settings.language ? { settings, notice: undefined } : { settings })

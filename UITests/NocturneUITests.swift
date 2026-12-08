@@ -4,6 +4,41 @@ import UIKit
 import AVFoundation
 
 final class NocturneUITests: XCTestCase {
+    #if targetEnvironment(simulator)
+    @MainActor func testImportPortablePlaylistAndOpenExporter() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-library.startMode", "device", "-library.category", "Плейлисты", "-AppleLanguages", "(ru)", "-AppleLocale", "ru_RU"]
+        app.launch()
+        // Тот же образец читают Android, desktop и ядро Swift. Launch Services передаёт документ как в «Файлах».
+        let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("shared/cases/playlist-transfer/road.nocturneplaylist")
+        let copy = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathExtension("nocturneplaylist")
+        try FileManager.default.copyItem(at: fixture, to: copy)
+        defer { try? FileManager.default.removeItem(at: copy) }
+        app.open(copy)
+        selectTab("Медиатека", in: app)
+        let playlist = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Дорога")).firstMatch
+        XCTAssertTrue(playlist.waitForExistence(timeout: 12), app.debugDescription)
+        playlist.tap()
+        let rows = (0..<3).map { app.buttons["playlist.track." + String($0)] }
+        XCTAssertTrue(rows[0].waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(rows[0].label.contains("Morning"))
+        XCTAssertTrue(rows[1].label.contains("Ночь"))
+        XCTAssertTrue(rows[2].label.contains("Morning"))
+        app.buttons["playlist.options"].tap()
+        app.buttons["playlist.export"].tap()
+        let save = app.buttons.matching(NSPredicate(format: "label IN %@", ["Сохранить", "Save", "Переместить", "Move"])).firstMatch
+        XCTAssertTrue(save.waitForExistence(timeout: 12), app.debugDescription)
+        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        shot.name = "Экспорт локального плейлиста"; shot.lifetime = .keepAlways; add(shot)
+        save.tap()
+        let keepBoth = app.buttons.matching(NSPredicate(format: "label IN %@", ["Сохранить оба", "Оставить оба", "Keep Both"])).firstMatch
+        if keepBoth.waitForExistence(timeout: 2) { keepBoth.tap() }
+        XCTAssertTrue(save.waitForNonExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(rows[0].exists)
+    }
+    #endif
+
     @MainActor private func openBrowserFixture(_ path: String, device: Bool = false) -> XCUIApplication {
         let server = ProcessInfo.processInfo.environment["NOCTURNE_TEST_SERVER"] ?? "http://127.0.0.1:4533"
         let app = XCUIApplication()
@@ -45,12 +80,12 @@ final class NocturneUITests: XCTestCase {
     @MainActor func testBrowserContinuesDownloadAfterClosing() throws {
         let run = UUID().uuidString.prefix(8).lowercased()
         let title = "Browser background " + run
-        let app = openBrowserFixture("/web-import-fixture?page=files&run=" + run)
+        let app = openBrowserFixture("/web-import-fixture?page=files&run=" + run, device: true)
         tapBrowserFixtureLink(2, in: app)
         XCTAssertTrue(app.staticTexts[title].firstMatch.waitForExistence(timeout: 5))
         app.buttons["Готово"].firstMatch.tap()
         let notice = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Скачано на ' AND label CONTAINS %@", title)).firstMatch
-        _ = notice.waitForExistence(timeout: 14)
+        XCTAssertTrue(notice.waitForExistence(timeout: 18), app.debugDescription)
         selectTab("Поиск", in: app)
         let field = app.descendants(matching: .any)["search.field"].firstMatch
         XCTAssertTrue(field.waitForExistence(timeout: 10))
@@ -58,6 +93,33 @@ final class NocturneUITests: XCTestCase {
         field.typeText(run)
         let track = app.buttons.matching(NSPredicate(format: "label BEGINSWITH[c] %@", title)).firstMatch
         XCTAssertTrue(track.waitForExistence(timeout: 14))
+    }
+
+    @MainActor func testBrowserResumesPartialDownloadAfterRelaunch() async throws {
+        let run = UUID().uuidString.prefix(8).lowercased()
+        let server = ProcessInfo.processInfo.environment["NOCTURNE_TEST_SERVER"] ?? "http://127.0.0.1:4533"
+        let path = "/web-resume-fixture?run=" + run
+        let app = openBrowserFixture(path, device: true)
+        let link = app.webViews.links["Download audio"].firstMatch
+        if link.waitForExistence(timeout: 3) { link.tap() }
+        else { app.webViews.firstMatch.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 45, dy: 8)).tap() }
+        let title = "Resume-" + run
+        XCTAssertTrue(app.staticTexts[title].firstMatch.waitForExistence(timeout: 10), app.debugDescription)
+        try await Task.sleep(for: .seconds(2))
+        XCUIDevice.shared.press(.home)
+        try await Task.sleep(for: .seconds(2))
+        app.terminate()
+        app.launchArguments = ["-library.startMode", "device", "-library.category", "Загрузки", "-AppleLanguages", "(ru)"]
+        app.launch()
+        selectTab("Медиатека", in: app)
+        let resume = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Продолжить с ' OR label == 'Продолжить загрузку'")).firstMatch
+        XCTAssertTrue(resume.waitForExistence(timeout: 8), app.debugDescription)
+        resume.tap()
+        let available = app.staticTexts["Доступно без сети"].firstMatch
+        XCTAssertTrue(available.waitForExistence(timeout: 12), app.debugDescription)
+        let (data, _) = try await URLSession.shared.data(from: URL(string: server + "/web-resume-status?run=" + run)!)
+        let offsets = try JSONDecoder().decode([Int].self, from: data)
+        XCTAssertTrue(offsets.contains(where: { $0 > 0 }), "Expected a ranged retry, found \(offsets)")
     }
 
     @MainActor private func makeDeviceTrackFolder(_ folderName: String, songs: [(String, String, Int)]) throws -> URL {
@@ -1229,6 +1291,36 @@ final class NocturneUITests: XCTestCase {
         XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
     }
 
+    @MainActor func testCompletedOriginalStreamCorrectsAlbumAfterRelaunch() async throws {
+        let server = ProcessInfo.processInfo.environment["NOCTURNE_TEST_SERVER"] ?? "http://127.0.0.1:4533"
+        let (wav, _) = try await URLSession.shared.data(from: URL(string: server + "/radio")!)
+        let seconds = (wav.count - 44) / 44_100
+        try XCTSkipUnless((1...12).contains(seconds), "Short audio fixture required")
+        let app = XCUIApplication()
+        let path = server + "/audit-duration-" + UUID().uuidString
+        app.launchArguments = ["--connect", path, "test", "demo", "-AppleLanguages", "(ru)", "-AppleLocale", "ru_RU",
+                               "-quality.wifi", "original", "-quality.cellular", "original",
+                               "-downloads.prepareQueue", "NO", "-downloads.autoFavorites", "NO"]
+        func openAlbum() {
+            let album = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Mock Album'")).firstMatch
+            XCTAssertTrue(album.waitForExistence(timeout: 20), app.debugDescription)
+            let summary = app.staticTexts["album.summary"]
+            for _ in 0..<2 where !summary.exists { album.tap(); _ = summary.waitForExistence(timeout: 4) }
+            XCTAssertTrue(summary.exists)
+        }
+        let total = String(format: "%d:%02d", seconds * 3 / 60, seconds * 3 % 60)
+        let predicate = NSPredicate(format: "label ENDSWITH %@", total)
+        app.launch()
+        openAlbum()
+        XCTAssertFalse(predicate.evaluate(with: app.staticTexts["album.summary"]))
+        app.buttons["Слушать"].firstMatch.tap()
+        let updated = XCTNSPredicateExpectation(predicate: predicate, object: app.staticTexts["album.summary"])
+        XCTAssertEqual(XCTWaiter.wait(for: [updated], timeout: Double(seconds) + 18), .completed)
+        app.terminate(); app.launch()
+        openAlbum()
+        XCTAssertTrue(predicate.evaluate(with: app.staticTexts["album.summary"]))
+    }
+
     @MainActor func testPinnedPlaylistColdStartWithoutServer() async throws {
         let server = ProcessInfo.processInfo.environment["NOCTURNE_TEST_SERVER"] ?? "http://127.0.0.1:4533"
         let route = "audit-duration-" + UUID().uuidString
@@ -2013,7 +2105,9 @@ final class NocturneUITests: XCTestCase {
         let album = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Mock Album")).firstMatch
         let listen = app.buttons["Слушать"].firstMatch
         XCTAssertTrue(album.waitForExistence(timeout: 20))
-        for _ in 0..<2 where !listen.exists { album.tap(); _ = listen.waitForExistence(timeout: 5) }
+        let albumSummary = app.staticTexts["album.summary"]
+        for _ in 0..<2 where !albumSummary.exists { album.tap(); _ = albumSummary.waitForExistence(timeout: 5) }
+        XCTAssertTrue(albumSummary.exists, app.debugDescription)
         XCTAssertTrue(listen.exists)
         listen.tap()
         let mini = app.buttons["player.open"]
@@ -2027,8 +2121,16 @@ final class NocturneUITests: XCTestCase {
             }
             XCTAssertTrue(title.exists, app.debugDescription)
         }
+        func openActions() {
+            let sheet = app.navigationBars["Действия с треком"]
+            for _ in 0..<3 where !sheet.exists {
+                app.buttons["player.more"].tap()
+                _ = sheet.waitForExistence(timeout: 3)
+            }
+            XCTAssertTrue(sheet.exists, app.debugDescription)
+        }
         openPlayer()
-        app.buttons["player.more"].tap()
+        openActions()
         let info = app.buttons["Информация о треке"].firstMatch
         XCTAssertTrue(info.waitForExistence(timeout: 8))
         info.tap()
@@ -2045,8 +2147,8 @@ final class NocturneUITests: XCTestCase {
             XCTAssertEqual(XCTWaiter.wait(for: [moved], timeout: 10), .completed)
         }
         func restore() {
-            app.buttons["player.more"].tap()
-            let action = app.buttons["Восстановить звук"].firstMatch
+            openActions()
+            let action = app.buttons["Пропал звук"].firstMatch
             XCTAssertTrue(action.waitForExistence(timeout: 8))
             action.tap()
             XCTAssertTrue(action.waitForNonExistence(timeout: 5))
@@ -2064,6 +2166,11 @@ final class NocturneUITests: XCTestCase {
         let before = position()
         restore()
         mark("restored-playing")
+        openActions()
+        let report = app.buttons["Скопировать отчёт о звуке"].firstMatch
+        XCTAssertTrue(report.waitForExistence(timeout: 6))
+        report.tap()
+        XCTAssertTrue(report.waitForNonExistence(timeout: 5))
         XCTAssertEqual(title.label, original)
         XCTAssertGreaterThanOrEqual(position(), max(0, before - 1))
         waitForPlayback()
@@ -2079,10 +2186,20 @@ final class NocturneUITests: XCTestCase {
         mark("resumed")
         app.buttons["Свернуть плеер"].tap()
         let gear = app.buttons["Настройки"].firstMatch
+        if !gear.waitForExistence(timeout: 3), albumSummary.exists {
+            app.navigationBars.buttons.firstMatch.tap()
+        }
         XCTAssertTrue(gear.waitForExistence(timeout: 8))
         gear.tap()
         let chapters = app.buttons["settings.sections"]
         XCTAssertTrue(chapters.waitForExistence(timeout: 8))
+        chapters.tap()
+        app.buttons["Серверы"].firstMatch.tap()
+        app.buttons["Проверить подключение"].tap()
+        let connectionResult = app.staticTexts["settings.connection-result"]
+        XCTAssertTrue(connectionResult.waitForExistence(timeout: 8))
+        XCTAssertEqual(connectionResult.label, "Navidrome отвечает. Вход выполнен.")
+        app.navigationBars.buttons.firstMatch.tap()
         chapters.tap()
         app.buttons["Звук"].firstMatch.tap()
         app.buttons["settings.equalizer"].tap()

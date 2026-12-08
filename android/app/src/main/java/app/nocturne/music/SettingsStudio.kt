@@ -268,6 +268,7 @@ private fun pageSummary(page: SettingsPage, vm: MusicViewModel): String {
                     else TextButton(onClick = { vm.useDemo(); close() }) { Text(tr("Посмотреть демоверсию")) }
                 } else {
                     Text(client.credentials.account)
+                    OutlinedButton(onClick = vm::checkConnection, enabled = !vm.connecting) { Text(tr("Проверить подключение")) }
                     Button(onClick = vm::showConnect) { Text(tr("Сменить сервер")) }
                     var disconnect by rememberSaveable { mutableStateOf(false) }
                     OutlinedButton(onClick = { disconnect = true }) { Text(tr("Отключить сервер")) }

@@ -29,6 +29,7 @@ tokio = { version = "1", features = ["fs", "io-util"] }
 
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service"] }
 tempfile = "3"
+sha2 = "0.10"
 
 # Обновлялка есть только там, где приложение ставят файлом: на телефонах обновления приносит магазин.
 [target."cfg(any(target_os = \"macos\", windows, target_os = \"linux\"))".dependencies]

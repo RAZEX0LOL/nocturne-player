@@ -183,14 +183,15 @@ export class NavidromeClient {
 
   /** Subsonic отвечает 200 даже на ошибку, поэтому статус внутри тела важнее кода ответа. */
   static decode(text: string, endpoint?: string): Record<string, any> {
+    const unexpected = () => new MusicError(t(endpoint === 'ping' ? 'Сервер ответил, но по этому пути нет ответа Navidrome. Проверьте путь к серверу.' : 'Сервер вернул неожиданный ответ.'))
     let parsed: any
     try {
       parsed = JSON.parse(text)
     } catch {
-      throw new MusicError(t('Сервер вернул неожиданный ответ.'))
+      throw unexpected()
     }
     const response = parsed?.['subsonic-response']
-    if (!response || typeof response !== 'object') throw new MusicError(t('Сервер вернул неожиданный ответ.'))
+    if (!response || typeof response !== 'object') throw unexpected()
     if (response.status !== 'ok') {
       const code = response.error?.code
       if (endpoint === 'getOpenSubsonicExtensions' &&
@@ -208,11 +209,16 @@ export class NavidromeClient {
    * Чтения идемпотентны, поэтому оборванную связь переспрашиваем с растущей паузой.
    * Ответ сервера (неверный пароль, 500) не повторяем: второй раз он будет таким же.
    */
-  private async request(endpoint: string, parameters: Record<string, string> = {}, repeated: Array<[string, string]> = []): Promise<ReturnType<typeof NavidromeClient.decode>> {
+  private async request(endpoint: string, parameters: Record<string, string> = {}, repeated: Array<[string, string]> = [], signal?: AbortSignal): Promise<ReturnType<typeof NavidromeClient.decode>> {
     for (let attempt = 0; ; attempt++) {
       try {
-        const response = await fetch(await this.url(endpoint, parameters, repeated))
+        const response = await fetch(await this.url(endpoint, parameters, repeated), { signal })
         if (!response.ok) {
+          if (endpoint === 'ping') {
+            if (response.status === 404) throw new MusicError(t('Сервер ответил, но по этому пути нет ответа Navidrome. Проверьте путь к серверу.'))
+            if (response.status === 401 || response.status === 403)
+              throw new MusicError(t('Сервер отклонил доступ. Проверьте логин, пароль и настройки доступа.'), 'auth')
+          }
           const discovery = endpoint === 'getOpenSubsonicExtensions'
           if (discovery && [404, 405, 501].includes(response.status)) return { openSubsonicExtensions: [] }
           const temporary = response.status >= 500 || response.status === 408 || response.status === 429
@@ -220,8 +226,11 @@ export class NavidromeClient {
         }
         return NavidromeClient.decode(await response.text(), endpoint)
       } catch (error) {
+        if (signal?.aborted) throw new MusicError(t('Сервер не ответил вовремя. Проверьте сеть и порт сервера.'), 'network')
         if (error instanceof MusicError) throw error
         if (attempt >= this.retryDelaysSeconds.length || !(endpoint === 'ping' || endpoint.startsWith('get') || endpoint.startsWith('search'))) {
+          if (endpoint === 'ping' && isTailscaleHost(this.credentials.server.hostname))
+            throw new MusicError(t('Не удалось связаться с сервером. Проверьте Tailscale на обоих устройствах, имя сервера и порт.'), 'network')
           throw new MusicError(t('Не удалось связаться с сервером. Проверь сеть и адрес Navidrome.'), 'network')
         }
         await new Promise((resolve) => setTimeout(resolve, this.retryDelaysSeconds[attempt]! * 1000))
@@ -229,8 +238,14 @@ export class NavidromeClient {
     }
   }
 
-  async ping() {
-    await this.request('ping')
+  async ping(cancel?: AbortSignal) {
+    const controller = new AbortController()
+    const abort = () => controller.abort()
+    if (cancel?.aborted) abort()
+    cancel?.addEventListener('abort', abort, { once: true })
+    const timer = setTimeout(abort, 10000)
+    try { await this.request('ping', {}, [], controller.signal) }
+    finally { clearTimeout(timer); cancel?.removeEventListener('abort', abort) }
   }
 
   async albums(type = 'newest', offset = 0, size = 40): Promise<Album[]> {

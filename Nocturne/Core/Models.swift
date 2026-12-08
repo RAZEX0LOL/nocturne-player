@@ -44,6 +44,8 @@ struct Song: Codable, Identifiable, Hashable, Sendable {
     var bitDepth: Int?
     var size: Int64?
     var created: String?
+    var updated: String?
+    var changed: String?
     var track: Int?
     var starred: String?
     var userRating: Int?
@@ -54,9 +56,39 @@ struct Song: Codable, Identifiable, Hashable, Sendable {
     // При замене записи на сервере старое измерение относится только к прежней копии.
     func displayDuration(measured: Double?, copy: Song?) -> Double? {
         guard let measured, measured.isFinite, measured > 0, let copy,
-              id == copy.id, size == copy.size, created == copy.created,
-              suffix == copy.suffix, duration == copy.duration else { return duration }
+              matchesRecording(copy) else { return duration }
         return measured
+    }
+    func matchesRecording(_ other: Song) -> Bool {
+        id == other.id && size == other.size && created == other.created && updated == other.updated
+            && changed == other.changed && suffix == other.suffix && duration == other.duration
+            && bitRate == other.bitRate && samplingRate == other.samplingRate
+    }
+}
+
+/// Совпадение ID недостаточно: при повторном сканировании Navidrome может заменить файл.
+struct StreamDurationRecord: Codable, Equatable, Sendable {
+    let size: Int64?
+    let created: String?
+    let updated: String?
+    let changed: String?
+    let bitRate: Int?
+    let samplingRate: Int?
+    let suffix: String?
+    let catalog: Double?
+    let seconds: Double
+
+    init?(_ song: Song, seconds: Double) {
+        guard seconds.isFinite, seconds > 0,
+              (song.size ?? 0) > 0 || song.created?.isEmpty == false || song.updated?.isEmpty == false || song.changed?.isEmpty == false
+        else { return nil }
+        size = song.size; created = song.created; updated = song.updated; changed = song.changed
+        suffix = song.suffix; catalog = song.duration; bitRate = song.bitRate; samplingRate = song.samplingRate
+        self.seconds = seconds
+    }
+    func matches(_ song: Song) -> Bool {
+        size == song.size && created == song.created && updated == song.updated && changed == song.changed
+            && suffix == song.suffix && catalog == song.duration && bitRate == song.bitRate && samplingRate == song.samplingRate
     }
 }
 
@@ -384,5 +416,167 @@ struct AudioFileImport {
         try files.moveItem(at: temporary, to: target)
         filesBySize[size, default: []].append(target)
         return true
+    }
+}
+
+/// Формат содержит только переносимые имена и байты аудио. URL, учётная запись и пути остаются на устройстве.
+enum PlaylistArchive {
+    static let fileExtension = "nocturneplaylist"
+    private static let magic = Data("NCTPL001".utf8)
+    private static let manifestLimit = 4 * 1024 * 1024
+    private static let itemLimit = 10_000
+    private static let extensions = Set(["mp3", "m4a", "m4b", "aac", "flac", "wav", "aif", "aiff"])
+    private static let chunkSize = 256 * 1024
+
+    private static func containsControl(_ text: String) -> Bool {
+        text.unicodeScalars.contains { $0.properties.generalCategory == .control }
+    }
+
+    private static func safeName(_ name: String) -> Bool {
+        let stem = name.split(separator: ".", omittingEmptySubsequences: false).first.map { $0.uppercased() } ?? ""
+        return !name.isEmpty && name.utf8.count <= 255 && !name.hasPrefix(".")
+            && !name.hasSuffix(" ") && !name.hasSuffix(".")
+            && !containsControl(name) && name.rangeOfCharacter(from: CharacterSet(charactersIn: "/\\:<>|?*\"")) == nil
+            && !["CON", "PRN", "AUX", "NUL"].contains(stem)
+            && stem.range(of: #"^(COM|LPT)[1-9]$"#, options: .regularExpression) == nil
+    }
+
+    enum Failure: LocalizedError {
+        case invalid, unsupported, missing
+        var errorDescription: String? {
+            switch self {
+            case .invalid: String(localized: "Файл плейлиста повреждён или имеет неизвестный формат.")
+            case .unsupported: String(localized: "Один из треков имеет неподдерживаемый для переноса формат.")
+            case .missing: String(localized: "Для экспорта нужны аудиофайлы всех треков на этом устройстве.")
+            }
+        }
+    }
+
+    struct Entry: Codable, Sendable {
+        let name: String
+        let size: Int64
+        let sha256: String
+    }
+    struct Manifest: Codable, Sendable {
+        let name: String
+        let files: [Entry]
+        let order: [Int]
+
+        fileprivate func validate() throws {
+            guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  !containsControl(name), !order.isEmpty,
+                  files.count <= itemLimit, order.count <= itemLimit,
+                  Set(order) == Set(files.indices),
+                  Set(files.map(\.sha256)).count == files.count else { throw Failure.invalid }
+            for entry in files {
+                guard entry.size > 0, safeName(entry.name),
+                      entry.sha256.utf8.count == 64,
+                      entry.sha256.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else { throw Failure.invalid }
+                guard extensions.contains((entry.name as NSString).pathExtension.lowercased()) else { throw Failure.unsupported }
+            }
+        }
+    }
+
+    /// Ограничиваем чтение размером записи, чтобы при повреждении не захватить соседний трек.
+    private static func transfer(from input: FileHandle, into output: FileHandle? = nil, bytes: Int64) throws -> String {
+        var remaining = bytes
+        var digest = SHA256()
+        while remaining > 0 {
+            try Task.checkCancellation()
+            guard let data = try input.read(upToCount: Int(min(Int64(chunkSize), remaining))), !data.isEmpty else { throw Failure.invalid }
+            digest.update(data: data)
+            try output?.write(contentsOf: data)
+            remaining -= Int64(data.count)
+        }
+        return digest.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func fingerprint(_ url: URL) throws -> Entry {
+        let values = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+        guard values.isRegularFile == true, let size = values.fileSize, size > 0 else { throw Failure.missing }
+        let input = try FileHandle(forReadingFrom: url)
+        defer { try? input.close() }
+        return Entry(name: url.lastPathComponent, size: Int64(size), sha256: try transfer(from: input, bytes: Int64(size)))
+    }
+
+    static func write(name: String, songs: [URL], to destination: URL) throws {
+        guard songs.count <= itemLimit else { throw Failure.invalid }
+        var entries: [Entry] = [], sources: [URL] = [], order: [Int] = []
+        var byDigest: [String: Int] = [:], byURL: [URL: Int] = [:]
+        for url in songs {
+            if let index = byURL[url] { order.append(index); continue }
+            let entry = try fingerprint(url)
+            let index = byDigest[entry.sha256] ?? entries.count
+            if index == entries.count {
+                byDigest[entry.sha256] = index
+                guard extensions.contains(url.pathExtension.lowercased()) else { throw Failure.unsupported }
+                let filename = safeName(entry.name) ? entry.name : "Track-\(index + 1)." + url.pathExtension.lowercased()
+                entries.append(Entry(name: filename, size: entry.size, sha256: entry.sha256))
+                sources.append(url)
+            }
+            byURL[url] = index
+            order.append(index)
+        }
+        let manifest = Manifest(name: name, files: entries, order: order)
+        try manifest.validate()
+        let json = try JSONEncoder().encode(manifest)
+        guard json.count <= manifestLimit else { throw Failure.invalid }
+        let fm = FileManager.default
+        let scratch = destination.deletingLastPathComponent().appendingPathComponent(UUID().uuidString)
+        try Data().write(to: scratch, options: .withoutOverwriting)
+        defer { try? fm.removeItem(at: scratch) }
+        let out = try FileHandle(forWritingTo: scratch)
+        defer { try? out.close() }
+        var length = UInt32(json.count).bigEndian
+        try out.write(contentsOf: magic + withUnsafeBytes(of: &length) { Data($0) } + json)
+        for (index, url) in sources.enumerated() {
+            let input = try FileHandle(forReadingFrom: url)
+            defer { try? input.close() }
+            let entry = entries[index]
+            guard try transfer(from: input, into: out, bytes: entry.size) == entry.sha256,
+                  try (input.read(upToCount: 1) ?? Data()).isEmpty else { throw Failure.invalid }
+        }
+        try out.close()
+        try fm.moveItem(at: scratch, to: destination)
+    }
+
+    /// Распаковываем в отдельную новую папку. В медиатеку попадают только полностью проверенные файлы.
+    static func unpack(_ source: URL, into stage: URL) throws -> (Manifest, [URL]) {
+        let input = try FileHandle(forReadingFrom: source)
+        defer { try? input.close() }
+        let total = try input.seekToEnd()
+        try input.seek(toOffset: 0)
+        guard try input.read(upToCount: 8) == magic,
+              let bytes = try input.read(upToCount: 4), bytes.count == 4 else { throw Failure.invalid }
+        let length = bytes.reduce(0) { ($0 << 8) | Int($1) }
+        guard length > 0, length <= manifestLimit, let json = try input.read(upToCount: length), json.count == length,
+              let manifest = try? JSONDecoder().decode(Manifest.self, from: json) else { throw Failure.invalid }
+        try manifest.validate()
+        var left = total - UInt64(length + 12)
+        for entry in manifest.files {
+            guard UInt64(entry.size) <= left else { throw Failure.invalid }
+            left -= UInt64(entry.size)
+        }
+        guard left == 0 else { throw Failure.invalid }
+        try FileManager.default.createDirectory(at: stage, withIntermediateDirectories: false)
+        do {
+            var urls: [URL] = []
+            for (index, entry) in manifest.files.enumerated() {
+                let folder = stage.appendingPathComponent(String(index), isDirectory: true)
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+                let file = folder.appendingPathComponent(entry.name)
+                try Data().write(to: file, options: .withoutOverwriting)
+                let output = try FileHandle(forWritingTo: file)
+                defer { try? output.close() }
+                guard try transfer(from: input, into: output, bytes: entry.size) == entry.sha256 else { throw Failure.invalid }
+                try output.close()
+                urls.append(file)
+            }
+            guard try (input.read(upToCount: 1) ?? Data()).isEmpty else { throw Failure.invalid }
+            return (manifest, urls)
+        } catch {
+            try? FileManager.default.removeItem(at: stage)
+            throw error
+        }
     }
 }

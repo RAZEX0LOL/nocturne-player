@@ -616,6 +616,7 @@ export function PlaylistView({ playlist, focusTrack }: { playlist: Playlist; foc
           {saved && <p className="text-sm text-secondary" role="status">{t('Готово {ready} из {total}', { ready, total: list.length })}{offline && ready < list.length ? ' · ' + t('Ожидает подключения') : ''}</p>}
           <div className="flex flex-wrap gap-2 pt-2">
             <PlayButtons playlistId={playlist.id} songs={list} />
+            {localList && list.length > 0 && <button className="btn" onClick={() => void store.exportPlaylist(playlist.id)}>{t('Экспортировать с файлами')}</button>}
             {loaded && !localList && (!offline || saved) && <button className="btn" aria-pressed={!!saved}
               onClick={() => saved ? store.unpinPlaylist(playlist.id) : store.savePlaylist(current, list)}>
               <Icon name={saved ? 'check' : 'download'} size={14} />{t('Хранить на устройстве')}
@@ -956,6 +957,8 @@ export function LocalView() {
           <Icon name="folder" size={14} />
           {t('Добавить папку')}
         </button>
+        <button className={button} disabled={importing} onClick={() => void store.importPlaylist((name, tracks) =>
+          confirmAction(t('Импортировать плейлист?'), t('«{name}» · треков: {n}. Уже добавленные файлы будут использованы повторно.', {name, n: tracks}), {confirm:t('Импортировать')}))}>{t('Импортировать плейлист')}</button>
         <button ref={linkButton} aria-expanded={addingLink} className={button} onClick={() => setAddingLink(value => !value)}>{t('Добавить по ссылке')}</button>
         {!!failedImportSources.length && <button onClick={() => { store.dismissError(); void store.importPaths(failedImportSources) }} disabled={importing} className={button}>{t('Повторить импорт')}</button>}
         <button onClick={() => store.openMusicFolder()} className={button}>

@@ -417,10 +417,17 @@ struct PlayerView: View {
     }
 
     @ViewBuilder private func stageActions(onCommand: (() -> Void)? = nil) -> some View {
-        Button(String(localized: "Восстановить звук"), systemImage: "speaker.wave.2") {
+        Button(String(localized: "Пропал звук"), systemImage: "speaker.wave.2") {
             onCommand?()
-            player.restoreAudioOutput()
+            player.reportMissingSound()
         }.accessibilityIdentifier("player.restore-output")
+        if let report = player.soundReport {
+            Button(String(localized: "Скопировать отчёт о звуке"), systemImage: "doc.on.doc") {
+                onCommand?()
+                UIPasteboard.general.string = report
+                player.show(String(localized: "Скопировано"))
+            }.accessibilityIdentifier("player.copy-sound-report")
+        }
         Button(String(localized: "Режим воспроизведения"), systemImage: "slider.horizontal.3") { modal = .playback }
         if let song = player.current {
             SongActions(songs: [song], showInformation: { _ in modal = .information },

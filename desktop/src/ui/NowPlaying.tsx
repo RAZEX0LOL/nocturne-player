@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type PointerEvent } from 'react'
 import { coverUrl, store, useStore } from '../state/store'
-import { isDesktop, openSoundSettings } from '../platform'
+import { appVersion, isDesktop, openSoundSettings } from '../platform'
 import { Cover, SongArtwork, albumArtworkLabel } from './Cover'
 import { Icon } from './Icon'
 import { Lyrics } from './LyricsPanel'
@@ -63,6 +63,11 @@ export function NowPlaying({ onClose, onMini }: { onClose: () => void; onMini: (
   const [side, setSide] = useState<Side>(() => window.matchMedia('(min-width: 1100px)').matches ? 'queue' : 'player')
   const [fullscreen, setFullscreen] = useState(false)
   const [outputMenu, setOutputMenu] = useState(false)
+  const [version, setVersion] = useState<string>()
+  useEffect(() => {
+    if (outputMenu) void appVersion().then(setVersion).catch(() => {})
+  }, [outputMenu])
+  const [reportHint, setReportHint] = useState('')
   const [outputHint, setOutputHint] = useState(false)
   const outputTrigger = useRef<HTMLButtonElement>(null)
   const closeOutput = () => { setOutputMenu(false); setOutputHint(false); outputTrigger.current?.focus() }
@@ -278,7 +283,12 @@ export function NowPlaying({ onClose, onMini }: { onClose: () => void; onMini: (
           onKeyDown={(event) => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closeOutput() } }}>
           <button autoFocus className="btn" onClick={async () => { if (await openSoundSettings()) closeOutput(); else setOutputHint(true) }}>{t('Выбрать устройство в системе')}</button>
           {outputHint && <span role="status">{t(isMac ? 'Выберите устройство в Системных настройках → Звук → Выход.' : isWindows ? 'Выберите устройство в Параметрах → Система → Звук → Вывод.' : 'Выберите устройство в настройках звука или в регуляторе громкости PulseAudio.')}</span>}
-          <button type="button" className="btn" onClick={() => { store.restoreAudioOutput(song); closeOutput() }}>{t('Восстановить звук')}</button>
+          <button type="button" className="btn" onClick={() => { store.reportLostSound(song, version); setReportHint('') }}>{t('Пропал звук')}</button>
+          {store.soundReport && <button className="btn" onClick={async () => {
+            try { await navigator.clipboard.writeText(JSON.stringify(store.soundReport, null, 2)); setReportHint(t('Скопировано')) }
+            catch { setReportHint(t('Не удалось скопировать отчёт.')) }
+          }}>{t('Скопировать отчёт о звуке')}</button>}
+          {reportHint && <span role="status">{reportHint}</span>}
           <button className="output-dismiss" onClick={closeOutput} aria-label={t('Закрыть')}><Icon name="close" size={14} /></button>
         </div>}
       </div>

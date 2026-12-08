@@ -4,6 +4,11 @@
 //! проводника. Загрузки с сервера — в данных приложения, каждая рядом со своими метаданными,
 //! чтобы библиотека собиралась после перезапуска без обращения к серверу.
 
+#[path = "playlist_package.rs"]
+pub mod playlist_package;
+#[path = "web_transfer.rs"]
+pub mod web_transfer;
+
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{self, BufRead, BufReader};
@@ -307,10 +312,11 @@ fn import_music(root: &Path, paths: Vec<String>) -> ImportResult {
     result
 }
 
+static IMPORT: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[tauri::command]
 pub async fn import_items(app: AppHandle, paths: Vec<String>) -> Result<ImportResult, String> {
     let root = music_folder(&app)?.canonicalize().map_err(|e| error("папка музыки", e))?;
-    static IMPORT: std::sync::Mutex<()> = std::sync::Mutex::new(());
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = IMPORT.lock().unwrap_or_else(|err| err.into_inner());
         import_music(&root, paths)
@@ -389,6 +395,13 @@ pub async fn download_track(
 ) -> Result<Download, String> {
     if account.is_empty() { return Err("не указан владелец загрузки".into()); }
     let folder = downloads_folder(&app, &account)?;
+    if account == "device-web-tracks" && id.starts_with("local:web:") {
+        let _guard = web_transfer::TransferGuard::acquire(&folder,&id)?;
+        let (partial, mime, size) = web_transfer::fetch(&folder,&url,&id).await?;
+        let result = finish_download(&folder, id.clone(), song, false, None, partial, mime, size).await;
+        web_transfer::forget(&folder,&id);
+        return result;
+    }
     store_audio_download(&folder, &url, id, song, automatic.unwrap_or(false), limit_bytes, cover_url).await
 }
 
@@ -398,7 +411,6 @@ async fn store_audio_download(
 ) -> Result<Download, String> {
     if automatic && !crate::network::unmetered() { return Err("ожидание неограниченной сети".into()); }
     if let Some(meta) = song.as_object_mut() { meta.insert("_nocturneAutomatic".into(), Value::Bool(automatic)); }
-    let stem = file_stem_for(&id);
     let response = reqwest::get(url).await.map_err(|e| error("загрузка", e.without_url()))?;
     if response.status() != reqwest::StatusCode::OK {
         return Err(format!("сервер ответил {}", response.status()));
@@ -443,6 +455,12 @@ async fn store_audio_download(
         let _ = tokio::fs::remove_file(&partial).await;
         return Err("получен неполный аудиофайл".into());
     }
+    finish_download(folder,id,song,automatic,cover_url,partial,content_type,size).await
+}
+
+async fn finish_download(folder: &Path, id: String, mut song: Value, automatic: bool, cover_url: Option<String>,
+    partial: tempfile::TempPath, content_type: String, size: u64) -> Result<Download,String> {
+    let stem = file_stem_for(&id);
     let Some(seconds) = audio_duration(&partial) else {
         let _ = tokio::fs::remove_file(&partial).await;
         return Err("не удалось прочитать аудиофайл".into());
@@ -531,7 +549,13 @@ fn collect_downloads(folder: &Path) -> Result<Vec<Download>, String> {
 
 #[tauri::command]
 pub fn remove_download(app: AppHandle, id: String, account: String) -> Result<(), String> {
-    remove_files_of(&downloads_folder(&app, &account)?, &file_stem_for(&id))
+    let folder = downloads_folder(&app, &account)?;
+    if account == "device-web-tracks" {
+        let _guard = web_transfer::TransferGuard::acquire(&folder,&id)?;
+        web_transfer::forget(&folder,&id);
+        return remove_files_of(&folder, &file_stem_for(&id));
+    }
+    remove_files_of(&folder, &file_stem_for(&id))
 }
 
 /// Удаляет трек, его метаданные и обложку. На Windows файл, который сейчас открыт (играет или

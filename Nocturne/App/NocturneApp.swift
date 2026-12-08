@@ -78,6 +78,10 @@ struct RootView: View {
             // Audio files shared to the app ("Open in Nocturne Player") go to the on-device library.
             if url.isFileURL {
                 Task {
+                    if url.pathExtension.lowercased() == PlaylistArchive.fileExtension {
+                        await importPortablePlaylist(url, library: library, player: player)
+                        return
+                    }
                     let result = await LocalLibrary.shared.importItems([url])
                     player.show(result.message)
                 }
@@ -538,7 +542,7 @@ struct ConnectionView: View {
                     }
                     field(String(localized: "Логин")) { TextField(String(localized: "Имя пользователя"), text: $username).textContentType(.username) }
                     field(String(localized: "Пароль")) { SecureField(String(localized: "Пароль Navidrome"), text: $password).textContentType(.password) }
-                }.textInputAutocapitalization(.never).autocorrectionDisabled()
+                }.textInputAutocapitalization(.never).autocorrectionDisabled().disabled(busy)
                 if let error { Text(error).font(.callout).foregroundStyle(.red).accessibilityIdentifier("connection.error") }
                 Button {
                     busy = true; error = nil
@@ -549,7 +553,7 @@ struct ConnectionView: View {
                             password = ""
                             dismiss()
                         } catch {
-                            if server == submittedServer { self.error = LibraryStore.message(error) }
+                            if server == submittedServer { self.error = NavidromeClient.connectionMessage(error, server: URL(string: submittedServer)) }
                         }
                         busy = false
                     }
@@ -568,6 +572,8 @@ struct ConnectionView: View {
         .background(Theme.background)
         .navigationTitle(String(localized: "Подключить сервер")).navigationBarTitleDisplayMode(.inline)
         .onChange(of: server) { error = nil }
+        .onChange(of: username) { error = nil }
+        .onChange(of: password) { error = nil }
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button(String(localized: "Закрыть")) { dismiss() }.disabled(busy)

@@ -18,6 +18,8 @@ struct SettingsView: View {
     @AppStorage(DownloadStore.prepareQueueKey) private var prepareQueue = false
     @AppStorage(DownloadStore.limitKey) private var limitGB = 0.0
     @State private var cacheSize: Int?
+    @State private var probe: (account: String, request: UUID)?
+    @State private var probeResult: (account: String, message: String)?
     @State private var connection = false
     @State private var confirmDisconnect = false
 
@@ -258,7 +260,28 @@ struct SettingsView: View {
                     }.accessibilityAddTraits(account == library.client?.credentials.account ? .isSelected : [])
                         .accessibilityIdentifier(account == library.client?.credentials.account ? "settings.active-server" : "settings.saved-server")
                 }
-                if let credentials = library.client?.credentials {
+                if let client = library.client {
+                    let credentials = client.credentials
+                    Button(String(localized: "Проверить подключение")) {
+                        let account = credentials.account
+                        let request = UUID()
+                        probe = (account, request)
+                        probeResult = nil
+                        Task {
+                            let message: String
+                            do {
+                                _ = try await client.request("ping")
+                                message = String(localized: "Navidrome отвечает. Вход выполнен.")
+                            } catch { message = NavidromeClient.connectionMessage(error, server: credentials.server) }
+                            guard probe?.request == request else { return }
+                            probe = nil
+                            if library.client?.credentials.account == account { probeResult = (account, message) }
+                        }
+                    }.disabled(probe?.account == credentials.account)
+                    if probe?.account == credentials.account { ProgressView() }
+                    if let probeResult, probeResult.account == credentials.account {
+                        Text(probeResult.message).font(.callout).accessibilityIdentifier("settings.connection-result")
+                    }
                     if credentials.isInsecure {
                         Label(String(localized: "Сервер использует HTTP. Подключайся через Tailscale или в доверенной локальной сети."), systemImage: "exclamationmark.triangle")
                             .font(.footnote).foregroundStyle(.orange)
