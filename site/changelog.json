@@ -2,6 +2,25 @@
   "$comment": "Что нового в каждой версии. Пишется при выпуске: без записи скрипты выпуска версию не опубликуют. Версия = 1.1.<число коммитов>, как номер сборки. kind: new | better | fix. platforms: mac, windows, linux, android, ios; у пункта — если он не для всех платформ версии.",
   "releases": [
     {
+      "version": "1.1.140",
+      "date": "2026-12-08",
+      "platforms": ["ios", "mac", "windows", "linux", "android"],
+      "summary": "Подключай Navidrome напрямую через Tailscale",
+      "summary_en": "Connect directly to Navidrome over Tailscale",
+      "changes": [
+        {
+          "kind": "new",
+          "text": "Включи Tailscale на сервере и устройстве и введи полный адрес MagicDNS, например http://nas.example.ts.net:4533. Для прямого подключения по HTTP не нужен обратный прокси. Можно указать свой порт и путь к Navidrome.",
+          "text_en": "With Tailscale connected on your server and device, enter the full MagicDNS URL, such as http://nas.example.ts.net:4533. Connect over HTTP without a reverse proxy, using your own Navidrome port and path."
+        },
+        {
+          "kind": "better",
+          "text": "При вводе адреса устройства Tailscale форма подсказывает, как подключиться. Для домашней сети по-прежнему подходят локальный IP и короткое имя сервера.",
+          "text_en": "The connection form now offers guidance when you enter a Tailscale device address. You can still use a local IP or short server name on your home network."
+        }
+      ]
+    },
+    {
       "version": "1.1.138",
       "date": "2026-12-06",
       "platforms": ["ios", "mac", "windows", "linux", "android"],
