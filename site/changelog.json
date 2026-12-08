@@ -2,6 +2,40 @@
   "$comment": "Что нового в каждой версии. Пишется при выпуске: без записи скрипты выпуска версию не опубликуют. Версия = 1.1.<число коммитов>, как номер сборки. kind: new | better | fix. platforms: mac, windows, linux, android, ios; у пункта — если он не для всех платформ версии.",
   "releases": [
     {
+      "version": "1.1.142",
+      "date": "2026-12-08",
+      "platforms": ["ios", "mac", "windows", "linux", "android"],
+      "summary": "Перенос плейлистов с музыкой и докачивание после обрыва",
+      "summary_en": "Transfer playlists with their music and resume interrupted downloads",
+      "changes": [
+        {
+          "kind": "new",
+          "text": "Перенеси локальный плейлист вместе с аудиофайлами на другой телефон или компьютер. Порядок треков, повторы и встроенные обложки сохраняются. Сервер не нужен.",
+          "text_en": "Move an on-device playlist and its audio files to another phone or computer. Track order, repeated entries and embedded artwork come with it. No server is required."
+        },
+        {
+          "kind": "better",
+          "text": "Прерванную загрузку по ссылке можно продолжить с сохранённого места, если сайт поддерживает докачивание. Это работает и во встроенном браузере на устройствах Apple.",
+          "text_en": "Resume an interrupted audio download where it stopped when the source supports it. This also works in the built-in browser on Apple devices."
+        },
+        {
+          "kind": "better",
+          "text": "Если трек играет без звука, выбери «Пропал звук» в плеере. Nocturne восстановит вывод и сохранит на устройстве отчёт о последних 30 секундах. Его можно скопировать вручную.",
+          "text_en": "If a track plays silently, choose “Sound went silent” in the player to restore audio output and save a local report of the last 30 seconds. You can copy the report yourself."
+        },
+        {
+          "kind": "fix",
+          "text": "После полного прослушивания оригинального трека с сервера медиатека запоминает его фактическую длительность. Исправленное время видно и после перезапуска.",
+          "text_en": "After an original server track plays all the way through, the library remembers its measured duration and displays it the next time you open the app."
+        },
+        {
+          "kind": "better",
+          "text": "Проверка подключения в настройках подсказывает, когда стоит исправить адрес или путь к Navidrome, проверить сертификат либо данные для входа.",
+          "text_en": "Check your server connection from Settings to find out whether to check the Navidrome address and path, the certificate, or your sign-in details."
+        }
+      ]
+    },
+    {
       "version": "1.1.140",
       "date": "2026-12-08",
       "platforms": ["ios", "mac", "windows", "linux", "android"],
