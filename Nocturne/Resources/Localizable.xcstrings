@@ -31,6 +31,16 @@
     "Перейти к своей музыке": {
       "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Switch to my music" } } }
     },
+    "Включи Tailscale на этом устройстве. Укажи порт и путь Navidrome, если они есть в адресе сервера.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Turn on Tailscale on this device. Include the Navidrome port and path if your server address uses them."
+          }
+        }
+      }
+    },
     "Для ранних прослушиваний использована длительность записи.": {
       "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Earlier plays are estimated from the track duration." } } }
     },
@@ -796,6 +806,16 @@
         }
       }
     },
+    "Для этого адреса нужен HTTPS. По HTTP можно подключиться по локальному адресу сервера или через Tailscale.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This address requires HTTPS. For HTTP, use the server’s local address or connect through Tailscale."
+          }
+        }
+      }
+    },
     "Добавить в плейлист": {
       "localizations": {
         "en": {
@@ -1271,16 +1291,6 @@
         }
       }
     },
-    "HTTP без шифрования разрешён только для адресов домашней сети: 192.168.x.x, 10.x.x.x, *.local.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Unencrypted HTTP is allowed only for home network addresses: 192.168.x.x, 10.x.x.x, *.local."
-          }
-        }
-      }
-    },
     "NOCTURNE PLAYER": {},
     "Navidrome не нашёл текст для этого трека.": {
       "localizations": {
@@ -1542,6 +1552,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Add to playlist"
+          }
+        }
+      }
+    },
+    "Введи полный адрес сервера с http:// или https://. Укажи логин и пароль отдельно, убери параметры и фрагмент после #.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter the full server address starting with http:// or https://. Enter your username and password separately, and remove any query parameters and the # fragment."
           }
         }
       }
@@ -3826,12 +3846,12 @@
         }
       }
     },
-    "Соединение без шифрования (HTTP). Используй только в домашней сети.": {
+    "Сервер использует HTTP. Подключайся через Tailscale или в доверенной локальной сети.": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Unencrypted connection (HTTP). Use it only on your home network."
+            "value": "This server uses HTTP. Connect through Tailscale or on a trusted local network."
           }
         }
       }
@@ -4239,16 +4259,6 @@
       }
     },
     "Удалить с %@": {},
-    "Укажи HTTPS-адрес сервера без логина, параметров и фрагмента. HTTP разрешён только для локальной сети.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Enter the server’s HTTPS address without credentials, parameters or fragment. HTTP is allowed only on a local network."
-          }
-        }
-      }
-    },
     "Уменьшать обложку на паузе": {
       "localizations": {
         "en": {

@@ -1,6 +1,8 @@
 package app.nocturne.core
 
 import java.io.IOException
+import java.net.URI
+import java.net.URISyntaxException
 import java.security.MessageDigest
 import java.util.UUID
 import kotlin.coroutines.resume
@@ -17,7 +19,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 class Credentials(server: String, username: String, val password: String) {
     val username = username.trim()
     val server: HttpUrl = server.trim().toHttpUrlOrNull()?.takeIf {
-        (it.isHttps || isLocalNetworkHost(it.host)) &&
+        (it.isHttps || isLocalNetworkHost(it.host) || isTailscaleHttpAddress(server)) &&
             it.username.isEmpty() && it.password.isEmpty() && it.query == null && it.fragment == null
     } ?: throw MusicException("Укажи адрес сервера по HTTPS без логина и параметров.", MusicException.Kind.address)
     init { if (this.username.isEmpty() || password.isEmpty()) throw MusicException("Введи логин и пароль.", MusicException.Kind.address) }
@@ -28,7 +30,19 @@ class Credentials(server: String, username: String, val password: String) {
     override fun toString() = "Credentials(redacted)"
 
     companion object {
-        /** Обычный HTTP разрешён только в домашней сети: пароль там не уходит в интернет. */
+        // Перед ts.net должны быть как минимум имя узла и имя сети Tailscale.
+        private val magicDnsName = Regex("""(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.){2,}ts\.net""", RegexOption.IGNORE_CASE)
+
+        fun isTailscaleHttpAddress(address: String): Boolean {
+            val uri = try { URI(address.trim()) } catch (_: URISyntaxException) { return false }
+            val host = uri.host?.removeSuffix(".") ?: return false
+            return uri.scheme.equals("http", ignoreCase = true) &&
+                host.length <= 253 && magicDnsName.matches(host) &&
+                uri.rawUserInfo == null && uri.rawQuery == null && uri.rawFragment == null &&
+                (uri.port == -1 || uri.port in 1..65535)
+        }
+
+        /** Частные IP и локальные имена поддерживают HTTP без настройки TLS на сервере. */
         fun isLocalNetworkHost(rawHost: String): Boolean {
             val host = rawHost.lowercase().trim('[', ']')
             if (host == "localhost" || host.endsWith(".local") || host.endsWith(".home.arpa")) return true

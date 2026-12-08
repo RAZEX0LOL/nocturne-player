@@ -3,9 +3,14 @@ import { chromium, webkit } from 'playwright-core'
 import { openServerForm } from './server-form.mjs'
 
 const engine = process.env.ENGINE ?? 'chromium'
-const browser = engine === 'webkit' ? await webkit.launch({ executablePath: process.env.WEBKIT }) : await chromium.launch({ executablePath: process.env.CHROME ?? process.env.HOME + '/Library/Caches/ms-playwright/chromium_headless_shell-1228/chrome-headless-shell-mac-arm64/chrome-headless-shell' })
 const base = process.env.BASE ?? 'http://localhost:1431'
 const server = process.env.SERVER ?? 'http://127.0.0.1:4533'
+const tailnet = new URL('/music', server)
+tailnet.hostname = 'nas.example.ts.net'
+const browser = engine === 'webkit' ? await webkit.launch({ executablePath: process.env.WEBKIT }) : await chromium.launch({
+  executablePath: process.env.CHROME ?? process.env.HOME + '/Library/Caches/ms-playwright/chromium_headless_shell-1228/chrome-headless-shell-mac-arm64/chrome-headless-shell',
+  args: [`--host-resolver-rules=MAP ${tailnet.hostname} ${new URL(server).hostname}`, '--no-proxy-server'],
+})
 const page = await browser.newPage({ locale: 'ru-RU' })
 page.setDefaultTimeout(9000)
 const btn = name => page.getByRole('button', { name, exact: true })
@@ -14,7 +19,42 @@ try {
   await btn('Начать без сервера').waitFor()
   assert.equal(await page.getByLabel('Адрес сервера').count(), 0)
   await btn('Подключить сервер').click()
-  await page.getByLabel('Адрес сервера').fill('https://example.test')
+  const address = page.getByLabel('Адрес сервера')
+  const hint = page.locator('#server-address-hint')
+  const requested = new Set()
+  page.on('response', response => {
+    const url = new URL(response.url())
+    if (url.origin === tailnet.origin && response.ok()) requested.add(url.pathname)
+  })
+  // В Chromium имя разрешает тестовый DNS. В WebKit оно направляется на тот же мок через Playwright.
+  if (engine === 'webkit') await page.route(url => url.origin === tailnet.origin, async route => {
+    const target = new URL(route.request().url())
+    const result = await route.fetch({ url: new URL(target.pathname + target.search, server).href })
+    await route.fulfill({ response: result })
+  })
+  await address.fill('HTTP://NAS.example.ts.net:4533/music')
+  assert.match(await hint.innerText(), /Включите Tailscale.*порт и путь Navidrome/)
+  assert.equal(await page.getByRole('alert').count(), 0)
+  await address.fill('http://account:example-secret@nas.example.ts.net/?key=example-token')
+  assert.match(await hint.innerText(), /без логина, пароля/)
+  assert.doesNotMatch(await hint.innerText(), /example-secret|example-token|account/)
+  await page.getByLabel('Логин').fill('test')
+  await page.getByLabel('Пароль', { exact: true }).fill('demo')
+  await address.fill('http://nas.example.ts.net.example.com')
+  assert.match(await hint.innerText(), /^Для публичного адреса/)
+  await btn('Подключиться').click()
+  assert.match(await page.getByRole('alert').innerText(), /^Для публичного адреса/)
+  for (const value of ['https://nas.example.ts.net/music', 'http://100.100.10.20:4533/music', 'http://nas:4533/music']) {
+    await address.fill(value)
+    assert.equal(await hint.count(), 0)
+    assert.equal(await page.getByRole('alert').count(), 0)
+  }
+  const english = await browser.newPage({ locale: 'en-US' })
+  await english.goto(base)
+  await english.getByRole('button', { name: 'Connect a server', exact: true }).click()
+  await english.getByLabel('Server address').fill('http://nas.example.ts.net.:4533')
+  assert.match(await english.locator('#server-address-hint').innerText(), /Connect this computer to Tailscale.*port and path/)
+  await english.close()
   await page.getByRole('form').getByRole('button', { name: 'Назад' }).click()
   await btn('Начать без сервера').click()
   await page.getByRole('heading', { name: 'Обзор' }).waitFor()
@@ -22,7 +62,7 @@ try {
   await page.getByRole('heading', { name: 'Обзор' }).waitFor()
   assert.equal(await btn('Начать без сервера').count(), 0)
   await openServerForm(page)
-  await page.getByLabel('Адрес сервера').fill(server)
+  await page.getByLabel('Адрес сервера').fill(tailnet.href)
   await page.getByLabel('Логин').fill('test')
   await page.getByLabel('Пароль', { exact: true }).fill('incorrect')
   await btn('Подключиться').click()
@@ -30,6 +70,14 @@ try {
   await page.getByLabel('Пароль', { exact: true }).fill('demo')
   await btn('Подключиться').click()
   await btn('Главная').waitFor()
+  assert.ok(requested.has('/music/rest/ping.view'))
+  await btn('Альбомы').click()
+  await page.locator('main .group > button').first().click()
+  await page.locator('main [data-song-row]').first().dblclick()
+  await page.locator('footer').getByRole('button', { name: 'Пауза', exact: true }).first().waitFor()
+  await page.waitForFunction(() => /0:[0-5][1-9]/.test(document.querySelector('footer span.tabular-nums')?.textContent ?? ''))
+  assert.ok(requested.has('/music/rest/stream.view'))
+  console.log('PASS MagicDNS HTTP: settings sign-in and playback with original host, port and path; RU/EN help, valid local addresses and rejected lookalike')
   await btn('Настройки').click()
   await page.getByRole('tab', { name: 'Сервер', exact: true }).click()
   await btn('Сменить сервер').click()

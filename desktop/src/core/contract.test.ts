@@ -27,6 +27,17 @@ describe('measured duration', () => {
 })
 
 describe('credentials', () => {
+  test('the complete MagicDNS host is required before URL normalization', () => {
+    const host = 'nas.example.ts.net'
+    for (const address of [
+      `http:${host}`, `http://@${host}`, `http://${host}?`, `http://${host}#`,
+      'http://nas_.example.ts.net', 'http://nas.example.ts.net..', `http://${'a'.repeat(64)}.example.ts.net`,
+    ]) {
+      expect(() => new Credentials(address, 'test', 'demo')).toThrow(MusicError)
+    }
+    expect(new Credentials('http://room.nas.example.ts.net./music', 'test', 'demo').isInsecure).toBe(true)
+  })
+
   for (const item of load('credentials.json').cases) {
     test(item.name, () => {
       if (!item.valid) {

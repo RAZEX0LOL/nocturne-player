@@ -250,6 +250,7 @@ internal val LocalCoverFiles = staticCompositionLocalOf<Map<String, String>> { e
     var server by rememberSaveable { mutableStateOf(vm.client?.credentials?.server?.toString().orEmpty()) }
     var username by rememberSaveable { mutableStateOf(vm.client?.credentials?.username.orEmpty()) }
     var password by remember { mutableStateOf("") }
+    val isTailscaleHttp = remember(server) { Credentials.isTailscaleHttpAddress(server) }
     Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).imePadding(), contentAlignment = Alignment.TopCenter) {
         Column(Modifier.widthIn(max = 480.dp).fillMaxWidth().verticalScroll(rememberScrollState()).padding(24.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -258,7 +259,15 @@ internal val LocalCoverFiles = staticCompositionLocalOf<Map<String, String>> { e
             }
             Text(tr("Подключить свой сервер"), Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineMedium)
             Text(tr("Введи адрес и данные входа от своей медиатеки Navidrome или Subsonic."), color = Muted, style = MaterialTheme.typography.bodyLarge)
-            OutlinedTextField(server, { server = it }, label = { Text(tr("Адрес сервера")) }, placeholder = { Text("https://music.example.com") }, modifier = Modifier.fillMaxWidth(), singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next))
+            OutlinedTextField(
+                server, { server = it }, label = { Text(tr("Адрес сервера")) },
+                placeholder = { Text("https://music.example.com") },
+                supportingText = if (isTailscaleHttp) {
+                    { Text(tr(TAILSCALE_HTTP_HINT), style = MaterialTheme.typography.bodyMedium) }
+                } else null,
+                modifier = Modifier.fillMaxWidth(), singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next),
+            )
             OutlinedTextField(username, { username = it }, label = { Text(tr("Логин")) }, modifier = Modifier.fillMaxWidth(), singleLine = true, keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next))
             val ready = !vm.connecting && server.isNotBlank() && username.isNotBlank() && password.isNotEmpty()
             val submit = { if (ready) vm.connect(server.trim(), username.trim(), password) { password = ""; connected() } }

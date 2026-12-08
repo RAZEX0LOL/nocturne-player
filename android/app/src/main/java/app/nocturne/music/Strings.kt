@@ -5,6 +5,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 
+internal const val TAILSCALE_HTTP_HINT = "Включи Tailscale на этом устройстве. Укажи порт и путь Navidrome, если они есть в адресе сервера."
+
 /**
  * Язык интерфейса. Ключ — русская строка, как в каталоге на iPhone: исходный текст остаётся
  * в коде читаемым, а перевод лежит рядом одним списком. Язык берётся системный: в Android
@@ -212,6 +214,7 @@ private val english = mapOf(
     "Твоя музыка.\nТвоё пространство." to "Your music.\nYour space.",
     "Подключи Navidrome и забери любимую музыку с собой." to "Connect Navidrome and take your favourite music with you.",
     "Адрес сервера" to "Server address",
+    TAILSCALE_HTTP_HINT to "Turn on Tailscale on this device. Include the Navidrome port and path if your server address has them.",
     "Логин" to "Username",
     "Пароль" to "Password",
     "Подключиться" to "Connect",

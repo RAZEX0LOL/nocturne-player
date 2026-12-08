@@ -29,7 +29,7 @@ export function Support() {
         <li>{words('Проверь полный адрес вместе с ', 'Check the full address, including ')}<code>http://</code>{' '}{t('или')}{' '}<code>https://</code>{words(' и портом. Пример для домашней сети — ', ' and the port. A home network address might be ')}<code>http://192.168.1.50:4533</code>.</li>
         <li>{t('Телефон и сервер должны быть в одной сети, если адрес внутренний.')}</li>
         <li>{t('Логин и пароль — те же, что на странице Navidrome в браузере.')}</li>
-        <li>{t('Адреса без шифрования разрешены только для домашней сети: 192.168.x.x, 10.x.x.x и имена .local.')}</li>
+        <li>{words('Для подключения по HTTP через Tailscale включи его на устройстве и сервере. Введи полный адрес с именем MagicDNS, например ', 'To connect over HTTP through Tailscale, enable it on your device and server. Enter the full URL with the server’s MagicDNS name, for example ')}<code>http://nas.example.ts.net:4533</code>{words('. Проверь этот же адрес в браузере на устройстве. Для публичного домена используй HTTPS.', '. Try the same address in the browser on your device. Use HTTPS for a public domain.')}</li>
       </ul>,
     }, {
       id: 'recent-tracks', title: words('Где недавно добавленная песня?', 'Where is a recently added song?'), linkTitle: words('Новые треки', 'New tracks'),

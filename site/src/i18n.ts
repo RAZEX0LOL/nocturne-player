@@ -276,8 +276,6 @@ const english: Record<string, string> = {
     'Check the whole address, including http:// or https:// and the port, for example http://192.168.1.50:4533.',
   'Телефон и сервер должны быть в одной сети, если адрес внутренний.': 'The phone and the server must be on the same network if the address is a local one.',
   'Логин и пароль — те же, что на странице Navidrome в браузере.': 'The username and password are the same ones you use on the Navidrome page in a browser.',
-  'Адреса без шифрования разрешены только для домашней сети: 192.168.x.x, 10.x.x.x и имена .local.':
-    'Unencrypted addresses are allowed only on a home network: 192.168.x.x, 10.x.x.x and .local names.',
   'Нет текста песни': 'No lyrics',
   'Сначала текст берётся с твоего сервера. Если его там нет, включи «Искать тексты в LRCLIB» в настройках — это открытая база, туда уходят только название и исполнитель трека.':
     'Lyrics come from your server first. If it has none, switch on “Find lyrics on LRCLIB” in settings — it is an open database, and only the track title and artist are sent.',

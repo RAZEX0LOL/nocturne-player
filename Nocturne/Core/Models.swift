@@ -221,10 +221,11 @@ struct ResponseEnvelope: Decodable, Sendable {
 }
 
 enum MusicError: LocalizedError {
-    case invalidServer, http(Int), server(Int), invalidResponse, keychain, demo, offline
+    case invalidServer, insecureHTTP, http(Int), server(Int), invalidResponse, keychain, demo, offline
     var errorDescription: String? {
         switch self {
-        case .invalidServer: String(localized: "Укажи HTTPS-адрес сервера без логина, параметров и фрагмента. HTTP разрешён только для локальной сети.")
+        case .invalidServer: String(localized: "Введи полный адрес сервера с http:// или https://. Укажи логин и пароль отдельно, убери параметры и фрагмент после #.")
+        case .insecureHTTP: String(localized: "Для этого адреса нужен HTTPS. По HTTP можно подключиться по локальному адресу сервера или через Tailscale.")
         case .http(let code): String(localized: "Сервер вернул HTTP \(code). Проверь адрес и доступность Navidrome.")
         case .server(let code): code == 40 ? String(localized: "Неверный логин или пароль.") : String(localized: "Ошибка Navidrome (\(code)).")
         case .invalidResponse: String(localized: "Сервер вернул неожиданный ответ. Проверь адрес Navidrome.")

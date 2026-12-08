@@ -43,6 +43,32 @@ final class NavidromeClientTests: XCTestCase {
         XCTAssertEqual(credentials.account, "joe@https://host/navidrome")
     }
 
+    func testTailscaleHTTPUsesQualifiedMachineNamesAndPreservesTheEndpoint() throws {
+        let address = "http://Music.MyNet.TS.NET.:8080/Navidrome%20Server"
+        let credentials = try Credentials(server: address, username: "test", password: "p")
+        XCTAssertEqual(credentials.server.absoluteString, "http://music.mynet.ts.net:8080/Navidrome%20Server")
+        let ping = try NavidromeClient(credentials: credentials).url("ping")
+        XCTAssertEqual(ping.host, "music.mynet.ts.net")
+        XCTAssertEqual(ping.port, 8080)
+        XCTAssertEqual(ping.path(percentEncoded: true), "/Navidrome%20Server/rest/ping.view")
+        let longLabel = String(repeating: "a", count: 64)
+        for host in ["ts.net", "tail.ts.net", "controlplane.tailscale.com", "nas.ts.net.example", "nas..ts.net",
+                     "nas.tail.ts.net..", "nas-.tail.ts.net", "-nas.tail.ts.net", "nas_test.tail.ts.net",
+                     "\(longLabel).tail.ts.net", Array(repeating: String(repeating: "a", count: 62), count: 4).joined(separator: ".") + ".ts.net"] {
+            let address = "http://" + host + "/music.ts.net"
+            XCTAssertThrowsError(try Credentials(server: address, username: "test", password: "p")) { error in
+                guard case MusicError.insecureHTTP = error else { return XCTFail("Unexpected error: \(error)") }
+            }
+        }
+        for address in ["http://name:password@music.mynet.ts.net", "http://music.mynet.ts.net?token=x", "http://music.mynet.ts.net/#section"] {
+            XCTAssertThrowsError(try Credentials(server: address, username: "test", password: "p"))
+        }
+        for address in ["http://rack.music.mynet.ts.net/music", "https://music.mynet.ts.net/music", "http://music:4533/music", "http://100.100.10.1:4533/music"] {
+            XCTAssertNil(Credentials.addressIssue(for: try XCTUnwrap(URL(string: address))), address)
+            XCTAssertEqual(try Credentials(server: address, username: "test", password: "p").server.absoluteString, address)
+        }
+    }
+
     func testStreamQualityParameters() {
         XCTAssertEqual(StreamQuality.original.streamParameters, ["format": "raw"])
         XCTAssertEqual(StreamQuality.mp3Medium.streamParameters["maxBitRate"], "192")

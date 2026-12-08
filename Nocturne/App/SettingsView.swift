@@ -260,7 +260,7 @@ struct SettingsView: View {
                 }
                 if let credentials = library.client?.credentials {
                     if credentials.isInsecure {
-                        Label(String(localized: "Соединение без шифрования (HTTP). Используй только в домашней сети."), systemImage: "exclamationmark.triangle")
+                        Label(String(localized: "Сервер использует HTTP. Подключайся через Tailscale или в доверенной локальной сети."), systemImage: "exclamationmark.triangle")
                             .font(.footnote).foregroundStyle(.orange)
                     }
                 } else if library.isDemo {

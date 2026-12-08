@@ -514,29 +514,43 @@ struct ConnectionView: View {
     @State private var busy = false
     @State private var error: String?
 
+    private var httpHint: (text: String, blocksConnection: Bool)? {
+        guard let url = URL(string: server.trimmingCharacters(in: .whitespacesAndNewlines)) else { return nil }
+        if let issue = Credentials.addressIssue(for: url) {
+            if case .insecureHTTP = issue { return (issue.localizedDescription, true) }
+        } else if Credentials.magicDNSHost(for: url) != nil {
+            return (String(localized: "Включи Tailscale на этом устройстве. Укажи порт и путь Navidrome, если они есть в адресе сервера."), false)
+        }
+        return nil
+    }
+
     var body: some View {
+        let hint = httpHint
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 Text(String(localized: "Введи адрес и данные для входа в свою медиатеку Navidrome или Subsonic."))
                     .font(.body).foregroundStyle(Theme.secondary)
                 VStack(alignment: .leading, spacing: 16) {
                     field(String(localized: "Адрес сервера")) { TextField("https://music.example.com", text: $server).keyboardType(.URL).textContentType(.URL) }
-                    if server.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("http://") {
-                        Text(String(localized: "HTTP без шифрования разрешён только для адресов домашней сети: 192.168.x.x, 10.x.x.x, *.local."))
-                            .font(.footnote).foregroundStyle(Theme.secondary)
+                    if let hint {
+                        Text(hint.text).font(.callout).foregroundStyle(Theme.secondary)
+                            .accessibilityIdentifier("connection.addressHint")
                     }
                     field(String(localized: "Логин")) { TextField(String(localized: "Имя пользователя"), text: $username).textContentType(.username) }
                     field(String(localized: "Пароль")) { SecureField(String(localized: "Пароль Navidrome"), text: $password).textContentType(.password) }
                 }.textInputAutocapitalization(.never).autocorrectionDisabled()
-                if let error { Text(error).font(.callout).foregroundStyle(.red) }
+                if let error { Text(error).font(.callout).foregroundStyle(.red).accessibilityIdentifier("connection.error") }
                 Button {
                     busy = true; error = nil
+                    let submittedServer = server
                     Task {
                         do {
-                            try await library.connect(server: server, username: username, password: password)
+                            try await library.connect(server: submittedServer, username: username, password: password)
                             password = ""
                             dismiss()
-                        } catch { self.error = LibraryStore.message(error) }
+                        } catch {
+                            if server == submittedServer { self.error = LibraryStore.message(error) }
+                        }
                         busy = false
                     }
                 } label: {
@@ -545,13 +559,15 @@ struct ConnectionView: View {
                         else { Text(String(localized: "Подключиться")).fontWeight(.semibold) }
                     }.frame(maxWidth: .infinity, minHeight: 44)
                 }.buttonStyle(.borderedProminent).foregroundStyle(Theme.onAccent)
-                    .disabled(busy || server.isEmpty || username.isEmpty || password.isEmpty)
+                    .accessibilityIdentifier("connection.submit")
+                    .disabled(busy || hint?.blocksConnection == true || server.isEmpty || username.isEmpty || password.isEmpty)
                 Label(String(localized: "Пароль хранится в Связке ключей на этом устройстве."), systemImage: "lock.shield")
                     .font(.footnote).foregroundStyle(Theme.secondary)
             }.padding(24).frame(maxWidth: 520, alignment: .leading).frame(maxWidth: .infinity)
         }
         .background(Theme.background)
         .navigationTitle(String(localized: "Подключить сервер")).navigationBarTitleDisplayMode(.inline)
+        .onChange(of: server) { error = nil }
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button(String(localized: "Закрыть")) { dismiss() }.disabled(busy)

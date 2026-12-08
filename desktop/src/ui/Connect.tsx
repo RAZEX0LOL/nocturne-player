@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { serverTransportHint } from '../core/client'
 import { store } from '../state/store'
 import { t } from '../i18n'
 
@@ -8,6 +9,7 @@ export function ServerForm({ onBack }: { onBack: () => void }) {
   const [password, setPassword] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
+  const hint = serverTransportHint(server)
   const request = useRef<AbortController | null>(null)
   useEffect(() => () => request.current?.abort(), [])
 
@@ -23,16 +25,20 @@ export function ServerForm({ onBack }: { onBack: () => void }) {
   }
 
   return (
-    <form onSubmit={submit} onKeyDown={event => {
+    <form onSubmit={submit} onChange={() => {
+      request.current?.abort()
+      setBusy(false)
+      setError(undefined)
+    }} onKeyDown={event => {
       if (event.key === 'Escape') { event.stopPropagation(); onBack() }
     }} className="card flyout w-full max-w-md space-y-4 p-6" aria-labelledby="server-form-title">
       <h2 id="server-form-title" className="section-title">{t('Подключить сервер')}</h2>
       <p className="text-sm text-secondary">{t('Введите данные своего музыкального сервера Navidrome или Subsonic.')}</p>
       <label className="block space-y-1.5">
         <span className="text-sm">{t('Адрес сервера')}</span>
-        <input className="field" value={server} onChange={(e) => setServer(e.target.value)} placeholder="https://music.example.com" autoComplete="url" autoFocus required />
+        <input className="field" value={server} onChange={(e) => setServer(e.target.value)} placeholder="https://music.example.com" autoComplete="url" aria-describedby={hint ? 'server-address-hint' : undefined} aria-invalid={Boolean(hint && error === hint)} autoFocus required />
       </label>
-      {server.trim().startsWith('http://') && <p className="text-sm text-secondary">{t('HTTP без шифрования разрешён только для домашней сети: 192.168.x.x, 10.x.x.x, *.local.')}</p>}
+      {hint && <p id="server-address-hint" role={error === hint ? 'alert' : undefined} className={error === hint ? 'text-sm text-red-400' : 'text-sm text-secondary'}>{hint}</p>}
       <label className="block space-y-1.5">
         <span className="text-sm">{t('Логин')}</span>
         <input className="field" value={username} onChange={(e) => setUsername(e.target.value)} autoComplete="username" required />
@@ -41,7 +47,7 @@ export function ServerForm({ onBack }: { onBack: () => void }) {
         <span className="text-sm">{t('Пароль')}</span>
         <input className="field" type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" required />
       </label>
-      {error && <p role="alert" className="text-sm text-red-400">{error}</p>}
+      {error && error !== hint && <p role="alert" className="text-sm text-red-400">{error}</p>}
       <div className="flex gap-2">
         <button type="button" className="btn" onClick={onBack}>{t('Назад')}</button>
         <button type="submit" disabled={busy || !server.trim() || !username.trim() || !password} className="btn btn-accent flex-1">

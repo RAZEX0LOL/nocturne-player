@@ -1430,6 +1430,61 @@ final class NocturneUITests: XCTestCase {
         XCTAssertEqual(title.label, "Тестовый трек 1")
     }
 
+    @MainActor func testTailscaleHTTPGuidanceWhileEditingServerAddress() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-library.startMode", "welcome", "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launch()
+        let open = app.buttons["welcome.server"]
+        XCTAssertTrue(open.waitForExistence(timeout: 12))
+        open.tap()
+        let address = app.textFields["https://music.example.com"]
+        if !address.waitForExistence(timeout: 4), open.isHittable { open.tap() }
+        XCTAssertTrue(address.waitForExistence(timeout: 12), app.debugDescription)
+        let login = app.textFields["Username"]
+        login.tap()
+        login.typeText("test")
+        let secret = app.secureTextFields.firstMatch
+        secret.tap()
+        secret.typeText("test")
+        let hint = app.staticTexts["connection.addressHint"]
+        let submit = app.buttons["connection.submit"]
+        let error = app.staticTexts["connection.error"]
+        address.tap()
+        func enterAddress(_ text: String) {
+            if let value = address.value as? String, value != address.placeholderValue {
+                address.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: value.count))
+            }
+            address.typeText(text)
+        }
+        enterAddress("http://nas.tail.ts.net:4533/music")
+        XCTAssertTrue(hint.waitForExistence(timeout: 4))
+        XCTAssertTrue(hint.label.contains("Turn on Tailscale"))
+        XCTAssertTrue(hint.label.contains("port and path"))
+        XCTAssertTrue(submit.isEnabled)
+        XCTAssertFalse(error.exists)
+        let attachment = XCTAttachment(screenshot: app.screenshot())
+        attachment.name = "Tailscale HTTP guidance"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        enterAddress("http://nas.ts.net.example")
+        XCTAssertTrue(hint.label.contains("This address requires HTTPS"))
+        XCTAssertFalse(submit.isEnabled)
+        for accepted in ["https://nas.tail.ts.net", "http://nas:4533/music", "http://100.101.102.103:4533/music"] {
+            enterAddress(accepted)
+            XCTAssertFalse(hint.exists, accepted)
+            XCTAssertTrue(submit.isEnabled, accepted)
+        }
+        enterAddress("not-a-server")
+        address.typeText("\n")
+        submit.press(forDuration: 0.15)
+        XCTAssertTrue(error.waitForExistence(timeout: 8))
+        address.tap()
+        enterAddress("http://nas:4533")
+        XCTAssertFalse(error.exists)
+        XCTAssertFalse(hint.exists)
+        XCTAssertTrue(submit.isEnabled)
+    }
+
     @MainActor func testOnDeviceFirstLaunchPersistsAndConnectsFromSettings() {
         let app = XCUIApplication()
         let locale = ["-AppleLanguages", "(ru)", "-AppleLocale", "ru_RU"]

@@ -8,14 +8,19 @@ struct Credentials: Codable, Sendable {
 
     init(server: String, username: String, password: String) throws {
         let text = server.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let url = URL(string: text), let scheme = url.scheme?.lowercased(),
-              let host = url.host, !host.isEmpty,
-              scheme == "https" || (scheme == "http" && Self.isLocalNetworkHost(host)),
-              url.user == nil, url.password == nil,
-              url.query == nil, url.fragment == nil,
+        guard let url = URL(string: text),
               !username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !password.isEmpty
         else { throw MusicError.invalidServer }
-        self.server = url
+        if let issue = Self.addressIssue(for: url) { throw issue }
+        if let host = Self.magicDNSHost(for: url), host != url.host(percentEncoded: true) {
+            // ATS сопоставляет домены с завершающей точкой и без неё отдельно.
+            guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { throw MusicError.invalidServer }
+            components.host = host
+            guard let normalized = components.url else { throw MusicError.invalidServer }
+            self.server = normalized
+        } else {
+            self.server = url
+        }
         self.username = username.trimmingCharacters(in: .whitespacesAndNewlines)
         self.password = password
     }
@@ -23,6 +28,24 @@ struct Credentials: Codable, Sendable {
     var isInsecure: Bool { server.scheme?.lowercased() == "http" }
     /// Stable identity of server + user, without secrets.
     var account: String { "\(username)@\(server.absoluteString)" }
+
+    static func addressIssue(for url: URL) -> MusicError? {
+        guard let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http",
+              let host = url.host, !host.isEmpty,
+              url.user == nil, url.password == nil, url.query == nil, url.fragment == nil
+        else { return .invalidServer }
+        if scheme == "https" || isLocalNetworkHost(host) || magicDNSHost(for: url) != nil { return nil }
+        return .insecureHTTP
+    }
+
+    static func magicDNSHost(for url: URL) -> String? {
+        guard url.scheme?.lowercased() == "http", let host = url.host(percentEncoded: true)?.lowercased() else { return nil }
+        let name = host.hasSuffix(".") ? String(host.dropLast()) : host
+        guard name.utf8.count <= 253,
+              name.wholeMatch(of: /(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.){2,}ts\.net/) != nil
+        else { return nil }
+        return name
+    }
 
     /// Hosts that App Transport Security lets us reach over plain HTTP (`NSAllowsLocalNetworking`).
     static func isLocalNetworkHost(_ rawHost: String) -> Bool {

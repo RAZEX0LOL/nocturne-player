@@ -160,8 +160,10 @@ const english: Record<string, string> = {
   'Твоё пространство.': 'Your space.',
   'Подключи Navidrome и слушай свою библиотеку на компьютере.': 'Connect Navidrome and listen to your library on this computer.',
   'Адрес сервера': 'Server address',
-  'HTTP без шифрования разрешён только для домашней сети: 192.168.x.x, 10.x.x.x, *.local.':
-    'Plain HTTP is allowed only on a home network: 192.168.x.x, 10.x.x.x, *.local.',
+  'Для публичного адреса нужен HTTPS. В домашней сети можно указать локальный адрес, например http://nas:4533.':
+    'Public addresses require HTTPS. On your home network, you can use a local address such as http://nas:4533.',
+  'Включите Tailscale на этом компьютере. Укажите порт и путь Navidrome, если они есть в адресе сервера.':
+    'Connect this computer to Tailscale. Include the Navidrome port and path if they are part of your server address.',
   'Логин': 'Username',
   'Имя пользователя': 'Username',
   'Пароль': 'Password',
@@ -337,7 +339,7 @@ const english: Record<string, string> = {
   // Сервер и адреса (ядро)
   'Введи логин и пароль.': 'Enter a username and a password.',
   'Укажи адрес сервера целиком, вместе с https://': 'Enter the whole server address, including https://',
-  'Укажи адрес сервера по HTTPS без логина и параметров.': 'Enter an HTTPS server address without a login or parameters.',
+  'Введите адрес сервера без логина, пароля, параметров и фрагмента.': 'Enter the server address without a username, password, query parameters or fragment.',
   'Неверный логин или пароль.': 'Wrong username or password.',
   'Сервер вернул неожиданный ответ.': 'The server returned an unexpected response.',
   'Не удалось связаться с сервером. Проверь сеть и адрес Navidrome.': 'Could not reach the server. Check the network and the Navidrome address.',

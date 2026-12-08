@@ -107,7 +107,8 @@ mod tests {
     #[test]
     #[ignore]
     fn talks_to_the_mock_server() {
-        let login = || Login { server: "http://127.0.0.1:4533/".into(), username: "test".into(), password: "demo".into() };
+        let server = std::env::var("NOCTURNE_MOCK").unwrap_or_else(|_| "http://127.0.0.1:4533/".into());
+        let login = || Login { server: server.clone(), username: "test".into(), password: "demo".into() };
         tauri::async_runtime::block_on(async {
             let rules = json!({ "all": [{ "is": { "loved": true } }], "sort": "random", "limit": 10 });
             let created = navidrome_api(login(), "POST".into(), "/api/playlist".into(), Some(json!({ "name": "Из Rust", "rules": rules }))).await.unwrap();

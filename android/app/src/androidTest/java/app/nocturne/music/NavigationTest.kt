@@ -36,6 +36,35 @@ class NavigationTest {
         file.outputStream().use { instrumentation.uiAutomation.takeScreenshot().compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
 
+    @Test fun tailscaleAddressHintFollowsEditsAndKeepsServerPlaybackAvailable() {
+        val model = compose.runOnIdle { ViewModelProvider(compose.activity)[MusicViewModel::class.java] }
+        compose.waitUntil(30_000) { !model.checkingFirstLaunch }
+        compose.runOnIdle { model.showConnect() }
+        val address = compose.onNodeWithText(tr("Адрес сервера"))
+        val hint = compose.onNodeWithText(tr(TAILSCALE_HTTP_HINT), useUnmergedTree = true)
+        val connect = compose.onNodeWithText(tr("Подключиться"))
+        compose.onNodeWithText(tr("Логин")).performTextReplacement("test")
+        compose.onNodeWithText(tr("Пароль")).performTextReplacement("demo")
+        address.performTextReplacement("http://nas.tail.ts.net:4533/navidrome")
+        hint.performScrollTo().assertIsDisplayed()
+        saveListeningScreenshot("tailscale-address")
+        connect.assertIsEnabled()
+        for (fixed in listOf("https://nas.tail.ts.net/navidrome", "http://100.64.1.2:4533/navidrome", "http://nas:4533/navidrome")) {
+            address.performTextReplacement(fixed)
+            hint.assertDoesNotExist()
+            connect.assertIsEnabled()
+        }
+        val server = InstrumentationRegistry.getArguments().getString("mockServer", "http://10.0.2.2:4533")
+        address.performTextReplacement(server)
+        connect.performScrollTo().performClick()
+        compose.waitUntil(60_000) { !model.connectionFormOpen && model.client != null && model.albums.isNotEmpty() && !model.loading }
+        compose.runOnIdle { assertNull(model.error); model.openAlbum(model.albums.first()) }
+        compose.waitUntil(30_000) { model.detail?.songs?.isNotEmpty() == true && model.detail?.loading == false }
+        compose.onNodeWithText(tr("Слушать")).performScrollTo().performClick()
+        compose.waitUntil(30_000) { model.playback.playing && model.playback.position > 0 }
+        compose.runOnIdle { model.toggle(); model.disconnect() }
+    }
+
     @Test fun sourceChoiceIsRememberedAndOpeningTheServerFormIsReversible() {
         val model = compose.runOnIdle { ViewModelProvider(compose.activity)[MusicViewModel::class.java] }
         compose.waitUntil(30_000) { !model.checkingFirstLaunch }

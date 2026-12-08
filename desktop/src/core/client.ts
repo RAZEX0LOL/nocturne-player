@@ -26,10 +26,18 @@ export const streamParameters: Record<StreamQuality, Record<string, string>> = {
   mp3Low: { format: 'mp3', maxBitRate: '128' },
 }
 
-/** Обычный HTTP разрешён только в домашней сети: пароль не должен уходить в интернет открытым. */
+function isTailscaleHost(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/\.$/, '')
+  if (host.length > 253 || !host.endsWith('.ts.net')) return false
+  const labels = host.slice(0, -'.ts.net'.length).split('.')
+  return labels.length >= 2 && labels.every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))
+}
+
+/** Обычный HTTP разрешён для локальной сети и полных имён узлов Tailscale. */
 export function isLocalNetworkHost(rawHost: string): boolean {
   const host = rawHost.toLowerCase().replace(/^\[|\]$/g, '')
   if (host === 'localhost' || host.endsWith('.local') || host.endsWith('.home.arpa')) return true
+  if (isTailscaleHost(host)) return true
   if (host.includes(':')) return host === '::1' || host.startsWith('fe80:') || host.startsWith('fc') || host.startsWith('fd')
   const labels = host.split('.')
   if (labels.length === 1) return true
@@ -45,6 +53,34 @@ export function isLocalNetworkHost(rawHost: string): boolean {
   return false
 }
 
+function serverAddressIssue(url: URL, address: string): string | undefined {
+  const authority = /^https?:\/\/([^/?#\\]+)/i.exec(address.trim())?.[1]
+  if (!url.hostname || !authority || /[\\\r\n\t]/.test(address.trim())) {
+    return t('Укажи адрес сервера целиком, вместе с https://')
+  }
+  // URL убирает пустой userinfo из результата, а search и hash не различают пустую часть и её отсутствие.
+  if (authority.includes('@') || /[?#]/.test(address)) {
+    return t('Введите адрес сервера без логина, пароля, параметров и фрагмента.')
+  }
+  if (url.protocol === 'http:' && !isLocalNetworkHost(url.hostname)) {
+    return t('Для публичного адреса нужен HTTPS. В домашней сети можно указать локальный адрес, например http://nas:4533.')
+  }
+}
+
+export function serverTransportHint(server: string): string | undefined {
+  try {
+    const url = new URL(server.trim())
+    if (url.protocol !== 'http:') return
+    const issue = serverAddressIssue(url, server)
+    if (issue) return issue
+    if (isTailscaleHost(url.hostname)) {
+      return t('Включите Tailscale на этом компьютере. Укажите порт и путь Navidrome, если они есть в адресе сервера.')
+    }
+  } catch {
+    // Пока адрес не введён целиком, протокол и тип хоста ещё неизвестны.
+  }
+}
+
 export class Credentials {
   readonly server: URL
   readonly username: string
@@ -57,11 +93,8 @@ export class Credentials {
     } catch {
       throw new MusicError(t('Укажи адрес сервера целиком, вместе с https://'), 'address')
     }
-    const scheme = url.protocol.replace(':', '').toLowerCase()
-    const secure = scheme === 'https' || (scheme === 'http' && isLocalNetworkHost(url.hostname))
-    if (!secure || !url.hostname || url.username || url.password || url.search || url.hash) {
-      throw new MusicError(t('Укажи адрес сервера по HTTPS без логина и параметров.'), 'address')
-    }
+    const issue = serverAddressIssue(url, server)
+    if (issue) throw new MusicError(issue, 'address')
     const login = username.trim()
     if (!login || !password) throw new MusicError(t('Введи логин и пароль.'), 'address')
     this.server = url
