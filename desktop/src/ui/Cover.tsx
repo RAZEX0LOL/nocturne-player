@@ -12,12 +12,15 @@ export function Cover({
   size = 180,
   rounded = 'rounded-[var(--radius-card)]',
   fluid = false,
+  imageOnly = false,
 }: {
   id?: string
   size?: number
   rounded?: string
   /** Во всю ширину плитки, квадратом: в сетке альбомов ширина колонки меняется вместе с окном. */
   fluid?: boolean
+  /** Для декоративных обложек фон уже нарисован под изображением. */
+  imageOnly?: boolean
 }) {
   const { client, offline, coverFiles } = useStore()
   const key = `${client?.credentials.account ?? "on-device"}:${id}:${size}:${coverFiles[id ?? ""] ?? ""}`
@@ -40,6 +43,7 @@ export function Cover({
   }, [id, key, client, offline, size])
 
   if (!url) {
+    if (imageOnly) return null
     return (
       <div
         className={`flex shrink-0 items-center justify-center bg-surface-strong text-secondary ${rounded} ${fluid ? 'aspect-square w-full' : ''}`}
@@ -52,6 +56,8 @@ export function Cover({
   return (
     <img
       src={url}
+      onError={imageOnly ? event => { event.currentTarget.hidden = true } : undefined}
+      onLoad={imageOnly ? event => { event.currentTarget.hidden = false } : undefined}
       alt=""
       draggable={false}
       width={size}

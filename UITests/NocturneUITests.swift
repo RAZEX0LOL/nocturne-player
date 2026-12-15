@@ -227,6 +227,13 @@ final class NocturneUITests: XCTestCase {
         }
     }
 
+    @MainActor private func attachRecap(_ name: String, from app: XCUIApplication) {
+        let image = XCTAttachment(screenshot: app.screenshot())
+        image.name = "Year recap • " + name
+        image.lifetime = .keepAlways
+        add(image)
+    }
+
     @MainActor func testYearRecapImportsPlaysSavesAndShares() throws {
         let app = XCUIApplication()
         try setRecapDate(app, year: 2026, month: 12, day: 31)
@@ -236,26 +243,26 @@ final class NocturneUITests: XCTestCase {
         app.launch()
         let open = app.descendants(matching: .any)["recap.open"].firstMatch
         XCTAssertTrue(open.waitForExistence(timeout: 10), app.debugDescription)
+        attachRecap("entry", from: app)
         open.tap()
         let importButton = app.buttons["recap.server"]
         XCTAssertTrue(importButton.waitForExistence(timeout: 8), app.debugDescription)
+        if app.staticTexts["Пока нет прослушиваний"].exists {
+            attachRecap("empty", from: app)
+        }
         importButton.tap()
         let imported = NSPredicate(format: "label == %@ AND enabled == true", "Обновить историю Navidrome")
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: imported, object: importButton)], timeout: 20), .completed, app.debugDescription)
         let play = app.buttons["recap.playTop"]
         XCTAssertTrue(play.waitForExistence(timeout: 15), app.debugDescription)
-        let image = XCTAttachment(screenshot: app.screenshot())
-        image.name = "Year recap • track"
-        image.lifetime = .keepAlways
-        add(image)
+        XCTAssertTrue(app.buttons["recap.share"].isHittable)
+        attachRecap("track", from: app)
         play.tap()
         let pages = app.segmentedControls["recap.pages"]
-        pages.buttons["Месяцы"].tap()
-        XCTAssertTrue(app.staticTexts["Год по месяцам"].firstMatch.waitForExistence(timeout: 5))
-        let months = XCTAttachment(screenshot: app.screenshot())
-        months.name = "Year recap • months"
-        months.lifetime = .keepAlways
-        add(months)
+        app.buttons["recap.next"].tap()
+        let peak = app.descendants(matching: .any)["recap.peak"].firstMatch
+        XCTAssertTrue(peak.waitForExistence(timeout: 8), app.debugDescription)
+        attachRecap("months", from: app)
         pages.buttons["Плейлист"].tap()
         let save = app.buttons["recap.save"]
         XCTAssertTrue(save.waitForExistence(timeout: 8), app.debugDescription)
@@ -263,10 +270,7 @@ final class NocturneUITests: XCTestCase {
         save.coordinate(withNormalizedOffset: .init(dx: 0.55, dy: 0.5)).press(forDuration: 0.12)
         let saved = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == 'Сохранено'"), object: save)
         XCTAssertEqual(XCTWaiter.wait(for: [saved], timeout: 8), .completed, app.debugDescription)
-        let playlist = XCTAttachment(screenshot: app.screenshot())
-        playlist.name = "Year recap • saved playlist"
-        playlist.lifetime = .keepAlways
-        add(playlist)
+        attachRecap("saved playlist", from: app)
         app.buttons["recap.share"].tap()
         XCTAssertTrue(app.otherElements["ActivityListView"].waitForExistence(timeout: 5) || app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Copy' OR label CONTAINS[c] 'Скопировать'")).firstMatch.exists, app.debugDescription)
         app.terminate()

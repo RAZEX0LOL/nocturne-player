@@ -23,11 +23,13 @@ export function YearEntry({ year }: { year: number }) {
     return () => controller.abort()
   },[owner,year,playing,confirmedRecapYear])
   const top = confirmedRecapYear === year && last?.owner === owner ? last.track : undefined
-  return <button className="year-entry" onClick={() => store.open({kind:'year'})}>
-    <span className="year-entry-record" aria-hidden="true">{top?.song.coverArt && <Cover id={top.song.coverArt} size={24} rounded="rounded-full"/>}</span>
-    <span className="year-entry-name"><strong>{t('Мой год в музыке')}</strong>
-      {top?.song.title && <small>{top.song.title}{top.song.artist && ' · ' + top.song.artist}</small>}</span>
-    <span className="year-digits">{year}</span><Icon name="chevronRight" size={16}/>
+  return <button className="year-entry year-artwork" onClick={() => store.open({kind:'year'})}>
+    <span className="year-entry-copy">
+      <span className="year-entry-year">{year}</span>
+      <strong>{t('Мой год в музыке')}</strong>
+      {top?.song.title && <span className="year-entry-track">{top.song.title}{top.song.artist && ' · ' + top.song.artist}</span>}
+    </span>
+    <span className="year-entry-arrow"><Icon name="chevronRight" size={18}/></span>
   </button>
 }
 
@@ -35,10 +37,14 @@ export function YearDestination() {
   const {confirmedRecapYear, recapCheck} = useStore()
   if (confirmedRecapYear !== undefined) return <YearInMusic key={confirmedRecapYear} seasonYear={confirmedRecapYear}/>
   return <section className="year-page">
-    <h1 className="room-page-title">{t('Мой год в музыке')}</h1>
-    <p role="status">{t(recapCheck === 'checking' ? 'Проверяем дату…' : recapCheck === 'closed'
-      ? 'Итоги доступны с 1 по 31 декабря по UTC.' : 'Чтобы открыть итоги, подключись к интернету и попробуй ещё раз.')}</p>
-    {recapCheck === 'unavailable' && <button className="btn" onClick={() => void store.checkRecapTime()}>{t('Повторить')}</button>}
+    <article className="year-artwork year-message">
+      <div className="year-message-copy">
+        <h1>{t('Мой год в музыке')}</h1>
+        <p role="status">{t(recapCheck === 'checking' ? 'Проверяем дату…' : recapCheck === 'closed'
+          ? 'Итоги доступны с 1 по 31 декабря по UTC.' : 'Чтобы открыть итоги, подключись к интернету и попробуй ещё раз.')}</p>
+        {recapCheck === 'unavailable' && <button className="year-action year-primary" onClick={() => void store.checkRecapTime()}><Icon name="refresh" size={16}/>{t('Повторить')}</button>}
+      </div>
+    </article>
   </section>
 }
 
@@ -80,78 +86,144 @@ function YearInMusic({ seasonYear }: { seasonYear: number }) {
   const monthName = (month: number) => new Date(year, month, 1).toLocaleDateString(locale, {month:'long'})
   const titleOf = (item: RankedSong) => item.song.title || t('Трек недоступен')
   const sections = ['Трек года', 'Год по месяцам', 'Плейлист года']
-  const playButton = (item: RankedSong) => <button className="btn btn-accent" disabled={!item.availableMetadata || !store.isPlayable(item.song)} onClick={() => void store.play([item.song], 0)}>
-    <Icon name="play" size={15}/>{t('Слушать')}</button>
+  const canPlay = (item: RankedSong) => item.availableMetadata && store.isPlayable(item.song)
+  const playTrack = (item: RankedSong) => void store.play([item.song], 0)
   const peak = data?.months.reduce<(NonNullable<typeof data>['months'][number]) | undefined>((best,item) => !best || item.count >= best.count ? item : best, undefined)
-  const monthMax = Math.max(1,...(data?.months.map(month => month.count) ?? []))
+  const primaryArtist = data?.artists[0]?.[0]
+  const importLabel = t(working && refresh ? 'Загружаю…' : data?.imported ? 'Обновить историю Navidrome' : 'Добавить историю Navidrome')
+  const importHistory = client?.supportsListeningHistory && !offline &&
+    <button className="year-source-button" aria-label={importLabel} title={importLabel} disabled={working || sharing} onClick={refreshHistory}>
+      <Icon name="refresh" size={14}/><span>{importLabel}</span>
+    </button>
+  const sleeves = [...new Set(data?.ranked.flatMap(track => track.song.coverArt ? [track.song.coverArt] : []))].slice(0,3)
+
+  async function shareCard() {
+    if (!data || !top) return
+    setExportError(false); setSharing(true)
+    try {
+      const art = await coverUrl(top.song.coverArt, offline ? undefined : client, 600).catch(() => undefined)
+      if (!await store.hasRecapAccess()) return
+      await shareYearCard({
+        year, title: titleOf(top), artist: top.song.artist, range, art,
+        metrics: [
+          data.seconds >= 60
+            ? {value: Math.floor(data.seconds/60), label: t('Минут на этом устройстве')}
+            : {value: data.count, label: t('Прослушивания')},
+          ...(data.artists.length ? [{value: data.artists.length, label: t('Артисты')}] : []),
+        ],
+      })
+    } catch { setExportError(true) } finally { setSharing(false) }
+  }
   return <section className="year-page" aria-busy={working} data-year-recap>
-    <header className="year-heading"><h1 className="room-page-title">{t('Мой год в музыке')}</h1>
-      <div className="year-selector">
-        <button className="icon-btn" aria-label={t('Предыдущий год')} disabled={year <= 1970} onClick={() => selectYear(year - 1)}><Icon name="chevronLeft" size={16}/></button>
-        <span className="year-digits" aria-live="polite">{year}</span>
-        <button className="icon-btn" aria-label={t('Следующий год')} disabled={year >= seasonYear} onClick={() => selectYear(year + 1)}><Icon name="chevronRight" size={16}/></button>
+    <header className="year-heading">
+      <h1>{t('Мой год в музыке')}</h1>
+      <div className="year-tools">
+        {top && importHistory}
+        <div className="year-selector">
+          <button className="icon-btn" aria-label={t('Предыдущий год')} disabled={year <= 1970} onClick={() => selectYear(year - 1)}><Icon name="chevronLeft" size={15}/></button>
+          <span aria-live="polite">{year}</span>
+          <button className="icon-btn" aria-label={t('Следующий год')} disabled={year >= seasonYear} onClick={() => selectYear(year + 1)}><Icon name="chevronRight" size={15}/></button>
+        </div>
       </div>
     </header>
-    {range && <p className="year-source">{t(data?.imported ? 'Устройство и Navidrome' : 'На этом устройстве')} · {range}</p>}
-    {client?.supportsListeningHistory && !offline && <button className="btn" disabled={working || sharing} onClick={refreshHistory}>
-      <Icon name="refresh" size={14}/>{t(working && refresh ? 'Загружаю…' : data?.imported ? 'Обновить историю Navidrome' : 'Добавить историю Navidrome')}</button>}
-    {error && <p role="alert">{t('Не удалось прочитать историю прослушиваний.')} <button className="btn" disabled={working || sharing} onClick={refreshHistory}>{t('Повторить')}</button></p>}
-    {data?.unavailable && <p className="year-source" role="status">{t('История Navidrome недоступна. Для импорта нужен Navidrome 0.64 или новее.')}</p>}
-    {data?.historyError && <p role="status">{t('Не все прослушивания удалось сохранить на устройстве.')}</p>}
+    {error && <p className="year-feedback" role="alert">{t('Не удалось прочитать историю прослушиваний.')} <button className="btn" disabled={working || sharing} onClick={refreshHistory}>{t('Повторить')}</button></p>}
+    {data?.unavailable && <p className="year-feedback" role="status">{t('История Navidrome недоступна. Для импорта нужен Navidrome 0.64 или новее.')}</p>}
+    {data?.historyError && <p className="year-feedback" role="status">{t('Не все прослушивания удалось сохранить на устройстве.')}</p>}
     {!data && working && <p role="status">{t('Загружаю…')}</p>}
-    {data && !top && <div className="year-empty">
-      <Icon name="album" size={48}/><h2>{t('Здесь появится твой трек года')}</h2>
-      <p>{t('Продолжай слушать музыку в Nocturne. Итоги собираются из сохранённых прослушиваний за выбранный год.')}</p>
-      {data.seconds >= 60 && <p>{t('Минут на этом устройстве: {n}', {n: Math.floor(data.seconds/60)})}</p>}
-    </div>}
+    {data && !top && <article className="year-artwork year-message year-empty">
+      <div className="year-message-copy">
+        <span className="year-kicker">{year}</span>
+        <h2>{t('Здесь появится твой трек года')}</h2>
+        <p>{t('Продолжай слушать музыку в Nocturne. Итоги собираются из сохранённых прослушиваний за выбранный год.')}</p>
+        {data.seconds >= 60 && <p>{t('Минут на этом устройстве: {n}', {n: Math.floor(data.seconds/60)})}</p>}
+        {importHistory}
+      </div>
+    </article>}
     {data && top && <>
       <nav className="year-tabs" aria-label={t('Итоги года')}>{sections.map((label,i) => <button key={label} aria-current={page === i ? 'step' : undefined}
-        onClick={() => setPage(i)}>{t(label)}</button>)}</nav>
-      {page === 0 && <article className="year-hero">
-        <div className="year-record"><Cover id={top.song.coverArt} size={160} rounded="rounded-full"/></div>
-        <div className="year-hero-text"><p className="year-eyebrow">{t('Трек года')}</p><h2>{titleOf(top)}</h2>
-          {top.song.artist && <p className="year-artist">{top.song.artist}</p>}<p>{t('Прослушиваний: {n}', {n:top.count})}</p>
-          {playButton(top)}</div>
-      </article>}
-      {page === 1 && <div className="year-details">
-        <div className="year-stats">
-          <div><strong>{data.days}</strong><span>{t('Дней с музыкой')}</span></div>
-          <div><strong>{data.count}</strong><span>{t('Прослушивания')}</span></div>
-          {data.seconds > 0 && <div><strong>{Math.floor(data.seconds / 60) || '<1'}</strong><span>{t('Минут на этом устройстве')}</span></div>}
-          {peak && <div><strong>{monthName(peak.month)}</strong><span>{t('Самый активный месяц')}</span></div>}
-          {!!data.artists.length && <div><strong>{data.artists[0]![0]}</strong><span>{t('Исполнитель года')}</span></div>}
-        </div>
-        <h2 className="section-title">{t('Год по месяцам')}</h2>
+        aria-label={t(label)} onClick={() => setPage(i)}>
+        <span aria-hidden="true">{i+1}/3</span>{t(label)}
+      </button>)}</nav>
+
+      {page === 0 && <>
+        <article className="year-artwork year-hero">
+          {top.song.coverArt && <div className="year-featured-sleeve" aria-hidden="true"><Cover id={top.song.coverArt} size={320} fluid imageOnly rounded=""/></div>}
+          <div className="year-hero-text">
+            <p className="year-kicker">{t('Трек года')}</p>
+            <h2>{titleOf(top)}</h2>
+            {top.song.artist && <p className="year-artist">{top.song.artist}</p>}
+            <div className="year-actions">
+              <button className="year-action year-primary" disabled={!canPlay(top)} onClick={() => playTrack(top)}><Icon name="play" size={16}/>{t('Слушать')}</button>
+              <span className="year-play-count">{t('Прослушиваний: {n}', {n:top.count.toLocaleString(locale)})}</span>
+            </div>
+          </div>
+        </article>
+        <dl className="year-statline">
+          {primaryArtist && <div><dt>{t('Исполнитель года')}</dt><dd>{primaryArtist}</dd></div>}
+          <div><dt>{t('Дней с музыкой')}</dt><dd>{data.days.toLocaleString(locale)}</dd></div>
+          <div><dt>{t('Прослушивания')}</dt><dd>{data.count.toLocaleString(locale)}</dd></div>
+          {data.seconds > 0 && <div><dt>{t('Минут на этом устройстве')}</dt><dd>{data.seconds < 60 ? '<1' : Math.floor(data.seconds / 60).toLocaleString(locale)}</dd></div>}
+        </dl>
+      </>}
+
+      {page === 1 && peak && <>
+        <article className="year-activity">
+          <div className="year-peak">
+            <p className="year-kicker">{t('Самый активный месяц')}</p><h2>{monthName(peak.month)}</h2>
+            <p className="year-peak-value">{t('Прослушиваний: {n}',{n:peak.count.toLocaleString(locale)})}</p>
+          </div>
+          <div className="year-chart" role="img" aria-label={data.months.map(item => monthName(item.month) + ' · ' + item.count).join(', ')}>
+            {Array.from({length:12}, (_,index) => {
+              const month = data.months.find(item => item.month === index)
+              return <div key={index} aria-hidden="true" className={index === peak.month ? 'year-chart-peak' : undefined}>
+                <div className="year-chart-lane"><i style={{height: (month ? (month.count / peak.count * 100) : 0) + '%'}}/></div>
+                <span>{new Date(year,index,1).toLocaleDateString(locale,{month:'short'}).replace(/\.$/u,'')}</span>
+              </div>
+            })}
+          </div>
+        </article>
         <ul className="year-months">{data.months.map(item => <li key={item.month}>
-          <div><strong>{monthName(item.month)}</strong><span>{titleOf(item.top)}{item.top.song.artist && ' · ' + item.top.song.artist}</span>
-          {item.artist && <span>{t('Исполнитель месяца')} · {item.artist}</span>}
-          <div className="year-bar" aria-hidden="true"><i style={{width: item.count / monthMax * 100 + '%'}}/></div></div>
-          <span>{t('Прослушиваний: {n}', {n:item.count})}</span>{playButton(item.top)}
+          <div className="year-month-label">
+            <span className="year-number">{String(item.month+1).padStart(2,'0')}</span>
+            <h3>{monthName(item.month)}</h3>
+          </div>
+          <div className="year-month-song">
+            <Cover id={item.top.song.coverArt} size={40} rounded="year-cover"/>
+            <div><strong>{titleOf(item.top)}</strong>{item.top.song.artist && <small>{item.top.song.artist}</small>}</div>
+          </div>
+          {item.artist && <div className="year-month-artist"><small>{t('Исполнитель месяца')}</small><span>{item.artist}</span></div>}
+          <span className="year-song-count" title={t('Прослушиваний: {n}',{n:item.count})}>{item.count}×</span>
+          <button className="year-play" disabled={!canPlay(item.top)} aria-label={t('Слушать {name}',{name:titleOf(item.top)})} onClick={() => playTrack(item.top)}><Icon name="play" size={13}/></button>
         </li>)}</ul>
-      </div>}
-      {page === 2 && <div className="year-details">
-        <h2 className="room-page-title">{t('Мой {year}', {year})}</h2>
-        <div className="flex flex-wrap gap-2"><button className="btn btn-accent" disabled={!playable.length} onClick={() => void store.play(playable,0,false)}><Icon name="play" size={15}/>{t('Слушать')}</button>
-          <button className="btn" disabled={working || !available.length} onClick={() => store.saveYearPlaylist(year,available.map(item => item.song))}><Icon name="playlistAdd" size={15}/>{t(saved ? 'Открыть плейлист' : 'Сохранить плейлист')}</button>
-          <button className="btn" disabled={working || sharing} onClick={async () => {
-            setExportError(false); setSharing(true)
-            try {
-              const metrics = [data.seconds >= 60 ? t('Минут на этом устройстве: {n}', {n: Math.floor(data.seconds/60)}) : t('Прослушиваний: {n}', {n:data.count}),
-                ...(data.artists.length ? [t('Исполнителей: {n}', {n:data.artists.length})] : [])]
-              const art = await coverUrl(top.song.coverArt, offline ? undefined : client, 300).catch(() => undefined)
-              if (!await store.hasRecapAccess()) return
-              await shareYearCard(year, titleOf(top), top.song.artist, metrics.join(' · '), range, art)
-            }
-            catch {setExportError(true)} finally {setSharing(false)}
-          }}><Icon name="download" size={15}/>{t('Поделиться карточкой')}</button></div>
+      </>}
+
+      {page === 2 && <>
+        <article className="year-artwork year-playlist-cover">
+          {sleeves.length > 0 && <div className="year-sleeves" aria-hidden="true">
+            {sleeves.map(id => <div key={id}><Cover id={id} size={240} fluid imageOnly rounded=""/></div>)}
+          </div>}
+          <div className="year-playlist-copy"><p className="year-kicker">{t('Плейлист года')}</p>
+            <h2>{t('Мой {year}', {year})}</h2>
+            <p className="year-track-total">{t('Треков: {n}',{n:data.ranked.length})}</p>
+            <div className="year-actions">
+              <button className="year-action year-primary" disabled={!playable.length} onClick={() => void store.play(playable,0,false)}><Icon name="play" size={15}/>{t('Слушать')}</button>
+              <button className="year-action" disabled={working || !available.length} onClick={() => store.saveYearPlaylist(year,available.map(item => item.song))}><Icon name="playlistAdd" size={16}/>{t(saved ? 'Открыть плейлист' : 'Сохранить плейлист')}</button>
+              <button className="year-action" disabled={working || sharing} onClick={() => void shareCard()}><Icon name="download" size={15}/>{t('Поделиться карточкой')}</button>
+            </div>
+          </div>
+        </article>
         {exportError && <p role="alert">{t('Не удалось сохранить карточку.')}</p>}
-        {available.length !== data.ranked.length && <p className="year-source">{t('В плейлист войдут треки, доступные в медиатеке.')}</p>}
-        <ol className="year-list">{data.ranked.slice(0,visibleTracks).map(({song,count,availableMetadata},i) => <li key={song.id}>
-          <span>{i+1}</span><Cover id={song.coverArt} size={40}/><div><strong>{song.title || t('Трек недоступен')}</strong><small>{song.artist}</small></div>
-          <span>{count}×</span><button className="icon-btn" aria-label={t('Слушать {name}', {name:song.title})} disabled={!availableMetadata || !store.isPlayable(song)} onClick={() => void store.play([song],0)}><Icon name="play" size={14}/></button>
+        {available.length !== data.ranked.length && <p className="year-feedback">{t('В плейлист войдут треки, доступные в медиатеке.')}</p>}
+        <ol className="year-list">{data.ranked.slice(0,visibleTracks).map((item,i) => <li key={item.song.id}>
+          <span className="year-number">{String(i+1).padStart(2,'0')}</span><Cover id={item.song.coverArt} size={44} rounded="year-cover"/>
+          <div className="year-song"><strong>{titleOf(item)}</strong>{item.song.artist && <small>{item.song.artist}</small>}</div>
+          <span className="year-song-count" title={t('Прослушиваний: {n}',{n:item.count})}>{item.count}×</span>
+          <button className="year-play" aria-label={t('Слушать {name}', {name:titleOf(item)})} disabled={!canPlay(item)} onClick={() => playTrack(item)}><Icon name="play" size={13}/></button>
         </li>)}</ol>
         {data.ranked.length > visibleTracks && <button className="btn justify-self-start" onClick={() => setVisibleTracks(n => n + 50)}>{t('Показать ещё')}</button>}
-      </div>}
+      </>}
+      <footer className="year-source">{range && <p>{t(data.imported ? 'Устройство и Navidrome' : 'На этом устройстве')} · {range}</p>}</footer>
     </>}
+    {error && !data && !working && importHistory}
   </section>
 }

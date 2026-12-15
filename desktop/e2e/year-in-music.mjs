@@ -62,6 +62,15 @@ try {
   await call(s=>s.pause())
   await capture('desktop-months')
   await button('Плейлист года').click()
+  // В релизном WebView img-src запрещает blob:. Даже с правильным размером PNG могла исчезнуть обложка.
+  const tauriConfig = JSON.parse(await readFile(new URL('../src-tauri/tauri.conf.json', import.meta.url), 'utf8'))
+  const imagePolicy = tauriConfig.app.security.csp.split(';').map(rule => rule.trim()).find(rule => rule.startsWith('img-src '))
+  assert.ok(imagePolicy)
+  await page.evaluate(policy => {
+    const meta = document.createElement('meta')
+    meta.httpEquiv = 'Content-Security-Policy'; meta.content = policy
+    document.head.append(meta)
+  }, imagePolicy)
   const download = page.waitForEvent('download')
   await button('Поделиться карточкой').click()
   const card = await download
@@ -69,6 +78,20 @@ try {
   const bytes = await readFile(await card.path())
   assert.equal(bytes.subarray(1,4).toString(),'PNG')
   assert.equal(bytes.readUInt32BE(16),1080); assert.equal(bytes.readUInt32BE(20),1920)
+  const albumColorPresent = await page.evaluate(async base64 => {
+    const image = new Image()
+    image.src = 'data:image/png;base64,' + base64
+    await image.decode()
+    const canvas = document.createElement('canvas')
+    canvas.width = 108; canvas.height = 192
+    const ctx = canvas.getContext('2d')
+    ctx.drawImage(image, 0, 0, canvas.width, canvas.height)
+    const {data} = ctx.getImageData(0, 0, canvas.width, canvas.height)
+    let matches = 0
+    for (let i=0; i<data.length; i+=4) if (data[i] === 140 && data[i+1] === 90 && data[i+2] === 200) matches++
+    return matches > 12
+  }, bytes.toString('base64'))
+  assert.ok(albumColorPresent, 'Exported PNG must include album art under the release image policy')
   if (output) await card.saveAs(output+'/desktop-year-card.png')
   await recap.getByRole('button',{name:'Слушать',exact:true}).click()
   assert.deepEqual(await call(s=>s.snapshot().queue.items.map(i=>i.song.id)),['t0','s9','t2'])

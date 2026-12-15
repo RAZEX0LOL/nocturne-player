@@ -1620,14 +1620,7 @@ internal fun speedText(value: Float): String = java.text.NumberFormat.getNumberI
 
 @Composable internal fun Cover(id: String?, client: NavidromeClient?, modifier: Modifier = Modifier) {
     val shape = rounded(12)
-    val previewCover = when (id) {
-        "demo-0" -> R.drawable.listening_parallels
-        "demo-1" -> R.drawable.listening_hours
-        "demo-2" -> R.drawable.listening_relay
-        "demo-3" -> R.drawable.listening_tidal
-        "demo-4" -> R.drawable.listening_glass
-        else -> null
-    }
+    val previewCover = demoCoverResource(id)
     if (previewCover != null) {
         androidx.compose.foundation.Image(androidx.compose.ui.res.painterResource(previewCover), null,
             modifier.clip(shape), contentScale = ContentScale.Crop)
@@ -1731,8 +1724,17 @@ private fun timeLabel(milliseconds: Long): String {
     }
 }
 
+internal fun demoCoverResource(id: String?) = when (id) {
+    "demo-0" -> R.drawable.listening_parallels
+    "demo-1" -> R.drawable.listening_hours
+    "demo-2" -> R.drawable.listening_relay
+    "demo-3" -> R.drawable.listening_tidal
+    "demo-4" -> R.drawable.listening_glass
+    else -> null
+}
+
 /** Обложка своего файла лежит на диске, скачанная — рядом с треком, серверная — по подписанному адресу. */
-private fun coverSource(id: String?, client: NavidromeClient?, saved: Map<String, String>): Any? = when {
+internal fun coverSource(id: String?, client: NavidromeClient?, saved: Map<String, String>): Any? = when {
     id == null -> null
     id.startsWith("file://") -> android.net.Uri.parse(id)
     id.startsWith(LocalLibrary.FILE_COVER_PREFIX) -> File(id.removePrefix(LocalLibrary.FILE_COVER_PREFIX))

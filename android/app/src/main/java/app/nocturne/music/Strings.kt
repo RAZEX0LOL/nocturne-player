@@ -15,6 +15,13 @@ internal const val TAILSCALE_HTTP_HINT = "Включи Tailscale на этом �
  * Подстановки помечаются фигурными скобками: `tr("Треков: {n}", "n" to 12)`.
  */
 private val english = mapOf(
+    "Глава {n} из 3" to "Chapter {n} of 3",
+    "Трек" to "Track",
+    "Месяцы" to "Months",
+    "мин на устройстве" to "min on device",
+    "Исполнитель года" to "Artist of the year",
+    "Самый активный месяц" to "Most active month",
+    "Плейлист года" to "Playlist of the year",
     "Исполнителей: {n}" to "Artists: {n}",
     "Самый активный месяц: {month}" to "Most active month: {month}",
     "Проверяем дату…" to "Checking the date…",

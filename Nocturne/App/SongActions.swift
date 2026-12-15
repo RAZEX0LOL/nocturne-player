@@ -218,11 +218,12 @@ struct Toast: View {
 
 /// Presents the system share sheet from the top-most view controller.
 @MainActor enum ShareSheet {
-    static func present(_ items: [Any]) {
+    static func present(_ items: [Any], onFinish: (@Sendable () -> Void)? = nil) {
         guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first,
-              var top = scene.keyWindow?.rootViewController else { return }
+              var top = scene.keyWindow?.rootViewController else { onFinish?(); return }
         while let presented = top.presentedViewController { top = presented }
         let controller = UIActivityViewController(activityItems: items, applicationActivities: nil)
+        if let onFinish { controller.completionWithItemsHandler = { _, _, _, _ in onFinish() } }
         controller.popoverPresentationController?.sourceView = top.view
         top.present(controller, animated: true)
     }

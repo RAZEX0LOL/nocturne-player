@@ -2,6 +2,7 @@ package app.nocturne.music
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
 import androidx.activity.compose.setContent
 import android.os.SystemClock
 import androidx.compose.ui.graphics.asAndroidBitmap
@@ -73,11 +74,11 @@ class YearRecapTest {
         click("settings_recap_entry")
         click("recap_sync")
         compose.waitUntil(45_000) {
-            compose.onAllNodesWithText("Прослушиваний: 4").fetchSemanticsNodes().isNotEmpty() &&
+            compose.onAllNodesWithContentDescription("Прослушиваний: 4").fetchSemanticsNodes().isNotEmpty() &&
                 compose.onAllNodes(hasTestTag("recap_sync") and isEnabled()).fetchSemanticsNodes().isNotEmpty()
         }
         compose.onAllNodesWithText("Тестовый трек 1").onLast().assertExists()
-        compose.onNodeWithText("Дней с музыкой: 7").assertExists()
+        compose.onNodeWithContentDescription("Дней с музыкой: 7").assertExists()
         shot("track")
         click("recap_page_1")
         compose.onNodeWithText("Похожий трек").assertExists()
@@ -97,6 +98,77 @@ class YearRecapTest {
         val image = BitmapFactory.decodeFile(file.path)
         assertEquals(1080,image.width); assertEquals(1920,image.height); image.recycle()
         file.copyTo(File(context.getExternalFilesDir(null),"recap-share.png"),overwrite=true)
+    }
+
+    @Test fun recapPosterIncludesTheDisplayedAlbumArtwork() {
+        val model = useCalendar()
+        compose.waitUntil(20_000) { !model.checkingFirstLaunch }
+        val host = InstrumentationRegistry.getArguments().getString("mockServer", "http://10.0.2.2:4533").trimEnd('/') + "/recap-art"
+        compose.runOnIdle { model.settings.chooseLanguage(AppLanguage.ru); model.connect(host, "test", "demo") {} }
+        compose.waitUntil(45_000) { model.client?.credentials?.server?.encodedPath?.endsWith("recap-art") == true && !model.offline }
+        click("recap_entry")
+        click("recap_sync")
+        val artwork = compose.onNodeWithTag("recap_album_art", useUnmergedTree = true)
+        compose.waitUntil(45_000) { compose.onAllNodesWithTag("recap_album_art", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("recap_chapters").performScrollTo()
+        shot("gallery-track")
+        val tile = artwork.performScrollTo().captureToImage().asAndroidBitmap().copy(Bitmap.Config.ARGB_8888, false)
+        click("recap_page_1")
+        shot("gallery-months")
+        click("recap_page_2")
+        shot("gallery-playlist")
+        val started = System.currentTimeMillis()
+        click("recap_share")
+        val folder = File(context.cacheDir, "year-in-music")
+        fun exported() = folder.listFiles().orEmpty().filter { it.extension == "png" && it.lastModified() >= started }.maxByOrNull { it.lastModified() }
+        compose.waitUntil(15_000) { exported() != null }
+        val file = requireNotNull(exported())
+        val poster = BitmapFactory.decodeFile(file.path)
+        try {
+            assertEquals(1080, poster.width)
+            assertEquals(1920, poster.height)
+            // Сравниваем центральные пиксели обложки из настоящего Compose UI с теми же точками в PNG.
+            for (relative in listOf(.25f, .5f, .75f)) {
+                val shown = tile.getPixel((tile.width * relative).toInt(), (tile.height * .5f).toInt())
+                val shared = poster.getPixel(70 + (264 * relative).toInt(), 838)
+                for (offset in listOf(0, 8, 16)) {
+                    assertTrue(kotlin.math.abs(((shown shr offset) and 255) - ((shared shr offset) and 255)) < 45)
+                }
+            }
+        } finally { tile.recycle(); poster.recycle() }
+        file.copyTo(File(context.getExternalFilesDir(null), "recap-gallery-share.png"), overwrite = true)
+    }
+
+    @Test fun posterShowsBothArtistCountAndMeasuredTimeAndPreservesArtistNames() {
+        val language = appLanguage
+        val date = LocalDate.of(2026, 12, 12)
+        val song = app.nocturne.core.Song("recap-test", "Test single", "Настройки")
+        val report = YearRecap(2026, emptyList(), emptyList(), 42, 18, 123 * 60_000L, date, date, song.artist, 3)
+        val bitmap = Bitmap.createBitmap(1080, 1920, Bitmap.Config.ARGB_8888)
+        try {
+            compose.runOnIdle { appLanguage = AppLanguage.en }
+            assertEquals("Unknown artist", recapArtistName("Неизвестный исполнитель"))
+            assertEquals("Настройки", recapArtistName(song.artist))
+            drawRecapPoster(context, Canvas(bitmap), report, song, null, false)
+            // Проверяем цифры и подписи в обеих нижних ячейках. Линии-разделители лежат за пределами выборки.
+            fun containsText(left: Int, top: Int, width: Int, height: Int): Boolean =
+                (top until top + height step 2).any { y ->
+                    (left until left + width step 2).any { x -> android.graphics.Color.red(bitmap.getPixel(x, y)) > 130 }
+                }
+            for (x in listOf(70, 544)) {
+                assertTrue("Missing metric value at x=$x", containsText(x, 1617, 420, 68))
+                assertTrue("Missing metric label at x=$x", containsText(x, 1688, 420, 50))
+            }
+            val namePixels = IntArray(944 * 140)
+            bitmap.getPixels(namePixels, 0, 944, 70, 1190, 944, 140)
+            drawRecapPoster(context, Canvas(bitmap), report, song.copy(artist = "Settings"), null, false)
+            val englishNamePixels = IntArray(namePixels.size)
+            bitmap.getPixels(englishNamePixels, 0, 944, 70, 1190, 944, 140)
+            assertFalse("Two different artists must keep distinct names on the PNG", namePixels.contentEquals(englishNamePixels))
+        } finally {
+            bitmap.recycle()
+            compose.runOnIdle { appLanguage = language }
+        }
     }
 
     @Test fun exportActionsWaitForFullYearEvenOnTheImportClickFrame() {
@@ -217,7 +289,7 @@ class YearRecapTest {
         click("settings_statistics")
         click("settings_recap_entry")
         compose.onNodeWithTag("recap_root").assertExists()
-        compose.onNodeWithText("2026").assertExists()
+        compose.onNode(hasText("2026") and hasAnyAncestor(hasTestTag("recap_root"))).assertExists()
         assertEquals(3, requests.get())
         elapsed.addAndGet(60_000)
         resumeWithWall("2027-01-01T00:00:00Z")

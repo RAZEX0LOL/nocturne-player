@@ -203,6 +203,46 @@ final class ListeningYearSeason {
     }
 }
 
+private enum YearInk {
+    static let paper = Color(red: 0.045, green: 0.052, blue: 0.12)
+    static let panel = Color(red: 0.075, green: 0.09, blue: 0.175)
+    static let lilac = Color(red: 0.72, green: 0.76, blue: 1)
+    static let blue = Color(red: 0.32, green: 0.39, blue: 0.97)
+    static let muted = Color(red: 0.77, green: 0.79, blue: 0.87)
+}
+
+private struct YearSignalField: View {
+    var body: some View {
+        Canvas { context, size in
+            let image = context.resolve(Image("RecapSignal"))
+            guard image.size.width > 0, image.size.height > 0 else { return }
+            // Обложка может быть широкой и низкой. Область попадания должна ограничиваться видимым баннером.
+            let scale = max(size.width / image.size.width, size.height / image.size.height)
+            let width = image.size.width * scale, height = image.size.height * scale
+            context.draw(image, in: CGRect(x: size.width - width, y: (size.height - height) / 2, width: width, height: height))
+        }
+        .overlay {
+            LinearGradient(colors: [YearInk.paper.opacity(0.90), YearInk.paper.opacity(0.42), .clear],
+                           startPoint: .leading, endPoint: .trailing)
+        }
+        .background(YearInk.paper).accessibilityHidden(true).allowsHitTesting(false)
+    }
+}
+
+private struct YearChapterLabel: View {
+    let number: Int
+    let title: String
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Text(verbatim: String(format: "%02d / 03", number)).foregroundStyle(YearInk.lilac)
+            Rectangle().fill(YearInk.lilac.opacity(0.55)).frame(width: 20, height: 1)
+            Text(title).foregroundStyle(.white)
+        }.font(Theme.listeningMono(.caption, weight: .semibold)).fontDesign(nil)
+            .accessibilityElement(children: .combine)
+    }
+}
+
 struct ListeningYearLink: View {
     let year: Int
 
@@ -210,15 +250,21 @@ struct ListeningYearLink: View {
         NavigationLink {
             ListeningYearDestination()
         } label: {
-            HStack(spacing: 14) {
-                Image(systemName: "opticaldisc").font(.title).foregroundStyle(Theme.accent).accessibilityHidden(true)
-                Text(String(localized: "Мой год в музыке")).font(Theme.listeningMono(.headline, weight: .semibold)).fontDesign(nil)
-                    .foregroundStyle(Theme.primary)
-                Spacer()
-                Text(verbatim: String(year)).monospacedDigit().foregroundStyle(Theme.secondary)
-            }.padding(14).frame(maxWidth: .infinity, alignment: .leading)
-                .background(Theme.accent.opacity(0.10), in: RoundedRectangle(cornerRadius: Theme.radius(10)))
-        }.buttonStyle(.plain).accessibilityIdentifier("recap.open")
+            HStack(alignment: .bottom, spacing: 12) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(verbatim: String(year)).font(Theme.listeningMono(.caption, weight: .semibold)).fontDesign(nil)
+                        .foregroundStyle(YearInk.lilac)
+                    Text(String(localized: "Мой год в музыке")).font(.title2.weight(.heavy))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "arrow.up.right").font(.body.bold()).padding(10)
+                    .background(YearInk.paper.opacity(0.78), in: Circle()).accessibilityHidden(true)
+            }.foregroundStyle(.white).padding(18).frame(maxWidth: .infinity, minHeight: 91, alignment: .leading)
+                .background { YearSignalField() }.clipShape(RoundedRectangle(cornerRadius: Theme.radius(16)))
+                .contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityLabel(String(localized: "Мой год в музыке"))
+            .accessibilityValue(String(year)).accessibilityIdentifier("recap.open")
     }
 }
 
@@ -287,62 +333,47 @@ private struct ListeningYearView: View {
         _year = State(initialValue: featuredYear)
     }
 
+    @Environment(\.dynamicTypeSize) private var typeSize
+
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                HStack {
-                    Label(String(localized: "Год"), systemImage: "calendar").font(.subheadline)
-                    Spacer()
-                    Picker(String(localized: "Год"), selection: $year) {
-                        ForEach(years, id: \.self) { Text(verbatim: String($0)).tag($0) }
-                    }.labelsHidden().accessibilityIdentifier("recap.year")
+        GeometryReader { geometry in
+            let wide = geometry.size.width >= 760 && !typeSize.isAccessibilitySize
+            ScrollViewReader { reader in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 18) {
+                        if snapshotContext == context, let snapshot {
+                            if snapshot.tracks.isEmpty {
+                                emptyChapter(snapshot)
+                            } else {
+                                chapterNavigation.accessibilityIdentifier("recap.pages").id("recap.chapters")
+                                switch page {
+                                case 0: highlights(snapshot, wide: wide)
+                                case 1: months(snapshot, wide: wide)
+                                default: playlist(snapshot)
+                                }
+                            }
+                            historyDetails(snapshot)
+                        } else { ProgressView().frame(maxWidth: .infinity).padding() }
+                    }
+                    .frame(maxWidth: 960, alignment: .leading)
+                    .padding(.horizontal, wide ? 28 : 16).padding(.vertical, 12).frame(maxWidth: .infinity)
+                    .padding(.bottom, player.current == nil ? 0 : 54)
                 }
-                if snapshotContext == context, let snapshot {
-                    if snapshot.tracks.isEmpty {
-                        ContentUnavailableView(String(localized: "Пока нет прослушиваний"), systemImage: "opticaldisc",
-                                               description: Text(library.isDemo ? String(localized: "Добавь свои файлы или подключи сервер, чтобы увидеть личные итоги.") :
-                                                String(localized: "Слушай музыку в Nocturne. Здесь появятся треки, к которым ты возвращаешься.")))
-                    } else {
-                        Picker(String(localized: "Мой год в музыке"), selection: $page) {
-                            Text(String(localized: "Трек года")).tag(0)
-                            Text(String(localized: "Месяцы")).tag(1)
-                            Text(String(localized: "Плейлист")).tag(2)
-                        }.pickerStyle(.segmented).accessibilityIdentifier("recap.pages")
-                        switch page {
-                        case 0: highlights(snapshot)
-                        case 1: months(snapshot)
-                        default: playlist(snapshot)
-                        }
-                    }
-                    if let first = snapshot.first, let last = snapshot.last {
-                        let range = first.formatted(date: .abbreviated, time: .omitted) + " – " + last.formatted(date: .abbreviated, time: .omitted)
-                        Text(String(localized: "Период сохранённой истории") + " · " + range)
-                            .font(.footnote).foregroundStyle(Theme.secondary)
-                    }
-                    if snapshot.possibleLegacyOverlap {
-                        Text(String(localized: "У ранних записей есть только время зачёта. При объединении с Navidrome возможны повторы.")).font(.footnote).foregroundStyle(Theme.secondary)
-                    }
-                    if library.client != nil {
-                        if remote != nil {
-                            Toggle(String(localized: "Учитывать историю Navidrome"), isOn: $includeServer)
-                                .onChange(of: includeServer) { _, _ in rebuild(remote) }
-                        }
-                        Button {
-                            loadTask?.cancel()
-                            let request = context
-                            loadTask = Task { await loadServer(request) }
-                        } label: {
-                            if loadingServer { Label(String(localized: "Загрузка истории…"), systemImage: "clock") }
-                            else { Label(remote == nil ? String(localized: "Добавить историю Navidrome") : String(localized: "Обновить историю Navidrome"),
-                                         systemImage: "arrow.triangle.2.circlepath") }
-                        }.disabled(loadingServer || library.isOffline).accessibilityIdentifier("recap.server")
-                        if remote != nil && includeServer { Text(String(localized: "Включена история Navidrome. Время измеряется на этом устройстве.")).font(.footnote).foregroundStyle(Theme.secondary) }
-                    }
-                    if let message { Text(message).font(.callout).foregroundStyle(Theme.secondary).accessibilityIdentifier("recap.status") }
-                } else { ProgressView().frame(maxWidth: .infinity).padding() }
-            }.frame(maxWidth: 680, alignment: .leading).padding().frame(maxWidth: .infinity)
-        }.background(Theme.background).navigationTitle(String(localized: "Мой год в музыке")).navigationBarTitleDisplayMode(.inline)
-            .toolbar(.visible, for: .navigationBar)
+                .onChange(of: page) { _, _ in reader.scrollTo("recap.chapters", anchor: .top) }
+            }
+        }
+        .background(Theme.background).navigationTitle(String(localized: "Мой год в музыке"))
+        .navigationBarTitleDisplayMode(.inline).toolbar(.visible, for: .navigationBar)
+        .toolbar {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                if library.client != nil, snapshot?.tracks.isEmpty == false {
+                    serverButton.labelStyle(.iconOnly)
+                }
+                Picker(String(localized: "Год"), selection: $year) {
+                    ForEach(years, id: \.self) { Text(verbatim: String($0)).tag($0) }
+                }.pickerStyle(.menu).labelsHidden().accessibilityIdentifier("recap.year")
+            }
+        }
             .task(id: context) { await loadDevice(context) }
             .task(id: context + "|" + (snapshot?.tracks.first?.song.coverArt ?? "")) {
                 artwork = nil
@@ -354,6 +385,76 @@ private struct ListeningYearView: View {
                 if !Task.isCancelled { artwork = image }
             }
             .onDisappear { loadTask?.cancel() }
+    }
+
+    @ViewBuilder private var chapterNavigation: some View {
+        let picker = Picker(String(localized: "Мой год в музыке"), selection: $page) {
+            Text(String(localized: "Трек года")).tag(0)
+            Text(String(localized: "Месяцы")).tag(1)
+            Text(String(localized: "Плейлист")).tag(2)
+        }
+        if typeSize.isAccessibilitySize {
+            picker.pickerStyle(.menu).controlSize(.large)
+        } else {
+            picker.pickerStyle(.segmented)
+        }
+    }
+
+    private func emptyChapter(_ recap: ListeningYear) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text(verbatim: String(year)).font(.system(.largeTitle, design: .default, weight: .black))
+                Spacer()
+            }.foregroundStyle(.white).padding(22).frame(minHeight: 132, alignment: .top)
+                .background { YearSignalField() }
+            VStack(alignment: .leading, spacing: 8) {
+                Text(String(localized: "Пока нет прослушиваний")).font(.title2.bold()).foregroundStyle(.white)
+                Text(library.isDemo ? String(localized: "Добавь свои файлы или подключи сервер, чтобы увидеть личные итоги.") :
+                     String(localized: "Слушай музыку в Nocturne. Здесь появятся треки, к которым ты возвращаешься."))
+                    .font(.body).foregroundStyle(YearInk.muted).fixedSize(horizontal: false, vertical: true)
+                if recap.seconds > 0 {
+                    Text(String(localized: "Время на этом устройстве") + " · " + (recap.estimated ? "≈ " : "") + duration(recap.seconds))
+                        .font(.subheadline.weight(.semibold)).foregroundStyle(YearInk.lilac)
+                }
+                if library.client != nil {
+                    serverButton.buttonStyle(.bordered).buttonBorderShape(.capsule).tint(YearInk.lilac)
+                }
+            }.padding(20)
+        }.frame(maxWidth: .infinity, alignment: .leading).background(YearInk.panel)
+            .clipShape(RoundedRectangle(cornerRadius: Theme.radius(18)))
+    }
+
+    @ViewBuilder private func historyDetails(_ snapshot: ListeningYear) -> some View {
+        VStack(alignment: .leading, spacing: 11) {
+            if let first = snapshot.first, let last = snapshot.last {
+                let range = first.formatted(date: .abbreviated, time: .omitted) + " – " + last.formatted(date: .abbreviated, time: .omitted)
+                Text(String(localized: "Период сохранённой истории") + " · " + range)
+                    .font(.footnote).foregroundStyle(Theme.secondary)
+            }
+            if snapshot.possibleLegacyOverlap {
+                Text(String(localized: "У ранних записей есть только время зачёта. При объединении с Navidrome возможны повторы.")).font(.footnote).foregroundStyle(Theme.secondary)
+            }
+            if library.client != nil {
+                if remote != nil {
+                    Toggle(String(localized: "Учитывать историю Navidrome"), isOn: $includeServer)
+                        .onChange(of: includeServer) { _, _ in rebuild(remote) }
+                }
+                if remote != nil && includeServer { Text(String(localized: "Включена история Navidrome. Время измеряется на этом устройстве.")).font(.footnote).foregroundStyle(Theme.secondary) }
+            }
+            if let message { Text(message).font(.callout).foregroundStyle(Theme.secondary).accessibilityIdentifier("recap.status") }
+        }
+    }
+
+    private var serverButton: some View {
+        let title = loadingServer ? String(localized: "Загрузка истории…") :
+            (remote == nil ? String(localized: "Добавить историю Navidrome") : String(localized: "Обновить историю Navidrome"))
+        return Button {
+            loadTask?.cancel()
+            let request = context
+            loadTask = Task { await loadServer(request) }
+        } label: {
+            Label(title, systemImage: loadingServer ? "clock" : "icloud.and.arrow.down")
+        }.disabled(loadingServer || library.isOffline).help(title).accessibilityIdentifier("recap.server")
     }
 
     private var years: [Int] {
@@ -430,59 +531,106 @@ private struct ListeningYearView: View {
         }
     }
 
-    private func highlights(_ recap: ListeningYear) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
-            if let top = recap.tracks.first {
-                YearSleeve(year: year, top: top, stats: sleeveStats(recap), artwork: artwork).aspectRatio(1.48, contentMode: .fit)
-                if let song = playable[top.id] {
-                    Button { play([song]) } label: { Label(String(localized: "Слушать трек года"), systemImage: "play.fill").foregroundStyle(Theme.onAccent) }
-                        .buttonStyle(.borderedProminent).accessibilityIdentifier("recap.playTop")
-                }
-                metric(String(localized: "Прослушивания трека"), String(top.count))
+    @ViewBuilder private func highlights(_ recap: ListeningYear, wide: Bool) -> some View {
+        if let top = recap.tracks.first {
+            let layout = wide ? AnyLayout(HStackLayout(alignment: .top, spacing: 22)) : AnyLayout(VStackLayout(alignment: .leading, spacing: 16))
+            layout {
+                YearTrackPanel(year: year, top: top, artwork: artwork, wide: wide,
+                               canPlay: playable[top.id] != nil, canShare: !loadingServer) {
+                    if let song = playable[top.id] { play([song]) }
+                } share: {
+                    sharePoster(top, recap: recap)
+                }.frame(maxWidth: .infinity)
+                VStack(alignment: .leading, spacing: 12) {
+                    if let artist = recap.topArtist {
+                        VStack(alignment: .leading, spacing: 7) {
+                            Label(String(localized: "Исполнитель года"), systemImage: "mic.fill")
+                                .font(Theme.listeningMono(.caption, weight: .semibold)).fontDesign(nil).foregroundStyle(Theme.secondary)
+                            Text(artist).font(.title2.weight(.heavy)).foregroundStyle(Theme.primary)
+                        }.frame(maxWidth: .infinity, alignment: .leading).padding(16)
+                            .background(Theme.surface, in: RoundedRectangle(cornerRadius: Theme.radius(14)))
+                            .accessibilityElement(children: .combine)
+                    }
+                    let columns = Array(repeating: GridItem(.flexible(), alignment: .topLeading), count: typeSize.isAccessibilitySize ? 1 : 2)
+                    LazyVGrid(columns: columns, alignment: .leading, spacing: 14) {
+                        metric(String(localized: "Прослушивания трека"), String(top.count))
+                        metric(String(localized: "Дней с музыкой"), String(recap.activeDays))
+                        if recap.seconds > 0 {
+                            metric(String(localized: "Время на этом устройстве"), (recap.estimated ? "≈ " : "") + duration(recap.seconds))
+                        }
+                    }
+                    nextChapter(String(localized: "Год по месяцам"), page: 1)
+                        .accessibilityIdentifier("recap.next")
+                }.frame(maxWidth: wide ? 290 : .infinity, alignment: .leading)
             }
-            if let artist = recap.topArtist { metric(String(localized: "Исполнитель года"), artist) }
-            metric(String(localized: "Дней с музыкой"), String(recap.activeDays))
-            if recap.seconds > 0 {
-                metric(String(localized: "Время на этом устройстве"), (recap.estimated ? "≈ " : "") + duration(recap.seconds))
-            }
-            Button { page = 1 } label: { Label(String(localized: "Год по месяцам"), systemImage: "arrow.right") }
-                .accessibilityIdentifier("recap.next")
         }
     }
 
     private func metric(_ label: String, _ value: String) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 12) {
-            Text(label).font(.subheadline).foregroundStyle(Theme.secondary)
-            Spacer()
-            Text(value).font(Theme.listeningMono(.headline)).fontDesign(nil).multilineTextAlignment(.trailing)
-        }.accessibilityElement(children: .combine)
+        VStack(alignment: .leading, spacing: 3) {
+            Text(value).font(Theme.listeningMono(.title2, weight: .semibold)).fontDesign(nil).foregroundStyle(Theme.primary)
+            Text(label).font(.footnote.weight(.medium)).foregroundStyle(Theme.secondary)
+        }.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 4)
+            .accessibilityElement(children: .combine)
     }
 
-    private func months(_ recap: ListeningYear) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text(String(localized: "Год по месяцам")).font(.title2.bold())
-            if let peak = recap.months.max(by: { ($0.count, $0.date) < ($1.count, $1.date) }) {
-                metric(String(localized: "Самый активный месяц"), peak.date.formatted(.dateTime.month(.wide)))
+    private func nextChapter(_ title: String, page target: Int) -> some View {
+        Button { page = target } label: {
+            HStack {
+                Text(title).font(.headline)
+                Spacer()
+                Image(systemName: "arrow.right").accessibilityHidden(true)
+            }.padding(.horizontal, 16).padding(.vertical, 12).foregroundStyle(Theme.accent)
+                .background(Theme.accent.opacity(0.10), in: RoundedRectangle(cornerRadius: Theme.radius(12)))
+        }.buttonStyle(.plain)
+    }
+
+    @ViewBuilder private func months(_ recap: ListeningYear, wide: Bool) -> some View {
+        if let peak = recap.months.max(by: { ($0.count, $0.date) < ($1.count, $1.date) }) {
+            let layout = wide ? AnyLayout(HStackLayout(alignment: .top, spacing: 24)) : AnyLayout(VStackLayout(alignment: .leading, spacing: 14))
+            layout {
+                VStack(alignment: .leading, spacing: 18) {
+                    YearChapterLabel(number: 2, title: String(localized: "Год по месяцам"))
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(String(localized: "Самый активный месяц")).font(.subheadline).foregroundStyle(YearInk.muted)
+                        Text(peak.date.formatted(.dateTime.month(.wide)).capitalized)
+                            .font(.largeTitle.weight(.black)).foregroundStyle(.white)
+                    }.accessibilityElement(children: .combine).accessibilityIdentifier("recap.peak")
+                    YearRhythm(months: recap.months, peak: peak)
+                }.padding(20).frame(maxWidth: .infinity, alignment: .leading)
+                    .background { YearSignalField().overlay(YearInk.paper.opacity(0.52)) }
+                    .clipShape(RoundedRectangle(cornerRadius: Theme.radius(18)))
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(recap.months) { month in
+                        Button {
+                            if let song = playable[month.track.id] { play([song]) }
+                        } label: {
+                            HStack(alignment: .center, spacing: 12) {
+                                Text(verbatim: String(format: "%02d", Self.calendar.component(.month, from: month.date)))
+                                    .font(Theme.listeningMono(.caption, weight: .semibold)).fontDesign(nil).foregroundStyle(Theme.accent)
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(month.date.formatted(.dateTime.month(.wide)).capitalized)
+                                        .font(.headline).foregroundStyle(Theme.primary)
+                                    Text([month.track.song.title, month.track.song.artist].compactMap { $0 }.joined(separator: " · "))
+                                        .font(.subheadline).foregroundStyle(Theme.secondary)
+                                    if let artist = month.artist, artist != month.track.song.artist {
+                                        Text(String(localized: "Исполнитель месяца") + " · " + artist).font(.footnote).foregroundStyle(Theme.secondary)
+                                    }
+                                }
+                                Spacer(minLength: 0)
+                                Text(month.count, format: .number).font(Theme.listeningMono(.subheadline)).fontDesign(nil)
+                                    .accessibilityLabel(String(localized: "Прослушивания") + " " + String(month.count))
+                                if playable[month.track.id] != nil {
+                                    Image(systemName: "play.fill").font(.caption).foregroundStyle(Theme.accent).accessibilityHidden(true)
+                                }
+                            }.padding(.vertical, 10).frame(minHeight: 48).contentShape(Rectangle())
+                        }.buttonStyle(.plain).disabled(playable[month.track.id] == nil)
+                        Divider()
+                    }
+                    nextChapter(String(localized: "Плейлист года"), page: 2)
+                        .padding(.top, 12).accessibilityIdentifier("recap.playlist")
+                }.frame(maxWidth: .infinity, alignment: .leading)
             }
-            ForEach(recap.months) { month in
-                Button {
-                    if let song = playable[month.track.id] { play([song]) }
-                } label: {
-                    HStack {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(month.date, format: .dateTime.month(.wide)).font(.headline)
-                            Text([month.track.song.title, month.track.song.artist].compactMap { $0 }.joined(separator: " · ")).font(.subheadline)
-                            if let artist = month.artist { Text(String(localized: "Исполнитель месяца") + " · " + artist).font(.footnote).foregroundStyle(Theme.secondary) }
-                        }
-                        Spacer()
-                        Text(month.count, format: .number).monospacedDigit().accessibilityLabel(String(localized: "Прослушивания") + " " + String(month.count))
-                        if playable[month.track.id] != nil { Image(systemName: "play.fill").foregroundStyle(Theme.accent) }
-                    }.padding(.vertical, 8).contentShape(Rectangle())
-                }.buttonStyle(.plain).disabled(playable[month.track.id] == nil)
-                Divider()
-            }
-            Button { page = 2 } label: { Label(String(localized: "Плейлист года"), systemImage: "arrow.right") }
-                .accessibilityIdentifier("recap.playlist")
         }
     }
 
@@ -495,47 +643,99 @@ private struct ListeningYearView: View {
         let songs = recap.tracks.compactMap { resolved[$0.id] }
         let toPlay = recap.tracks.compactMap { playable[$0.id] }
         let title = String(localized: "Мой") + " " + String(year)
-        return LazyVStack(alignment: .leading, spacing: 14) {
-            Text(title).font(.title2.bold())
+        return LazyVStack(alignment: .leading, spacing: 12) {
+            let coverIDs = recap.tracks.compactMap(\.song.coverArt).reduce(into: [String]()) { ids, id in
+                if ids.count < 3, !ids.contains(id) { ids.append(id) }
+            }
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 8) {
+                    YearChapterLabel(number: 3, title: String(localized: "Плейлист года"))
+                    Text(title).font(.largeTitle.weight(.black)).foregroundStyle(.white)
+                }
+                Spacer(minLength: 0)
+                if !coverIDs.isEmpty, !typeSize.isAccessibilitySize {
+                    ZStack {
+                        ForEach(Array(coverIDs.reversed().enumerated()), id: \.element) { index, id in
+                            let depth = coverIDs.count - 1 - index
+                            Cover(id: id, size: 62)
+                                .shadow(color: .black.opacity(0.35), radius: 3)
+                                .rotationEffect(.degrees(Double(depth) * 8))
+                                .offset(x: CGFloat(depth) * 9, y: CGFloat(-depth) * 2)
+                        }
+                    }.frame(width: 84).padding(.trailing, 6).accessibilityHidden(true)
+                }
+            }.padding(17).frame(maxWidth: .infinity, minHeight: 116, alignment: .leading)
+                .background { YearSignalField() }.clipShape(RoundedRectangle(cornerRadius: Theme.radius(17)))
             if !songs.isEmpty {
-                Button { play(toPlay) } label: { Label(String(localized: "Слушать"), systemImage: "play.fill").foregroundStyle(Theme.onAccent) }
-                    .buttonStyle(.borderedProminent).disabled(toPlay.isEmpty).accessibilityIdentifier("recap.play")
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 10) { playlistActions(title: title, songs: songs, playable: toPlay) }
+                    VStack(alignment: .leading, spacing: 8) { playlistActions(title: title, songs: songs, playable: toPlay) }
+                }
+            }
+            if let top = recap.tracks.first {
                 Button {
-                    guard snapshotContext == context else { return }
-                    do {
-                        try LocalLibrary.shared.saveYearPlaylist(year: year, name: title, songs: songs, account: library.client?.credentials.account)
-                        saved = true
-                    } catch { message = LibraryStore.message(error) }
-                } label: { Label(saved ? String(localized: "Сохранено") : String(localized: "Сохранить плейлист"), systemImage: saved ? "checkmark" : "text.badge.plus") }
-                    .disabled(saved || loadingServer).accessibilityIdentifier("recap.save")
+                    sharePoster(top, recap: recap)
+                } label: { Label(String(localized: "Поделиться карточкой"), systemImage: "square.and.arrow.up").font(.subheadline.weight(.semibold)).frame(minHeight: 44) }
+                    .disabled(loadingServer).accessibilityIdentifier("recap.share")
             }
             if songs.count < recap.tracks.count {
                 Text(String(localized: "Недоступные треки пропущены при воспроизведении и сохранении.")).font(.footnote).foregroundStyle(Theme.secondary)
             }
-            if let top = recap.tracks.first {
-                Button {
-                    let poster = YearSleeve(year: year, top: top, stats: sleeveStats(recap), artwork: artwork, poster: true)
-                        .frame(width: 360, height: 640).environment(\.locale, .current)
-                    let renderer = ImageRenderer(content: poster)
-                    renderer.scale = 3
-                    if let image = renderer.uiImage { ShareSheet.present([image]) }
-                } label: { Label(String(localized: "Поделиться карточкой"), systemImage: "square.and.arrow.up") }
-                    .disabled(loadingServer).accessibilityIdentifier("recap.share")
-            }
-
             ForEach(Array(recap.tracks.enumerated()), id: \.element.id) { index, track in
                 Button { if let song = playable[track.id] { play([song]) } } label: {
                     HStack(spacing: 12) {
-                        Text(String(index + 1)).font(.subheadline.monospacedDigit()).foregroundStyle(Theme.accent)
-                        VStack(alignment: .leading) {
-                            Text(track.song.title).font(.body)
+                        Text(verbatim: String(format: "%02d", index + 1)).font(Theme.listeningMono(.caption, weight: .semibold))
+                            .fontDesign(nil).foregroundStyle(Theme.accent)
+                        Cover(id: track.song.coverArt, size: 44)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(track.song.title).font(.headline)
                             if let artist = track.song.artist { Text(artist).font(.subheadline).foregroundStyle(Theme.secondary) }
                         }
-                        Spacer()
-                        Text(String(track.count)).monospacedDigit().foregroundStyle(Theme.secondary)
-                    }.padding(.vertical, 5).contentShape(Rectangle())
+                        Spacer(minLength: 0)
+                        Text(track.count, format: .number).font(Theme.listeningMono(.subheadline)).fontDesign(nil).foregroundStyle(Theme.secondary)
+                            .accessibilityLabel(String(localized: "Прослушивания") + " " + String(track.count))
+                    }.padding(.vertical, 4).frame(minHeight: 50).contentShape(Rectangle())
                 }.buttonStyle(.plain).disabled(playable[track.id] == nil)
+                Divider()
             }
+        }
+    }
+
+    @ViewBuilder private func playlistActions(title: String, songs: [Song], playable: [Song]) -> some View {
+        Button { play(playable) } label: {
+            Label(String(localized: "Слушать"), systemImage: "play.fill").font(.headline).foregroundStyle(Theme.onAccent)
+        }.buttonStyle(.borderedProminent).buttonBorderShape(.capsule).controlSize(.large)
+            .disabled(playable.isEmpty).accessibilityIdentifier("recap.play")
+        Button {
+            guard snapshotContext == context else { return }
+            do {
+                try LocalLibrary.shared.saveYearPlaylist(year: year, name: title, songs: songs, account: library.client?.credentials.account)
+                saved = true
+            } catch { message = LibraryStore.message(error) }
+        } label: {
+            Label(saved ? String(localized: "Сохранено") : String(localized: "Сохранить плейлист"), systemImage: saved ? "checkmark" : "text.badge.plus")
+                .font(.subheadline.weight(.semibold))
+        }.buttonStyle(.bordered).buttonBorderShape(.capsule).controlSize(.large)
+            .disabled(saved || loadingServer).accessibilityIdentifier("recap.save")
+    }
+
+    private func sharePoster(_ top: ListeningYear.Track, recap: ListeningYear) {
+        let poster = YearPoster(year: year, top: top, stats: sleeveStats(recap), artwork: artwork)
+            .frame(width: 360, height: 640).environment(\.locale, .current)
+            .environment(\.dynamicTypeSize, .large)
+        let renderer = ImageRenderer(content: poster)
+        renderer.scale = 3
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("Nocturne-Share-" + UUID().uuidString, isDirectory: true)
+        do {
+            guard let data = renderer.uiImage?.pngData() else { throw CocoaError(.fileWriteUnknown) }
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+            let file = folder.appendingPathComponent("Nocturne-" + String(year) + ".png")
+            try data.write(to: file, options: .atomic)
+            // Файл должен оставаться доступен расширению, пока системное меню завершает передачу.
+            ShareSheet.present([file]) { try? FileManager.default.removeItem(at: folder) }
+        } catch {
+            try? FileManager.default.removeItem(at: folder)
+            message = LibraryStore.message(error)
         }
     }
 
@@ -553,49 +753,141 @@ private struct ListeningYearView: View {
     }
 }
 
-private struct YearSleeve: View {
+private struct YearTrackPanel: View {
+    let year: Int
+    let top: ListeningYear.Track
+    let artwork: UIImage?
+    let wide: Bool
+    let canPlay: Bool
+    let canShare: Bool
+    let play: () -> Void
+    let share: () -> Void
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @ScaledMetric(relativeTo: .largeTitle) private var yearSize: CGFloat = 66
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 6) {
+                YearChapterLabel(number: 1, title: String(localized: "Трек года"))
+                Text(verbatim: String(year)).font(.system(size: min(yearSize, 88), weight: .black)).tracking(-4)
+                    .foregroundStyle(.white)
+            }.padding(19).frame(maxWidth: .infinity, minHeight: 152, alignment: .topLeading)
+                .background { YearSignalField() }
+            VStack(alignment: .leading, spacing: 14) {
+                let infoLayout = typeSize.isAccessibilitySize
+                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: 13))
+                    : AnyLayout(HStackLayout(alignment: .center, spacing: 13))
+                infoLayout {
+                    if let artwork { YearAlbumThumb(artwork: artwork, side: wide ? 118 : 90) }
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(top.song.title).font(.title.weight(.heavy)).foregroundStyle(.white)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if let artist = top.song.artist, !artist.isEmpty {
+                            Text(artist).font(.headline).foregroundStyle(YearInk.muted)
+                        }
+                    }
+                }
+                HStack(spacing: 10) {
+                    if canPlay {
+                        Button(action: play) {
+                            Label(String(localized: "Слушать трек года"), systemImage: "play.fill")
+                                .font(.subheadline.weight(.bold)).foregroundStyle(YearInk.paper)
+                                .padding(.horizontal, 15).padding(.vertical, 9).frame(minHeight: 44)
+                                .background(.white, in: Capsule())
+                        }.buttonStyle(.plain).accessibilityIdentifier("recap.playTop")
+                    }
+                    Button(action: share) {
+                        Image(systemName: "square.and.arrow.up").font(.body.weight(.semibold))
+                            .frame(width: 44, height: 44).foregroundStyle(.white)
+                            .overlay { Circle().strokeBorder(YearInk.lilac.opacity(0.55)) }
+                    }.buttonStyle(.plain).disabled(!canShare)
+                        .accessibilityLabel(String(localized: "Поделиться карточкой")).accessibilityIdentifier("recap.share")
+                }
+            }.padding(18)
+        }.frame(maxWidth: .infinity, alignment: .leading).background(YearInk.panel)
+            .clipShape(RoundedRectangle(cornerRadius: Theme.radius(18)))
+    }
+}
+
+private struct YearAlbumThumb: View {
+    let artwork: UIImage
+    let side: CGFloat
+
+    var body: some View {
+        Image(uiImage: artwork).resizable().scaledToFill().frame(width: side, height: side)
+            .clipShape(RoundedRectangle(cornerRadius: 6)).accessibilityHidden(true)
+    }
+}
+
+private struct YearRhythm: View {
+    let months: [ListeningYear.Month]
+    let peak: ListeningYear.Month
+    @Environment(\.locale) private var locale
+
+    var body: some View {
+        let calendar = Self.monthCalendar(locale)
+        let values = Dictionary(uniqueKeysWithValues: months.map { (calendar.component(.month, from: $0.date), $0.count) })
+        let labels = calendar.veryShortStandaloneMonthSymbols
+        let peakNumber = calendar.component(.month, from: peak.date)
+        HStack(alignment: .bottom, spacing: 4) {
+            ForEach(1...12, id: \.self) { month in
+                let value = values[month] ?? 0
+                VStack(spacing: 5) {
+                    Capsule().fill(month == peakNumber ? .white : (value > 0 ? YearInk.lilac : .white.opacity(0.32)))
+                        .frame(maxWidth: .infinity)
+                        .frame(height: value == 0 ? 2 : max(5, 65 * CGFloat(value) / CGFloat(peak.count)))
+                    Text(labels[month - 1].uppercased()).font(.caption2.weight(.semibold)).lineLimit(1)
+                        .foregroundStyle(YearInk.muted)
+                }
+            }
+        }.accessibilityHidden(true)
+    }
+
+    private static func monthCalendar(_ locale: Locale) -> Calendar {
+        var calendar = ListeningYear.calendar()
+        calendar.locale = locale
+        return calendar
+    }
+}
+
+private struct YearPoster: View {
     let year: Int
     let top: ListeningYear.Track
     let stats: String
     let artwork: UIImage?
-    var poster = false
-    private let accent = Color(red: 0.67, green: 0.71, blue: 1)
 
     var body: some View {
-        ZStack(alignment: .leading) {
-            Color(red: 0.043, green: 0.048, blue: 0.075)
-            Canvas { graphics, size in
-                let diameter = max(size.width * 1.18, size.height * 0.79)
-                let rect = CGRect(x: size.width * (poster ? 0.38 : 0.28), y: size.height * (poster ? 0.10 : -0.07), width: diameter, height: diameter)
-                let grad = Gradient(colors: [.white.opacity(0.12), .black, accent.opacity(0.45), .black, .white.opacity(0.11), .black])
-                graphics.fill(Path(ellipseIn: rect), with: .conicGradient(grad, center: CGPoint(x: rect.midX, y: rect.midY)))
-                for ring in 0..<62 {
-                    let edge = CGFloat(ring) * diameter / 200
-                    graphics.stroke(Path(ellipseIn: rect.insetBy(dx: edge, dy: edge)), with: .color(.white.opacity(0.18)), lineWidth: 0.55)
-                }
-                let label = rect.insetBy(dx: diameter * 0.33, dy: diameter * 0.33)
-                graphics.fill(Path(ellipseIn: label), with: .color(accent))
-                if let artwork {
-                    graphics.drawLayer { layer in
-                        layer.clip(to: Path(ellipseIn: label.insetBy(dx: 2, dy: 2)))
-                        let side = max(1, min(artwork.size.width, artwork.size.height))
-                        let width = label.width * artwork.size.width / side, height = label.height * artwork.size.height / side
-                        layer.draw(Image(uiImage: artwork), in: CGRect(x: label.midX - width / 2, y: label.midY - height / 2, width: width, height: height))
+        ZStack {
+            YearInk.paper
+            VStack(alignment: .leading, spacing: 0) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(verbatim: "NOCTURNE PLAYER").font(Theme.listeningMono(.caption, weight: .semibold)).fontDesign(nil)
+                        .tracking(1).foregroundStyle(YearInk.lilac)
+                    Spacer()
+                    Text(String(localized: "Мой год в музыке")).font(.system(size: 23, weight: .bold)).foregroundStyle(.white)
+                    HStack(alignment: .bottom, spacing: 8) {
+                        Text(verbatim: String(year)).font(.system(size: 78, weight: .black)).tracking(-5).foregroundStyle(.white)
+                        Spacer(minLength: 0)
+                        if let artwork {
+                            YearAlbumThumb(artwork: artwork, side: 95)
+                                .rotationEffect(.degrees(-5)).shadow(color: .black.opacity(0.38), radius: 5)
+                        }
                     }
-                }
-                graphics.fill(Path(ellipseIn: rect.insetBy(dx: diameter * 0.484, dy: diameter * 0.484)), with: .color(.black))
-            }.accessibilityHidden(true)
-            LinearGradient(colors: [.black.opacity(0.57), .clear], startPoint: .leading, endPoint: .trailing)
-            VStack(alignment: .leading, spacing: poster ? 12 : 5) {
-                if poster { Text(verbatim: "Nocturne Player").font(.system(size: 17, weight: .semibold, design: .monospaced)) }
-                Text(String(localized: "Мой год в музыке")).font(.system(size: poster ? 34 : 19, weight: .bold)).foregroundStyle(.white)
-                Text(verbatim: String(year)).font(.system(size: poster ? 60 : 38, weight: .bold, design: .monospaced)).foregroundStyle(accent)
-                Spacer(minLength: 10)
-                Text(String(localized: "Трек года")).font(.subheadline).foregroundStyle(accent)
-                Text(top.song.title).font(poster ? .largeTitle.bold() : .title2.bold()).lineLimit(poster ? 4 : 2).minimumScaleFactor(0.8)
-                if let artist = top.song.artist { Text(artist).font(.headline).lineLimit(2) }
-                if poster { Divider().overlay(accent).padding(.vertical, 6); Text(stats).font(.subheadline.monospaced()) }
-            }.padding(poster ? 24 : 16).foregroundStyle(.white).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-        }.clipShape(RoundedRectangle(cornerRadius: poster ? 0 : 12))
+                }.padding(24).frame(maxWidth: .infinity, alignment: .leading).frame(height: 275)
+                    .background { YearSignalField() }
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(String(localized: "Трек года")).font(Theme.listeningMono(.subheadline, weight: .semibold))
+                        .fontDesign(nil).foregroundStyle(YearInk.lilac)
+                    Text(top.song.title).font(.system(size: 39, weight: .black)).tracking(-1.3).lineLimit(3).minimumScaleFactor(0.65)
+                    if let artist = top.song.artist, !artist.isEmpty {
+                        Text(artist).font(.system(size: 19, weight: .medium)).foregroundStyle(YearInk.muted).lineLimit(2).minimumScaleFactor(0.8)
+                    }
+                    Spacer(minLength: 4)
+                    Rectangle().fill(YearInk.lilac.opacity(0.45)).frame(height: 1)
+                    Text(stats).font(Theme.listeningMono(.subheadline, weight: .semibold)).fontDesign(nil)
+                        .foregroundStyle(YearInk.lilac).lineSpacing(3)
+                }.padding(24).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            }.foregroundStyle(.white)
+        }.clipped()
     }
 }

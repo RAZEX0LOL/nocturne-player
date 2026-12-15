@@ -1,22 +1,13 @@
 package app.nocturne.music
 
-import android.content.ClipData
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.graphics.Bitmap
-import android.graphics.Canvas as BitmapCanvas
-import android.graphics.Paint
-import android.graphics.Typeface
 import android.os.SystemClock
-import android.text.TextPaint
-import android.text.TextUtils
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -24,33 +15,22 @@ import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import androidx.core.content.FileProvider
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import app.nocturne.core.*
-import java.io.File
 import java.time.Duration
 import java.time.Instant
 import java.time.ZoneOffset
-import java.time.Month
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
-import java.time.format.TextStyle
 import kotlinx.coroutines.*
 
 internal val LocalRecapYear = compositionLocalOf<Int?> { null }
@@ -150,20 +130,8 @@ private enum class SeasonPage { idle, checking, open, outsideSeason, offline }
 }
 
 @Composable internal fun RecapEntry(tag: String = "recap_entry") {
-    if (LocalRecapYear.current == null) return
-    val open = LocalOpenRecap.current
-    val tint = MaterialTheme.colorScheme.primary
-    Row(Modifier.fillMaxWidth().clip(rounded(16))
-        .background(Brush.horizontalGradient(listOf(LocalPalette.current.raised, Surface)))
-        .testTag(tag).clickable(onClick = open).padding(16.dp),
-        horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
-        Icon(Icons.Rounded.Album, null, Modifier.size(38.dp), tint = tint)
-        Column(Modifier.weight(1f)) {
-            Text(tr("Мой год в музыке"), style = MaterialTheme.typography.titleLarge, fontFamily = ListeningMono)
-            Text(tr("Треки и исполнители года"), color = Muted)
-        }
-        Icon(Icons.Rounded.ChevronRight, null, tint = tint)
-    }
+    val year = LocalRecapYear.current ?: return
+    RecapInvitation(year, LocalOpenRecap.current, Modifier.testTag(tag))
 }
 
 private data class RecapViewData(
@@ -223,127 +191,79 @@ private suspend fun recapData(vm: MusicViewModel, journal: RecapJournal, year: I
         completed = revision
     }
     Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-        SystemBarIcons()
-        Surface(Modifier.fillMaxSize().testTag("recap_root"), color = Background) {
-            Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(horizontal = 16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                Row(Modifier.widthIn(max = 680.dp).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = close) { Icon(Icons.AutoMirrored.Rounded.ArrowBack,tr("Назад")) }
-                    Text(tr("Мой год в музыке"),Modifier.weight(1f),fontFamily = ListeningMono,style = MaterialTheme.typography.titleLarge)
-                }
-                key(year,page) {
-                    Column(Modifier.widthIn(max = 680.dp).fillMaxWidth().verticalScroll(rememberScrollState()).padding(vertical = 8.dp),
+        SystemBarIcons(dark = true)
+        Surface(Modifier.fillMaxSize().testTag("recap_root"), color = RecapInk, contentColor = Color.White) {
+            Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(horizontal = 16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally) {
+                val width = Modifier.widthIn(max = 780.dp).fillMaxWidth()
+                RecapToolbar(year, year > (if (api == null) firstYear else 1970), year < seasonYear, close,
+                    previous = { year-- }, next = { year++ }, modifier = width)
+                val view = data
+                val report = view?.report
+                val top = report?.tracks?.firstOrNull()
+                val song = top?.let { view.songs[it.id] }
+                val artwork = rememberRecapCover(song?.coverArt, vm)
+                key(year, page) {
+                    Column(width.verticalScroll(rememberScrollState()).padding(bottom = 24.dp),
                         verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            IconButton({ year-- },enabled = year > if (api == null) firstYear else 1970) { Icon(Icons.Rounded.ChevronLeft,tr("Предыдущий год")) }
-                            Text(year.toString(),fontFamily = ListeningMono,style = MaterialTheme.typography.headlineMedium)
-                            IconButton({ year++ },enabled = year < seasonYear) { Icon(Icons.Rounded.ChevronRight,tr("Следующий год")) }
-                        }
-                        if (api != null) {
-                            Text(tr(if (data?.imported == true) "На устройстве и в Navidrome" else "По истории на этом устройстве"),color = Muted)
-                            OutlinedButton(onClick = { if (request == completed) { request++; saved = false } }, enabled = !loading && !vm.offline, modifier = Modifier.testTag("recap_sync")) {
-                                Text(tr(if (data?.imported == true) "Обновить историю Navidrome" else "Добавить историю Navidrome"))
-                            }
-                        } else Text(tr("По истории на этом устройстве"),color = Muted)
-                        if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
-                        if (failure) Text(tr("Не удалось прочитать историю. Для истории сервера нужен Navidrome 0.64 или новее."),color = Muted)
-                        val view = data
-                        if (view != null) {
-                            val report = view.report
+                        if (report?.first != null) RecapChapters(page) { page = it }
+                        if (loading) LinearProgressIndicator(Modifier.fillMaxWidth(), color = RecapAccent, trackColor = RecapRaised)
+                        if (view != null && report != null) {
                             if (report.first == null) {
-                                Text(tr("Пока нет прослушиваний за этот год"), style = MaterialTheme.typography.titleLarge)
-                                Text(tr("Слушай музыку в Nocturne. Итоги начнут появляться здесь."),color = Muted)
+                                RecapEmpty(year)
                             } else {
-                                val format = DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withLocale(appLocale())
-                                Text(listOfNotNull(report.first,report.last).distinct().joinToString(" – ") { it.format(format) },color = Muted)
-                                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    listOf("Трек года","По месяцам","Плейлист").forEachIndexed { index, label ->
-                                        FilterChip(selected = page == index,onClick = { page = index },label = { Text(tr(label)) }, modifier = Modifier.testTag("recap_page_$index"))
-                                    }
-                                }
-                                val top = report.tracks.firstOrNull()
-                                val song = top?.let { view.songs[it.id] }
-                                val savedTracks = report.tracks.mapNotNull { view.songs[it.id] }.filter { !isLocalId(it.id) || vm.isPlayable(it) }
+                                val savedTracks = report.tracks.mapNotNull { view.songs[it.id] }
+                                    .filter { !isLocalId(it.id) || vm.isPlayable(it) }
                                 val available = savedTracks.filter(vm::isPlayable)
+                                val playTop = song?.takeIf(vm::isPlayable)?.let { track -> { vm.play(listOf(track)) } }
                                 when (page) {
-                                    0 -> {
-                                        if (top != null) {
-                                            Row(horizontalArrangement = Arrangement.spacedBy(14.dp),verticalAlignment = Alignment.CenterVertically) {
-                                                Box(Modifier.size(108.dp), contentAlignment = Alignment.Center) {
-                                                    Canvas(Modifier.fillMaxSize()) {
-                                                        drawCircle(Color(0xFF15161C))
-                                                        for (i in 10..21) drawCircle(Color(0xFF4A4D60), size.minDimension * i / 44f, style = Stroke(1.dp.toPx()))
-                                                    }
-                                                    if (song?.coverArt != null) Cover(song.coverArt,vm.client,Modifier.size(46.dp).clip(CircleShape))
-                                                    else Icon(Icons.Rounded.Album,null,Modifier.size(44.dp),tint = MaterialTheme.colorScheme.primary)
-                                                }
-                                                Column(Modifier.weight(1f)) {
-                                                    Text(song?.title ?: tr("Трек недоступен"),Modifier.semantics { heading() },style = MaterialTheme.typography.headlineSmall)
-                                                    song?.let { Text(tr(it.artist),color = Muted) }
-                                                    Text(tr("Прослушиваний: {n}","n" to top.count))
-                                                }
-                                            }
-                                            if (song != null && vm.isPlayable(song)) Button({ vm.play(listOf(song)) }) { Text(tr("Слушать")) }
-                                        } else Text(tr("Трек появится после половины записи или четырёх минут воспроизведения."))
-                                        Text(tr("Дней с музыкой: {n}","n" to report.days))
-                                        if (report.measuredMillis > 0) Text(tr("Минут на этом устройстве: {n}","n" to listenMinutes(report.measuredMillis)))
-                                        if (report.artist != null) Text(tr("Исполнитель года: {artist}","artist" to report.artist))
-                                    }
-                                    1 -> {
-                                        if (report.months.isEmpty()) Text(tr("Месяцы появятся после первого засчитанного трека."))
-                                        report.months.maxWithOrNull(compareBy<RecapMonth> { it.count }.thenBy { it.number })?.let { month ->
-                                            Text(tr("Самый активный месяц: {month}", "month" to Month.of(month.number).getDisplayName(TextStyle.FULL_STANDALONE,appLocale())),
-                                                style = MaterialTheme.typography.titleMedium)
-                                        }
-                                        for (month in report.months) {
-                                            val item = view.songs[month.leader.id]
-                                            Row(Modifier.fillMaxWidth().clip(rounded(12)).background(Surface)
-                                                .clickable(enabled = item != null && vm.isPlayable(item)) { item?.let { vm.play(listOf(it)) } }.padding(14.dp),
-                                                verticalAlignment = Alignment.CenterVertically) {
-                                                Column(Modifier.weight(1f)) {
-                                                    Text(Month.of(month.number).getDisplayName(TextStyle.FULL_STANDALONE,appLocale()), fontFamily = ListeningMono)
-                                                    Text(item?.title ?: tr("Трек недоступен"), color = Muted)
-                                                }
-                                                Text(month.count.toString())
-                                                if (item != null && vm.isPlayable(item)) Icon(Icons.Rounded.PlayArrow,tr("Слушать"))
-                                            }
-                                        }
-                                    }
+                                    0 -> RecapTrackChapter(report, song, artwork, playTop)
+                                    1 -> RecapMonthsChapter(report, view.songs, vm::isPlayable) { vm.play(listOf(it)) }
                                     2 -> {
-                                        Text(tr("Мой {year}","year" to year),fontFamily = ListeningMono,style = MaterialTheme.typography.headlineSmall)
-                                        if (available.isNotEmpty()) {
-                                            Button({ vm.play(available) },modifier = Modifier.testTag("recap_play")) { Text(tr("Слушать")) }
+                                        val covers = report.tracks.mapNotNull { view.songs[it.id]?.coverArt }
+                                            .distinct().filter { it != song?.coverArt }.take(2)
+                                        val sleeves = listOfNotNull(artwork) + covers.mapNotNull { id ->
+                                            key(id) { rememberRecapCover(id, vm) }
                                         }
-                                        if (savedTracks.isNotEmpty()) {
-                                            OutlinedButton({
-                                                if (canExport(view)) { vm.saveRecap(year,savedTracks); saved = true }
-                                            }, enabled = canExport(view), modifier = Modifier.testTag("recap_save")) {
-                                                Text(tr(if (saved) "Плейлист сохранён на устройстве" else "Сохранить плейлист"))
-                                            }
-                                        }
-                                        if (report.tracks.isEmpty()) Text(tr("В плейлисте появятся твои самые прослушиваемые треки."))
-                                        for ((index, ranked) in report.tracks.take(previewSize).withIndex()) {
-                                            val track = view.songs[ranked.id]
-                                            Row(Modifier.fillMaxWidth().clickable(enabled = track != null && vm.isPlayable(track)) {
-                                                track?.let { vm.play(available,available.indexOf(it).coerceAtLeast(0)) }
-                                            }.padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                                Text((index + 1).toString(),color = Muted)
-                                                Text(track?.title ?: tr("Трек недоступен"),Modifier.weight(1f))
-                                                Text(ranked.count.toString())
-                                            }
-                                        }
-                                        if (report.tracks.size > previewSize) TextButton({ previewSize += 50 }) { Text(tr("Показать ещё")) }
+                                        RecapPlaylistChapter(report, view.songs, sleeves, savedTracks.isNotEmpty(),
+                                            available.isNotEmpty(), canExport(view), saved, previewSize,
+                                            play = { vm.play(available) }, save = {
+                                                if (canExport(view)) { vm.saveRecap(year, savedTracks); saved = true }
+                                            }, playable = vm::isPlayable, startAt = { track ->
+                                                vm.play(available, available.indexOf(track).coerceAtLeast(0))
+                                            }, more = { previewSize += 50 })
                                     }
                                 }
                                 if (top != null) {
-                                    HorizontalDivider(color = LocalPalette.current.line)
-                                    OutlinedButton({ if (canExport(view)) scope.launch {
-                                        try { shareRecap(context,report,song,view.imported); shareError = false }
+                                    OutlinedButton(onClick = { if (canExport(view)) scope.launch {
+                                        try { shareRecap(context, report, song, artwork, view.imported); shareError = false }
                                         catch (cancelled: CancellationException) { throw cancelled }
                                         catch (_: Exception) { shareError = true }
-                                    } }, enabled = canExport(view), modifier = Modifier.testTag("recap_share")) { Text(tr("Поделиться карточкой")) }
-                                    if (shareError) Text(tr("Не удалось создать карточку."), color = Muted)
+                                    } }, enabled = canExport(view), modifier = Modifier.fillMaxWidth().testTag("recap_share"),
+                                        colors = ButtonDefaults.outlinedButtonColors(contentColor = RecapAccent)) {
+                                        Icon(Icons.Rounded.Share, null, Modifier.size(18.dp))
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(tr("Поделиться карточкой"))
+                                    }
+                                    if (shareError) Text(tr("Не удалось создать карточку."), color = RecapMuted)
                                 }
                             }
+                        }
+                        HorizontalDivider(color = RecapLine)
+                        val source = tr(if (view?.imported == true) "На устройстве и в Navidrome" else "По истории на этом устройстве")
+                        Text(source, color = RecapMuted, style = MaterialTheme.typography.bodyMedium)
+                        if (api != null) {
+                            OutlinedButton(onClick = { if (request == completed) { request++; saved = false } },
+                                enabled = !loading && !vm.offline, modifier = Modifier.testTag("recap_sync"),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = RecapAccent)) {
+                                Text(tr(if (view?.imported == true) "Обновить историю Navidrome" else "Добавить историю Navidrome"))
+                            }
+                        }
+                        if (failure) Text(tr("Не удалось прочитать историю. Для истории сервера нужен Navidrome 0.64 или новее."), color = RecapMuted)
+                        if (report?.first != null) {
+                            val format = DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withLocale(appLocale())
+                            val range = listOfNotNull(report.first, report.last).distinct().joinToString(" – ") { it.format(format) }
+                            Text(range, color = RecapMuted, fontFamily = ListeningMono, style = MaterialTheme.typography.labelMedium)
                         }
                     }
                 }
@@ -352,64 +272,4 @@ private suspend fun recapData(vm: MusicViewModel, journal: RecapJournal, year: I
     }
 }
 
-private fun listenMinutes(millis: Long) = if (millis < 60_000) "<1" else (millis / 60_000).toString()
-
-private suspend fun shareRecap(context: Context, report: YearRecap, song: Song?, includesServer: Boolean) {
-    val folder = File(context.cacheDir,"year-in-music")
-    val title = tr("Мой год в музыке")
-    val track = song?.title ?: tr("Трек недоступен")
-    val artist = song?.let { tr(it.artist) }.orEmpty()
-    val stats = tr("Прослушиваний: {n}","n" to report.plays) + "   ·   " + tr("Дней с музыкой: {n}", "n" to report.days)
-    val format = DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withLocale(appLocale())
-    val dates = listOfNotNull(report.first, report.last).distinct().joinToString(" – ") { it.format(format) }
-    val source = tr(if (includesServer) "На устройстве и в Navidrome" else "По истории на этом устройстве")
-    val time = if (report.measuredMillis > 0) tr("Минут на этом устройстве: {n}","n" to listenMinutes(report.measuredMillis)) else null
-    val artists = report.artists?.let { tr("Исполнителей: {n}","n" to it) }
-    val art = withContext(Dispatchers.IO) {
-        folder.mkdirs()
-        folder.listFiles()?.filter { it.lastModified() < System.currentTimeMillis() - 86_400_000 }?.forEach { it.delete() }
-        val bitmap = Bitmap.createBitmap(1080,1920,Bitmap.Config.ARGB_8888)
-        try {
-            val canvas = BitmapCanvas(bitmap)
-            canvas.drawColor(0xFF101218.toInt())
-            val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-            paint.style = Paint.Style.STROKE
-            for (r in 180..760 step 9) {
-                paint.color = if (r % 27 == 0) 0xFF424B63.toInt() else 0xFF292E3A.toInt()
-                paint.strokeWidth = 2f
-                canvas.drawCircle(1040f,800f,r.toFloat(),paint)
-            }
-            paint.style = Paint.Style.FILL; paint.color = 0xFF96A6FF.toInt()
-            canvas.drawCircle(1040f,800f,174f,paint)
-            fun line(value: String,y: Float,size: Float,color: Int,mono: Boolean = false) {
-                val text = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-                    this.color = color; textSize = size
-                    typeface = if (mono) Typeface.MONOSPACE else Typeface.create(Typeface.SANS_SERIF,Typeface.BOLD)
-                }
-                val fitted = TextUtils.ellipsize(value,text,948f,TextUtils.TruncateAt.END).toString()
-                canvas.drawText(fitted,66f,y,text)
-            }
-            val white = android.graphics.Color.WHITE
-            val indigo = 0xFFAFBBFF.toInt()
-            line("Nocturne Player",125f,49f,white,true)
-            line(title,290f,90f,white)
-            line(report.year.toString(),449f,142f,indigo,true)
-            line(tr("Трек года"),1380f,52f,indigo,true)
-            line(track,1512f,94f,white)
-            line(artist,1614f,56f,white)
-            line(stats,1710f,38f,indigo,true)
-            line(listOfNotNull(time,artists).joinToString("   ·   "),1774f,36f,white,true)
-            line(dates,1833f,32f,white,true)
-            line(source,1885f,30f,indigo,true)
-            val temp = File.createTempFile("Nocturne-${report.year}-", ".part", folder)
-            try {
-                temp.outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
-                File(folder, temp.nameWithoutExtension + ".png").also { check(temp.renameTo(it)) }
-            } finally { temp.delete() }
-        } finally { bitmap.recycle() }
-    }
-    val uri = FileProvider.getUriForFile(context,context.packageName + ".recap",art)
-    val share = Intent(Intent.ACTION_SEND).setType("image/png").putExtra(Intent.EXTRA_STREAM,uri)
-        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION).apply { clipData = ClipData.newRawUri("Nocturne",uri) }
-    context.startActivity(Intent.createChooser(share,tr("Поделиться карточкой")))
-}
+internal fun listenMinutes(millis: Long) = if (millis < 60_000) "<1" else (millis / 60_000).toString()
