@@ -2,6 +2,35 @@
   "$comment": "Что нового в каждой версии. Пишется при выпуске: без записи скрипты выпуска версию не опубликуют. Версия = 1.1.<число коммитов>, как номер сборки. kind: new | better | fix. platforms: mac, windows, linux, android, ios; у пункта — если он не для всех платформ версии.",
   "releases": [
     {
+      "version": "1.1.144",
+      "date": "2026-12-15",
+      "platforms": ["ios", "mac", "windows", "linux", "android"],
+      "summary": "Мой год в музыке",
+      "summary_en": "My year in music",
+      "changes": [
+        {
+          "kind": "new",
+          "text": "В декабре открой «Мой год в музыке» в «Обзоре». Послушай свой трек года, посмотри, какие песни ты чаще включал в каждом месяце, и сколько времени слушал музыку на этом устройстве.",
+          "text_en": "In December, open “My year in music” on Home. Play your top track, revisit your favourite songs for each month and see how much time you spent listening on this device."
+        },
+        {
+          "kind": "new",
+          "text": "Сохрани любимые треки года в плейлист или поделись карточкой с итогами. Плейлист останется в медиатеке после Нового года.",
+          "text_en": "Save your most-played tracks as a playlist or share a picture of your year. The playlist stays in your library after the new year."
+        },
+        {
+          "kind": "new",
+          "text": "Для итогов достаточно истории на устройстве. Если ты слушал музыку с других устройств через Navidrome 0.64 или новее, можно добавить историю из своего аккаунта. Итоги рассчитываются на устройстве.",
+          "text_en": "Your on-device history is enough to build your recap. If you also listened on other devices using Navidrome 0.64 or later, you can include plays from your account. The player builds the recap on your device."
+        },
+        {
+          "kind": "new",
+          "text": "Итоги открыты с 1 по 31 декабря по UTC. При первом открытии нужен интернет для проверки даты. После проверки итоги доступны офлайн до суток в текущем сеансе, пока длится декабрь.",
+          "text_en": "Your recap opens from 1 to 31 December UTC. The first time you open it, the player needs internet access to check the date. You can then revisit it offline for up to 24 hours in the same session, until December ends."
+        }
+      ]
+    },
+    {
       "version": "1.1.142",
       "date": "2026-12-08",
       "platforms": ["ios", "mac", "windows", "linux", "android"],
