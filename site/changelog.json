@@ -2,6 +2,30 @@
   "$comment": "Что нового в каждой версии. Пишется при выпуске: без записи скрипты выпуска версию не опубликуют. Версия = 1.1.<число коммитов>, как номер сборки. kind: new | better | fix. platforms: mac, windows, linux, android, ios; у пункта — если он не для всех платформ версии.",
   "releases": [
     {
+      "version": "1.1.146",
+      "date": "2026-12-15",
+      "platforms": ["ios", "mac", "windows", "linux", "android"],
+      "summary": "Новая обложка твоего года в музыке",
+      "summary_en": "A new cover for your year in music",
+      "changes": [
+        {
+          "kind": "better",
+          "text": "В декабре открой «Мой год в музыке» в «Обзоре». На первой странице тебя встретят трек года и его обложка. Здесь же можно включить песню.",
+          "text_en": "In December, open “My year in music” on Home. Your top track and its album art take centre stage. Press play to hear it again."
+        },
+        {
+          "kind": "better",
+          "text": "На графике видно, в каком месяце ты слушал музыку чаще всего. Ниже или рядом можно найти любимую песню каждого месяца и включить её.",
+          "text_en": "See your busiest listening month on the chart, then pick any month to play its top song."
+        },
+        {
+          "kind": "better",
+          "text": "Плейлист года получил обложку из любимых альбомов. Кнопка «Поделиться» сохраняет вертикальный постер 1080 × 1920 с треком года и твоей статистикой.",
+          "text_en": "Your year-end playlist now features artwork from your favourite albums. Use Share to get a 1080 × 1920 portrait poster with your top track and listening stats."
+        }
+      ]
+    },
+    {
       "version": "1.1.144",
       "date": "2026-12-15",
       "platforms": ["ios", "mac", "windows", "linux", "android"],
