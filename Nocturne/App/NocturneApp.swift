@@ -93,8 +93,13 @@ struct RootView: View {
         .onChange(of: library.starredSongs) { _, songs in
             if UserDefaults.standard.bool(forKey: DownloadStore.autoFavoritesKey) { downloads.download(songs) }
         }
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)
+            .merge(with: NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange),
+                   NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification))
+            .receive(on: RunLoop.main)) { _ in ListeningYearSeason.shared.refresh() }
         .onChange(of: scenePhase) { _, phase in
             guard phase == .active else { player.save(force: true); return }
+            ListeningYearSeason.shared.refresh()
             Task { await downloads.resumePending() }
             // Maybe the music went on on a computer meanwhile.
             Task { await player.checkRemoteQueue(client: library.client) }

@@ -1,6 +1,120 @@
 {
   "sourceLanguage": "ru",
   "strings": {
+    "Проверяем дату…": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Verifying the date…" } } }
+    },
+    "Итоги откроются в декабре": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Your recap opens in December" } } }
+    },
+    "Итоги доступны с 1 по 31 декабря по UTC.": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Your recap is available from December 1 through 31 (UTC)." } } }
+    },
+    "Подключись к интернету": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Connect to the internet" } } }
+    },
+    "Чтобы открыть итоги, нужно сверить дату с сайтом Nocturne Player.": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "To open your recap, the player needs to check the date with the Nocturne Player website." } } }
+    },
+    "Добавь свои файлы или подключи сервер, чтобы увидеть личные итоги.": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Add your music files or connect a server to see your personal recap." } } }
+    },
+    "Меньше минуты": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Less than a minute" } } }
+    },
+    "У ранних записей есть только время зачёта. При объединении с Navidrome возможны повторы.": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Older entries only record when a play counted. Combining them with Navidrome history may count some plays twice." } } }
+    },
+    "Учитывать историю Navidrome": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Include Navidrome listening history" } } }
+    },
+    "Мой год в музыке": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "My year in music" } } }
+    },
+    "Недоступный трек": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Unavailable track" } } }
+    },
+    "Год": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Year" } } }
+    },
+    "Слушай музыку в Nocturne. Здесь появятся треки, к которым ты возвращаешься.": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Play music in Nocturne to see the tracks you keep coming back to." } } }
+    },
+    "Трек года": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Track of the year" } } }
+    },
+    "Месяцы": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Months" } } }
+    },
+    "Период сохранённой истории": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Recorded listening period" } } }
+    },
+    "Загрузка истории…": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Loading listening history…" } } }
+    },
+    "Добавить историю Navidrome": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Include Navidrome history" } } }
+    },
+    "Обновить историю Navidrome": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Refresh Navidrome history" } } }
+    },
+    "Включена история Navidrome. Время измеряется на этом устройстве.": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Includes Navidrome history. Listening time is measured on this device." } } }
+    },
+    "История сервера доступна в Navidrome 0.64 и новее. Здесь показана сохранённая история.": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Server history requires Navidrome 0.64 or later. Your saved history is shown here." } } }
+    },
+    "Не удалось обновить историю. Сохранённые итоги доступны.": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Couldn’t refresh listening history. You can still view your saved recap." } } }
+    },
+    "Слушать трек года": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Play track of the year" } } }
+    },
+    "Прослушивания трека": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Times played" } } }
+    },
+    "Исполнитель года": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Artist of the year" } } }
+    },
+    "Дней с музыкой": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Listening days" } } }
+    },
+    "Время на этом устройстве": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Time on this device" } } }
+    },
+    "Год по месяцам": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Your year by month" } } }
+    },
+    "Исполнитель месяца": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Artist of the month" } } }
+    },
+    "Плейлист года": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Playlist of the year" } } }
+    },
+    "Мой": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "My" } } }
+    },
+    "Недоступные треки пропущены при воспроизведении и сохранении.": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Unavailable tracks are skipped when you play or save this playlist." } } }
+    },
+    "Поделиться карточкой": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Share recap card" } } }
+    },
+    "Сохранить плейлист": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Save playlist" } } }
+    },
+    "Сохранено": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Saved" } } }
+    },
+    "Плейлист": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Playlist" } } }
+    },
+    "Исполнителей": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Artists" } } }
+    },
+    "Самый активный месяц": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Busiest month" } } }
+    },
     "Подготовка плейлиста…": {
       "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Preparing playlist…" } } }
     },

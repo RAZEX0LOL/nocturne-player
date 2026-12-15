@@ -349,6 +349,7 @@ internal val LocalCoverFiles = staticCompositionLocalOf<Map<String, String>> { e
 }
 
 @Composable private fun HomeScreen(vm: MusicViewModel, openQueue: () -> Unit, openLibrary: (String) -> Unit) {
+    val recapYear = LocalRecapYear.current
     if (vm.onDeviceOnly) {
         DeviceOverview(vm, openQueue, addMusic = { openLibrary("На телефоне") })
         return
@@ -358,6 +359,7 @@ internal val LocalCoverFiles = staticCompositionLocalOf<Map<String, String>> { e
             vm.local.filter { it.id !in vm.webEntries || vm.isDownloaded(it) } + vm.downloaded
         }
         LazyColumn(contentPadding = PaddingValues(24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            if (recapYear != null) item(key = "recap-$recapYear") { RecapEntry() }
             item { OfflineBanner(vm) }
             item { LibraryStatus(vm) }
             item {
@@ -385,6 +387,7 @@ internal val LocalCoverFiles = staticCompositionLocalOf<Map<String, String>> { e
             ?: currentAlbumId?.let { id -> playing?.takeIf { it.album.isNotBlank() }?.let { Album(id, it.album, it.artist, it.coverArt) } }
     val featured = currentAlbum ?: vm.recentlyPlayed ?: vm.albums.firstOrNull()
     LazyColumn(contentPadding = PaddingValues(horizontal = 18.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
+        if (recapYear != null) item(key = "recap-$recapYear") { RecapEntry() }
         featured?.let { album -> item {
             BoxWithConstraints(Modifier.fillMaxWidth()) {
                 if (maxWidth >= 760.dp && playing != null) Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
@@ -474,6 +477,7 @@ internal val LocalCoverFiles = staticCompositionLocalOf<Map<String, String>> { e
         Modifier.fillMaxSize().testTag("device_overview").verticalScroll(rememberScrollState()).padding(18.dp),
         verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {
+        RecapEntry()
         Column(
             Modifier.fillMaxWidth().clip(rounded(20))
                 .background(Brush.verticalGradient(listOf(androidx.compose.ui.graphics.lerp(Surface, accent, .12f), Surface)))
@@ -1614,7 +1618,7 @@ internal fun speedText(value: Float): String = java.text.NumberFormat.getNumberI
     IconButton(onClick = click) { Icon(icon, label, tint = tint, modifier = Modifier.size(27.dp)) }
 }
 
-@Composable private fun Cover(id: String?, client: NavidromeClient?, modifier: Modifier = Modifier) {
+@Composable internal fun Cover(id: String?, client: NavidromeClient?, modifier: Modifier = Modifier) {
     val shape = rounded(12)
     val previewCover = when (id) {
         "demo-0" -> R.drawable.listening_parallels

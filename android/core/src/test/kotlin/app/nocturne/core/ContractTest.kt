@@ -21,6 +21,25 @@ class ContractTest {
         assertEquals(1f, playbackFade(1_000, 4_000, 2f))
     }
 
+    @Test fun yearlyRecapMatchesSharedCalendarAndRankings() {
+        for (c in cases("year-recap.json")) {
+            val plays = c.getValue("events").jsonArray.map {
+                val event = it.jsonObject
+                RemoteRecapPlay(event.getValue("id").jsonPrimitive.long, event.getValue("mediaFileId").jsonPrimitive.content,
+                    event.getValue("submissionTime").jsonPrimitive.long * 1000)
+            }
+            val result = YearRecap.build(c.getValue("year").jsonPrimitive.int, java.time.ZoneId.of(c.getValue("zone").jsonPrimitive.content),
+                "server", emptyList(), plays, emptyMap())
+            val expected = c.getValue("expected").jsonObject
+            assertEquals(expected.getValue("plays").jsonPrimitive.int, result.plays)
+            assertEquals(expected.getValue("days").jsonPrimitive.int, result.days)
+            assertEquals(0L, result.measuredMillis)
+            assertEquals(expected.getValue("rankedIds").jsonArray.map { it.jsonPrimitive.content }, result.tracks.map { it.id })
+            assertEquals(expected.getValue("monthLeaders").jsonObject.mapValues { it.value.jsonPrimitive.content },
+                result.months.associate { it.number.toString() to it.leader.id })
+        }
+    }
+
     private val casesFolder = generateSequence(File(".").absoluteFile) { it.parentFile }
         .map { File(it, "shared/cases") }.first { it.isDirectory }
 

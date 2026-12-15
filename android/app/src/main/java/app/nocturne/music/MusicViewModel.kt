@@ -151,7 +151,12 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
             Artist("local:artist:" + accountHash(name), name, deviceArtistAlbums[name].orEmpty().size, songs.first().coverArt)
         }.sortedBy { it.name.lowercase() }
     }
-    var devicePlaylists by mutableStateOf(deviceCollections.lists()); private set
+    private var collectionRevision by mutableStateOf(0)
+    val recapOwner: String? get() = client?.credentials?.account?.let(::accountHash)
+    val devicePlaylists by androidx.compose.runtime.derivedStateOf {
+        collectionRevision
+        deviceCollections.lists(recapOwner)
+    }
     private var deviceStars by mutableStateOf(deviceCollections.favoriteIds)
     val favoriteSongs by androidx.compose.runtime.derivedStateOf { local.filter { it.id in deviceStars } + starred }
     val allPlaylists get() = devicePlaylists + playlists
@@ -424,7 +429,7 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
                 if (fresh.isEmpty() || queue !== prepared || prepared.current?.song?.id != seed.id) return@launch
                 prepared.append(fresh)
                 // Добавляем в плеер, не пересобирая очередь: играющий трек не прерывается.
-                controller?.addMediaItems(fresh.map { mediaItem(it, api) })
+                controller?.addMediaItems(prepared.items.takeLast(fresh.size).map { mediaItem(it.song, api, recapEntry(prepared,it.id), null) })
                 updatePlayback()
                 saveQueue()
             } finally { extending = false }
@@ -956,7 +961,7 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
         if (isLocalId(playlist.id)) {
             if (songs.any { !isLocalId(it.id) }) return
             deviceCollections.save(playlist.id, playlist.name, deviceCollections.tracks(playlist.id) + songs.map { it.id })
-            devicePlaylists = deviceCollections.lists()
+            collectionRevision++
             if (detail?.id == playlist.id) openPlaylist(playlist)
             notice = tr("Добавлено в «{playlist}»", "playlist" to playlist.name)
             return
@@ -1001,14 +1006,14 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
         if (removed.isEmpty()) return
         val updated = item.songs.filterIndexed { index, _ -> index !in rows }
         deviceCollections.save(item.id, item.title, stored.filterIndexed { index, _ -> index !in removed })
-        devicePlaylists = deviceCollections.lists()
+        collectionRevision++
         detail = item.copy(songs = updated)
     }
 
     fun deleteDevicePlaylist() {
         val item = detail?.takeIf { it.kind == "Плейлист" && isLocalId(it.id) } ?: return
         deviceCollections.remove(item.id)
-        devicePlaylists = deviceCollections.lists()
+        collectionRevision++
         closeDetail()
     }
 
@@ -1017,7 +1022,7 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
         if (onDevice) {
             if (songs.any { !isLocalId(it.id) }) return
             deviceCollections.create(name.trim(), songs.map { it.id })
-            devicePlaylists = deviceCollections.lists()
+            collectionRevision++
             notice = tr("Плейлист «{name}» создан", "name" to name.trim())
             return
         }
@@ -1093,7 +1098,7 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
             try {
                 localLibrary.installPlaylist(item, deviceCollections)
                 reloadOnDisk()
-                devicePlaylists = deviceCollections.lists()
+                collectionRevision++
                 notice = tr("Плейлист сохранён на устройстве")
             } catch (e: CancellationException) { throw e }
             catch (_: Exception) { error = tr("Не удалось сохранить плейлист. Проверь свободное место.") }
@@ -1101,7 +1106,19 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
         }
     }
 
-    private fun visibleDevicePlaylist(id: String) = PlaylistPackage.visibleTracks(deviceCollections.tracks(id),localById)
+    private fun visibleDevicePlaylist(id: String): List<Song> {
+        val catalog = deviceCollections.serverTracks(id, recapOwner).associateBy { it.id } + localById
+        return PlaylistPackage.visibleTracks(deviceCollections.tracks(id), catalog)
+    }
+    fun saveRecap(year: Int, songs: List<Song>) {
+        if (songs.isEmpty()) return
+        val owner = recapOwner.takeIf { songs.any { song -> !isLocalId(song.id) } }
+        if (owner == null && songs.any { !isLocalId(it.id) }) return
+        val title = tr("Мой {year}", "year" to year)
+        deviceCollections.saveRecap(year, title, owner, songs)
+        collectionRevision++
+        notice = tr("Плейлист «{name}» сохранён", "name" to title)
+    }
     private fun exportOrder(id: String) = PlaylistPackage.exportOrder(visibleDevicePlaylist(id),localLibrary::pathOf)
     fun canExportPlaylist(id: String) = exportOrder(id) != null
 
@@ -1190,7 +1207,7 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
                 deviceCollections.forgetTrack(song.id)
                 savedAlbums = deviceCollections.albums()
                 deviceStars = deviceCollections.favoriteIds
-                devicePlaylists = deviceCollections.lists()
+                collectionRevision++
             }
         }
     }
@@ -1443,7 +1460,10 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
     private fun pushQueue(prepared: PlaybackQueue, play: Boolean, keepPosition: Boolean = false, startAtMillis: Long = 0) {
         val api = client
         val player = controller ?: run { error = tr("Аудиосервис ещё подключается. Попробуй через секунду."); return }
-        val items = prepared.items.map { entry -> mediaItem(entry.song, api) }
+        val items = prepared.items.mapIndexed { index, entry ->
+            val resume = listening?.startedAt?.takeIf { (restoringQueue || keepPosition) && index == prepared.position && listening?.songId == entry.song.id }
+            mediaItem(entry.song, api, recapEntry(prepared,entry.id), resume)
+        }
         // Место старта задаём вместе со списком: отдельная перемотка сразу после setMediaItems теряется.
         val position = if (keepPosition) player.currentPosition else startAtMillis
         if (keepPosition) restoringSession = listening?.copy()
@@ -1462,7 +1482,17 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
         prepareOffline()
     }
 
-    private fun mediaItem(song: Song, api: NavidromeClient?): MediaItem {
+    private var recorderQueue: PlaybackQueue? = null
+    private var recorderQueueId = ""
+    private fun recapEntry(queue: PlaybackQueue, id: String): String {
+        if (recorderQueue !== queue) {
+            recorderQueue = queue
+            recorderQueueId = java.util.UUID.randomUUID().toString()
+        }
+        return "$recorderQueueId:$id"
+    }
+
+    private fun mediaItem(song: Song, api: NavidromeClient?, queueEntry: String, resume: Long?): MediaItem {
         val source = sourceOf(song)
         val quality = settings.quality(onWifi)
         val uri = when (source) {
@@ -1472,6 +1502,11 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
             SourceKind.unavailable -> null
         }
         val extras = Bundle().apply {
+            if (!demo && !YearRecap.isRadio(song.id)) {
+                putString("recapOwner", if (isLocalId(song.id)) YearRecap.DEVICE else recapOwner)
+                putString("recapEntry", queueEntry)
+                if (resume != null) putLong("recapResume", resume)
+            }
             putString("coverId", song.coverArt)
             if (source == SourceKind.stream && quality == StreamQuality.original && api != null && !isLocalId(song.id)) {
                 cachedDurationKey(api.credentials.account,song)?.let { putString("durationKey",it) }
@@ -1811,6 +1846,9 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
         val owner = queueOwner ?: return
         if (isLocalId(song.id)) return
         if (listening?.songId != song.id || listening?.account != owner) listening = ListeningSession(owner, song.id, startedAt = startedAt)
+        RecapRecorder.startOf(accountHash(owner), song.id)?.let { time ->
+            listening?.takeIf { !it.submitted && it.startedAt != time }?.let { listening = it.copy(startedAt = time); startedAt = time }
+        }
         val mark = listening?.claim(owner, playback.duration / 1000.0, playback.position / 1000.0) ?: return
         if (!scrobbles.keep(mark)) { listening?.submitted = false; return }
         scrobbled = true

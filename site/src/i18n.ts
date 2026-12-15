@@ -233,16 +233,14 @@ const english: Record<string, string> = {
   // Конфиденциальность и поддержка
   'Конфиденциальность': 'Privacy',
   'Политика конфиденциальности': 'Privacy policy',
-  'Коротко: Nocturne Player не собирает о тебе никаких данных. У приложения нет серверов, аккаунтов, аналитики и рекламы. Музыка и всё, что с ней связано, остаются между твоим устройством и твоим сервером.':
-    'In short: Nocturne Player collects no data about you. The app has no servers, no accounts, no analytics and no ads. Your music and everything around it stays between your device and your server.',
   'Действует с 22 октября 2026 года.': 'In effect since 22 October 2026.',
   'Какие данные мы собираем': 'What data we collect',
-  'Никаких. У Nocturne Player нет собственного сервера, который мог бы что-то получать: разработчик не видит ни твою медиатеку, ни то, что ты слушаешь, ни адрес твоего сервера.':
-    'None. Nocturne Player has no server of its own that could receive anything: the developer sees neither your library, nor what you listen to, nor your server’s address.',
+  'Приложение не отправляет разработчику твою медиатеку, историю прослушиваний или адрес твоего сервера.':
+    'The app does not send your library, listening history or server address to the developer.',
   'Куда приложение обращается': 'Where the app connects',
   'Твой сервер Navidrome': 'Your Navidrome server',
-  '— адрес, логин и пароль вводишь ты. Туда уходят запросы за музыкой, обложками и плейлистами, а также отметки о прослушивании, оценки и очередь. Этим сервером распоряжаешься ты.':
-    '— you enter the address, username and password yourself. It receives requests for music, covers and playlists, plus scrobbles, ratings and the queue. That server is yours to control.',
+  '— ты сам выбираешь сервер и вводишь данные для входа. На этот сервер уходят запросы за музыкой, обложками и плейлистами, а также отметки о прослушивании, оценки и очередь. К этим данным имеет доступ администратор сервера.':
+    '— you choose the server and enter your credentials. It receives requests for music, artwork and playlists, along with playback reports, ratings and your queue. Its administrator has access to this data.',
   '— открытая база текстов песен. Приложение обращается к ней, только если ты включил поиск текстов в настройках. Отправляются название трека, исполнитель и длительность — без сведений о тебе и твоём сервере.':
     '— an open lyrics database. The app contacts it only if you turned lyrics search on in settings. It sends the track title, artist and duration — nothing about you or your server.',
   '— оттуда скачиваются обновления на компьютере и Android. Это обычная загрузка файла, без учётных записей. В App Store обновления приходят через Apple.':
@@ -255,8 +253,8 @@ const english: Record<string, string> = {
   'Пароль от сервера — в системном хранилище устройства: Связке ключей на Apple, Keystore на Android, менеджере учётных данных на Windows. Скачанная музыка, обложки и настройки лежат в папке приложения. Всё это исчезает вместе с приложением при удалении.':
     'The server password lives in the device’s system store: Keychain on Apple, Keystore on Android, Credential Manager on Windows. Downloaded music, covers and settings sit in the app’s folder. All of it goes away with the app when you delete it.',
   'Дети': 'Children',
-  'Приложение не предназначено специально для детей и не собирает данные ни у кого, включая детей.':
-    'The app is not directed at children, and it collects no data from anyone, children included.',
+  'Приложение рассчитано на широкую аудиторию. Оно не запрашивает возраст. Описанные здесь правила одинаковы для всех пользователей.':
+    'The app is for a general audience. It does not ask your age. The practices described here apply to all users.',
   'Изменения': 'Changes',
   'Если что-то в этой политике изменится, новая версия появится на этой странице с новой датой. Приложение не начнёт собирать данные молча.':
     'If anything in this policy changes, a new version appears on this page with a new date. The app will not start collecting data quietly.',

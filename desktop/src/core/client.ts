@@ -140,6 +140,9 @@ function queueSender() {
 
 export class NavidromeClient {
   readonly queueSender = queueSender()
+  private nativeServer = false
+  get isNavidrome() { return this.nativeServer }
+  supportsListeningHistory = false
   private indexedQueue?: Promise<boolean>
   private supportsIndexedQueue() {
     return this.indexedQueue ??= this.request('getOpenSubsonicExtensions').then((r) =>
@@ -194,6 +197,7 @@ export class NavidromeClient {
     if (!response || typeof response !== 'object') throw unexpected()
     if (response.status !== 'ok') {
       const code = response.error?.code
+      if (endpoint === 'getSong' && code === 70) return {}
       if (endpoint === 'getOpenSubsonicExtensions' &&
           (code === 70 || /unknown (method|endpoint)|not implemented|unsupported (method|endpoint)/i.test(response.error?.message ?? ''))) {
         return { openSubsonicExtensions: [] }
@@ -244,7 +248,12 @@ export class NavidromeClient {
     if (cancel?.aborted) abort()
     cancel?.addEventListener('abort', abort, { once: true })
     const timer = setTimeout(abort, 10000)
-    try { await this.request('ping', {}, [], controller.signal) }
+    try {
+      const result = await this.request('ping', {}, [], controller.signal)
+      this.nativeServer = typeof result.type === 'string' && result.type.toLowerCase() === 'navidrome'
+      const version = typeof result.serverVersion === 'string' ? /^(\d+)\.(\d+)/.exec(result.serverVersion) : undefined
+      this.supportsListeningHistory = !!(this.nativeServer && version && (Number(version[1]) > 0 || Number(version[2]) >= 64))
+    }
     finally { clearTimeout(timer); cancel?.removeEventListener('abort', abort) }
   }
 
@@ -252,6 +261,16 @@ export class NavidromeClient {
     const response = await this.request('getAlbumList2', { type, size: String(size), offset: String(offset) })
     if (!response.albumList2) throw new MusicError(t('Сервер не прислал список альбомов.'))
     return response.albumList2.album ?? []
+  }
+
+  async songPage(offset: number, signal: AbortSignal): Promise<Song[]> {
+    const result = await this.request('search3', { query: '', songOffset: String(offset), songCount: '500', albumCount: '0', artistCount: '0' }, [], signal)
+    return result.searchResult3?.song ?? []
+  }
+
+  async song(id: string, signal?: AbortSignal): Promise<Song | undefined> {
+    const result = await this.request('getSong', { id }, [], signal)
+    if (result.song?.id === id && typeof result.song.title === 'string') return result.song
   }
 
   async albumSongs(id: string): Promise<Song[]> {

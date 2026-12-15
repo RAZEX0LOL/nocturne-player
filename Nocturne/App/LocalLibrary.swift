@@ -85,12 +85,6 @@ final class LocalLibrary {
     nonisolated static let artworkFolder = URL.applicationSupportDirectory.appendingPathComponent("LocalArtwork", isDirectory: true)
     private static let indexURL = URL.applicationSupportDirectory.appendingPathComponent("local-library.json")
 
-    struct DevicePlaylist: Codable {
-        let id: String
-        var name: String
-        var songIDs: [String]
-    }
-
     private struct Collections: Codable {
         var favoriteIDs: [String] = []
         var playlists: [DevicePlaylist] = []
@@ -100,16 +94,54 @@ final class LocalLibrary {
     private var collections = Collections()
     private static let collectionsURL = URL.applicationSupportDirectory.appendingPathComponent("device-collections.json")
     var favorites: [Song] { collections.favoriteIDs.compactMap { tracks[$0]?.song } }
+    private var activeAccount: String? { LibraryStore.shared.client?.credentials.account }
+    private func playlistIndex(_ id: String) -> Int? { collections.playlists.accessibleIndex(id, account: activeAccount) }
+
     var playlists: [MusicPlaylist] {
-        collections.playlists.map { item in
-            let songs = item.songIDs.compactMap { tracks[$0]?.song }
+        collections.playlists.filter { $0.belongs(to: activeAccount) }.map { item in
+            let songs = item.songIDs.compactMap { resolve($0, in: item) }
             return MusicPlaylist(id: item.id, name: item.name, songCount: songs.count, coverArt: songs.first?.coverArt)
         }
     }
     func playlistSongs(_ id: String) -> [Song]? {
-        collections.playlists.first(where: { $0.id == id }).map { item in item.songIDs.compactMap { tracks[$0]?.song } }
+        playlistIndex(id).map { index in
+            let item = collections.playlists[index]
+            return item.songIDs.compactMap { resolve($0, in: item) }
+        }
     }
-    func isPlaylist(_ id: String) -> Bool { collections.playlists.contains { $0.id == id } }
+    func isPlaylist(_ id: String) -> Bool { playlistIndex(id) != nil }
+    func acceptsServerSongs(_ id: String) -> Bool {
+        guard let account = LibraryStore.shared.client?.credentials.account else { return false }
+        return collections.playlists.contains { $0.id == id && $0.serverAccount == account }
+    }
+    func canExportPlaylist(_ id: String) -> Bool {
+        playlistIndex(id).map { collections.playlists[$0].songIDs.allSatisfy(Self.isLocal) } == true
+    }
+
+    private func resolve(_ id: String, in item: DevicePlaylist) -> Song? {
+        if Self.isLocal(id) { return tracks[id]?.song }
+        guard let owner = item.serverAccount, owner == LibraryStore.shared.client?.credentials.account else { return nil }
+        return item.serverTracks?[id]
+    }
+
+    /// Серверный ID уникален только внутри аккаунта. Сами файлы остаются у исходного сервера.
+    func saveYearPlaylist(year: Int, name: String, songs: [Song], account: String?) throws {
+        let local = songs.filter { Self.isLocal($0.id) }
+        let remote = songs.filter { !Self.isLocal($0.id) }
+        guard account == activeAccount, !songs.isEmpty, local.allSatisfy({ tracks[$0.id] != nil }),
+              remote.isEmpty || account != nil else { throw MusicError.offline }
+        let ids = songs.map(\.id)
+        let owner = account
+        let source = owner.map { SHA256.hash(data: Data($0.utf8)).prefix(12).map { String(format: "%02x", $0) }.joined() } ?? "device"
+        let id = "device-playlist-year-\(year)-\(source)"
+        let snapshots = Dictionary(remote.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var changed = collections
+        let item = DevicePlaylist(id: id, name: name, songIDs: ids, serverAccount: owner,
+                                  serverTracks: snapshots.isEmpty ? nil : snapshots)
+        if let index = playlistIndex(id) { changed.playlists[index] = item }
+        else { changed.playlists.append(item) }
+        try persist(changed)
+    }
 
     var albums: [DeviceAlbum] { collections.albums ?? [] }
 
@@ -155,23 +187,32 @@ final class LocalLibrary {
         try persist(changed)
     }
     func append(_ songs: [Song], to id: String) throws {
-        guard let index = collections.playlists.firstIndex(where: { $0.id == id }),
-              songs.allSatisfy({ tracks[$0.id] != nil }) else { throw MusicError.offline }
+        guard let index = playlistIndex(id) else { throw MusicError.offline }
+        let remote = songs.filter { !Self.isLocal($0.id) }
+        guard songs.filter({ Self.isLocal($0.id) }).allSatisfy({ tracks[$0.id] != nil }),
+              remote.isEmpty || acceptsServerSongs(id) else { throw MusicError.offline }
         var changed = collections
         changed.playlists[index].songIDs.append(contentsOf: songs.map(\.id))
+        if !remote.isEmpty {
+            var snapshots = changed.playlists[index].serverTracks ?? [:]
+            for song in remote { snapshots[song.id] = song }
+            changed.playlists[index].serverTracks = snapshots
+        }
         try persist(changed)
     }
     func removeEntries(_ offsets: IndexSet, in id: String) throws {
-        guard let index = collections.playlists.firstIndex(where: { $0.id == id }) else { return }
+        guard let index = playlistIndex(id) else { throw MusicError.offline }
         var changed = collections
         // Индексы в списке относятся только к файлам, которые сейчас имеются на устройстве.
-        let visible = changed.playlists[index].songIDs.indices.filter { tracks[changed.playlists[index].songIDs[$0]] != nil }
+        let item = changed.playlists[index]
+        let visible = item.songIDs.indices.filter { resolve(item.songIDs[$0], in: item) != nil }
         for row in offsets.reversed() where visible.indices.contains(row) { changed.playlists[index].songIDs.remove(at: visible[row]) }
         try persist(changed)
     }
     func deletePlaylist(_ id: String) throws {
+        guard let index = playlistIndex(id) else { throw MusicError.offline }
         var changed = collections
-        changed.playlists.removeAll { $0.id == id }
+        changed.playlists.remove(at: index)
         try persist(changed)
     }
 
@@ -345,7 +386,7 @@ final class LocalLibrary {
             let ids = installed.manifest.order.map { entries[$0].song.id }
             let name = installed.manifest.name
             var next = collections
-            if !next.playlists.contains(where: { $0.name == name && $0.songIDs == ids }) {
+            if !next.playlists.contains(where: { $0.serverAccount == nil && $0.name == name && $0.songIDs == ids }) {
                 next.playlists.append(DevicePlaylist(id: "device-playlist-" + UUID().uuidString, name: name, songIDs: ids))
                 try persist(next)
             }
@@ -363,7 +404,8 @@ final class LocalLibrary {
     }
 
     func exportPlaylist(_ id: String) async throws -> URL {
-        guard let playlist = collections.playlists.first(where: { $0.id == id }) else { throw PlaylistArchive.Failure.missing }
+        guard let index = playlistIndex(id), canExportPlaylist(id) else { throw PlaylistArchive.Failure.missing }
+        let playlist = collections.playlists[index]
         let root = Self.musicFolder.resolvingSymlinksInPath().standardizedFileURL.path + "/"
         // Удалённые из медиатеки позиции уже скрыты в открытом плейлисте; сохраняем тот же видимый порядок.
         let visible = playlist.songIDs.compactMap { tracks[$0] }

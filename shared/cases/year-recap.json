@@ -1,0 +1,24 @@
+{
+  "cases": [
+    {
+      "name": "история Navidrome с повторными прослушиваниями и предыдущим годом",
+      "zone": "UTC",
+      "year": 2026,
+      "events": [
+        {"id": 1, "mediaFileId": "s9", "submissionTime": 1762776000},
+        {"id": 2, "mediaFileId": "t0", "submissionTime": 1774008000},
+        {"id": 3, "mediaFileId": "t2", "submissionTime": 1774180800},
+        {"id": 4, "mediaFileId": "s9", "submissionTime": 1784030400},
+        {"id": 5, "mediaFileId": "t0", "submissionTime": 1791633600},
+        {"id": 6, "mediaFileId": "t0", "submissionTime": 1791806400},
+        {"id": 7, "mediaFileId": "s9", "submissionTime": 1796126400},
+        {"id": 8, "mediaFileId": "t0", "submissionTime": 1796299200}
+      ],
+      "expected": {
+        "plays": 7, "days": 7, "measuredSeconds": null,
+        "rankedIds": ["t0", "s9", "t2"],
+        "monthLeaders": {"3": "t2", "7": "s9", "10": "t0", "12": "t0"}
+      }
+    }
+  ]
+}

@@ -8,6 +8,8 @@ mod network;
 mod palette;
 mod nd_api;
 #[cfg(desktop)]
+mod recap_clock;
+#[cfg(desktop)]
 mod tray;
 #[cfg(desktop)]
 mod discord;
@@ -143,6 +145,24 @@ async fn cover_palette(url: Option<String>, path: Option<String>) -> Option<pale
     tauri::async_runtime::spawn_blocking(move || palette::from_image(&bytes)).await.ok()?
 }
 
+#[tauri::command]
+async fn save_year_card(app: tauri::AppHandle, year: u16, bytes: Vec<u8>) -> Result<bool, String> {
+    use tauri_plugin_dialog::DialogExt;
+    if !(1970..=9999).contains(&year) || bytes.len() > 8 * 1024 * 1024 || !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return Err("invalid_year_card".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(file) = app.dialog().file().add_filter("PNG", &["png"])
+            .set_file_name(format!("Nocturne-{year}.png")).blocking_save_file() else { return Ok(false); };
+        let mut path = file.into_path().map_err(|_| "invalid_path")?;
+        if path.extension().is_none() { path.set_extension("png"); }
+        let mut tmp = tempfile::NamedTempFile::new_in(path.parent().ok_or("invalid_path")?).map_err(|_| "save_failed")?;
+        std::io::Write::write_all(&mut tmp, &bytes).map_err(|_| "save_failed")?;
+        tmp.persist(&path).map_err(|_| "save_failed")?;
+        Ok(true)
+    }).await.map_err(|_| "save_failed")?
+}
+
 /// Журнал событий звука в терминал — только в отладочной сборке, в релизе команда молчит.
 #[tauri::command]
 fn debug_log(line: String) {
@@ -214,6 +234,9 @@ pub fn run() {
             debug_log,
             cover_palette,
             nd_api::navidrome_api,
+            save_year_card,
+            #[cfg(desktop)]
+            recap_clock::recap_uptime,
             sf_symbols::system_symbols,
             library::local_library,
             library::import_items,

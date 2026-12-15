@@ -74,7 +74,7 @@ const tabs = [
 
 /** Настройки — отдельная страница, как в приложениях Windows, а не всплывающее окно поверх. */
 export function SettingsView() {
-  const { settings, serverless, client } = useStore()
+  const { settings, serverless, client, recapYear } = useStore()
   const [tab, setTab] = useState<(typeof tabs)[number]['id']>('appearance')
   const [addingServer, setAddingServer] = useState(false)
   const serverAction = useRef<HTMLButtonElement>(null)
@@ -113,6 +113,11 @@ export function SettingsView() {
       <h1 className="room-page-title">{t(selected.title)}</h1>
       {(tab === 'appearance' || tab === 'player' || tab === 'library') && <AppearanceSettings section={tab} />}
 
+      {tab === 'library' && recapYear !== undefined && <Group title={t('Статистика')}>
+        <SettingsCard icon="album" title={t('Мой год в музыке')} description={t('Личные итоги по годам')}>
+          <button className="btn" onClick={() => store.open({kind: 'year'})}>{t('Открыть итоги')}</button>
+        </SettingsCard>
+      </Group>}
       {tab === 'playback' && (
       <>
       <Group title={t('Воспроизведение')}>

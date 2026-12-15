@@ -26,6 +26,15 @@ Home shows songs recently added to older albums when the server supplies a date 
 Imported files can be saved to on-device playlists and favorites. These collections stay
 available offline and after connecting to a server. On servers that support `indexBasedQueue`,
 continuing on another device preserves the playback position and the exact occurrence of a repeated song.
+
+From 1 to 31 December UTC, open Year in Music on Home. The first time you open it, the player
+needs an internet connection to check the time with the Nocturne website. The check is valid
+for up to 24 hours within the current app session and expires by midnight on 1 January UTC.
+Play your top song, revisit your monthly favourites, save your year's playlist or share a picture. A saved playlist
+stays available after the new year. The player builds the recap on your device using listening
+history from throughout the year. With Navidrome 0.64 or later you can also include plays from
+other devices on your account. Listening time comes from the player's local records.
+
 Each platform has its own UI and audio engine; individual features and system integrations
 vary. CarPlay requires a separate entitlement from Apple.
 

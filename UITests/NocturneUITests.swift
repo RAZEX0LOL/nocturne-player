@@ -136,9 +136,191 @@ final class NocturneUITests: XCTestCase {
             samples.frameLength = length
             let channel = try XCTUnwrap(samples.floatChannelData?[0])
             for i in 0..<Int(length) { channel[i] = 0.06 * sin(Float(i) * 0.09) }
+            // Импорт сравнивает содержимое. Разные тестовые треки должны отличаться и байтами аудио.
+            for (index, byte) in name.utf8.prefix(Int(length)).enumerated() { channel[index] = Float(byte) / 2048 }
             try AVAudioFile(forWriting: file, settings: format.settings).write(from: samples)
         }
         return folder
+    }
+
+    @MainActor private func setRecapDate(_ app: XCUIApplication, year: Int, month: Int, day: Int) throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .gmt
+        let date = try XCTUnwrap(calendar.date(from: DateComponents(year: year, month: month, day: day, hour: 18)))
+        app.launchEnvironment["NOCTURNE_TEST_RECAP_TIMESTAMP"] = String(date.timeIntervalSince1970)
+        app.launchEnvironment["NOCTURNE_TEST_RECAP_SERVER"] = String(date.timeIntervalSince1970)
+    }
+
+    @MainActor func testYearRecapRejectsWrongClockAndOfflineFirstOpen() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["--demo", "-AppleLanguages", "(ru)", "-AppleLocale", "ru_RU"]
+        try setRecapDate(app, year: 2026, month: 12, day: 15)
+        // Настенные часы показывают декабрь, а сервер отвечает январём либо недоступен.
+        for (value, expected) in [("1798761600", "Итоги откроются в декабре"), ("offline", "Подключись к интернету")] {
+            app.launchEnvironment["NOCTURNE_TEST_RECAP_SERVER"] = value
+            app.launch()
+            let open = app.descendants(matching: .any)["recap.open"].firstMatch
+            XCTAssertTrue(open.waitForExistence(timeout: 12))
+            open.tap()
+            XCTAssertTrue(app.staticTexts[expected].firstMatch.waitForExistence(timeout: 6), app.debugDescription)
+            XCTAssertFalse(app.buttons["recap.year"].exists)
+            if value == "offline" {
+                app.buttons["recap.retry"].tap()
+                XCTAssertTrue(app.buttons["recap.retry"].waitForExistence(timeout: 5))
+            }
+            app.terminate()
+        }
+    }
+
+    @MainActor func testYearRecapLocksOpenScreenAtTrustedMidnight() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["--demo", "-AppleLanguages", "(ru)", "-AppleLocale", "ru_RU"]
+        try setRecapDate(app, year: 2026, month: 12, day: 15)
+        app.launchEnvironment["NOCTURNE_TEST_RECAP_SERVER"] = String(1_798_761_600 - 9)
+        app.launch()
+        let open = app.descendants(matching: .any)["recap.open"].firstMatch
+        XCTAssertTrue(open.waitForExistence(timeout: 12))
+        open.tap()
+        let year = app.buttons["recap.year"]
+        XCTAssertTrue(year.waitForExistence(timeout: 6))
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: year)], timeout: 15), .completed)
+    }
+
+    @MainActor func testYearRecapLiveTimeWhenRequested() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["NOCTURNE_LIVE_RECAP_TIME"] == "1", "Требует доступа к опубликованному сайту")
+        let app = XCUIApplication()
+        app.launchArguments = ["--demo", "-AppleLanguages", "(ru)", "-AppleLocale", "ru_RU"]
+        try setRecapDate(app, year: 2026, month: 12, day: 15)
+        app.launchEnvironment.removeValue(forKey: "NOCTURNE_TEST_RECAP_SERVER")
+        let (_, response) = try await URLSession.shared.data(from: XCTUnwrap(URL(string: "https://nocturne.razex.online/recap-time?v=\(UUID().uuidString)")))
+        let http = try XCTUnwrap(response as? HTTPURLResponse)
+        XCTAssertEqual(http.statusCode, 204)
+        let header = try XCTUnwrap(http.value(forHTTPHeaderField: "Date"))
+        app.launch()
+        let open = app.descendants(matching: .any)["recap.open"].firstMatch
+        XCTAssertTrue(open.waitForExistence(timeout: 12))
+        open.tap()
+        if header.contains(" Dec ") {
+            XCTAssertTrue(app.buttons["recap.year"].waitForExistence(timeout: 12), app.debugDescription)
+        } else {
+            XCTAssertTrue(app.staticTexts["Итоги откроются в декабре"].firstMatch.waitForExistence(timeout: 12), app.debugDescription)
+        }
+    }
+
+    @MainActor func testYearRecapEntryPointsRespectUTCSeason() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["--demo", "-AppleLanguages", "(ru)", "-AppleLocale", "ru_RU"]
+        for (year, month, day, visible) in [(2026, 11, 30, false), (2026, 12, 31, true), (2027, 1, 1, false)] {
+            try setRecapDate(app, year: year, month: month, day: day)
+            app.launch()
+            let gear = app.buttons["Настройки"].firstMatch
+            XCTAssertTrue(gear.waitForExistence(timeout: 12))
+            let recap = app.descendants(matching: .any)["recap.open"].firstMatch
+            XCTAssertEqual(recap.exists, visible, "Home: \(year)-\(month)-\(day)")
+            _ = openListeningStatistics(in: app)
+            XCTAssertEqual(recap.exists, visible, "Statistics: \(year)-\(month)-\(day)")
+            if visible {
+                recap.tap()
+                XCTAssertTrue(app.buttons["recap.year"].waitForExistence(timeout: 8))
+            }
+            app.terminate()
+        }
+    }
+
+    @MainActor func testYearRecapImportsPlaysSavesAndShares() throws {
+        let app = XCUIApplication()
+        try setRecapDate(app, year: 2026, month: 12, day: 31)
+        let server = ProcessInfo.processInfo.environment["NOCTURNE_TEST_SERVER"] ?? "http://127.0.0.1:4533"
+        let route = server + "/recap-apple-" + UUID().uuidString
+        app.launchArguments = ["--connect", route, "test", "demo", "-library.category", "Плейлисты", "-AppleLanguages", "(ru)", "-AppleLocale", "ru_RU"]
+        app.launch()
+        let open = app.descendants(matching: .any)["recap.open"].firstMatch
+        XCTAssertTrue(open.waitForExistence(timeout: 10), app.debugDescription)
+        open.tap()
+        let importButton = app.buttons["recap.server"]
+        XCTAssertTrue(importButton.waitForExistence(timeout: 8), app.debugDescription)
+        importButton.tap()
+        let imported = NSPredicate(format: "label == %@ AND enabled == true", "Обновить историю Navidrome")
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: imported, object: importButton)], timeout: 20), .completed, app.debugDescription)
+        let play = app.buttons["recap.playTop"]
+        XCTAssertTrue(play.waitForExistence(timeout: 15), app.debugDescription)
+        let image = XCTAttachment(screenshot: app.screenshot())
+        image.name = "Year recap • track"
+        image.lifetime = .keepAlways
+        add(image)
+        play.tap()
+        let pages = app.segmentedControls["recap.pages"]
+        pages.buttons["Месяцы"].tap()
+        XCTAssertTrue(app.staticTexts["Год по месяцам"].firstMatch.waitForExistence(timeout: 5))
+        let months = XCTAttachment(screenshot: app.screenshot())
+        months.name = "Year recap • months"
+        months.lifetime = .keepAlways
+        add(months)
+        pages.buttons["Плейлист"].tap()
+        let save = app.buttons["recap.save"]
+        XCTAssertTrue(save.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(save.isHittable, app.debugDescription)
+        save.coordinate(withNormalizedOffset: .init(dx: 0.55, dy: 0.5)).press(forDuration: 0.12)
+        let saved = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == 'Сохранено'"), object: save)
+        XCTAssertEqual(XCTWaiter.wait(for: [saved], timeout: 8), .completed, app.debugDescription)
+        let playlist = XCTAttachment(screenshot: app.screenshot())
+        playlist.name = "Year recap • saved playlist"
+        playlist.lifetime = .keepAlways
+        add(playlist)
+        app.buttons["recap.share"].tap()
+        XCTAssertTrue(app.otherElements["ActivityListView"].waitForExistence(timeout: 5) || app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Copy' OR label CONTAINS[c] 'Скопировать'")).firstMatch.exists, app.debugDescription)
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(open.waitForExistence(timeout: 10), app.debugDescription)
+        open.tap()
+        XCTAssertTrue(app.buttons["recap.playTop"].waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: imported, object: app.buttons["recap.server"])], timeout: 10), .completed, app.debugDescription)
+        app.terminate()
+        try setRecapDate(app, year: 2027, month: 1, day: 1)
+        app.launch()
+        selectTab("Медиатека", in: app)
+        let digest = SHA256.hash(data: Data(("test@" + route).utf8)).prefix(12).map { String(format: "%02x", $0) }.joined()
+        let myPlaylist = app.buttons["library.playlist.device-playlist-year-2026-" + digest]
+        XCTAssertTrue(myPlaylist.waitForExistence(timeout: 8), app.debugDescription)
+        app.terminate()
+        app.launchArguments = ["--connect", route, "another-user", "demo", "-library.category", "Плейлисты", "-AppleLanguages", "(ru)", "-AppleLocale", "ru_RU"]
+        app.launch()
+        selectTab("Медиатека", in: app)
+        XCTAssertFalse(myPlaylist.exists, app.debugDescription)
+    }
+
+    @MainActor func testYearRecapRecordsOnDevicePlayback() async throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone)
+        let app = XCUIApplication()
+        try setRecapDate(app, year: Calendar(identifier: .gregorian).component(.year, from: .now), month: 12, day: 31)
+        let title = "Recap " + UUID().uuidString.prefix(6)
+        let folder = try makeDeviceTrackFolder(title, songs: [("", title, 34)])
+        app.launchArguments = ["-library.startMode", "device", "-AppleLanguages", "(ru)", "-AppleLocale", "ru_RU"]
+        app.launch()
+        XCTAssertTrue(app.buttons["Настройки"].firstMatch.waitForExistence(timeout: 12))
+        app.open(folder.appendingPathComponent(title + ".wav"))
+        selectTab("Поиск", in: app)
+        let field = app.descendants(matching: .any)["search.field"].firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
+        field.tap()
+        field.typeText(title + "\n")
+        let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", title)).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 12), app.debugDescription)
+        row.tap()
+        // Нужен реальный интервал работы плеера, включая сохранение засчитанного локального прослушивания.
+        try await Task.sleep(for: .seconds(21))
+        selectTab("Обзор", in: app)
+        let open = app.descendants(matching: .any)["recap.open"].firstMatch
+        XCTAssertTrue(open.waitForExistence(timeout: 10), app.debugDescription)
+        open.tap()
+        let playlist = app.segmentedControls["recap.pages"].buttons["Плейлист"]
+        XCTAssertTrue(playlist.waitForExistence(timeout: 8), app.debugDescription)
+        playlist.tap()
+        let entry = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", title)).firstMatch
+        XCTAssertTrue(entry.waitForExistence(timeout: 6), app.debugDescription)
+        app.buttons["recap.save"].tap()
+        XCTAssertEqual(app.buttons["recap.save"].label, "Сохранено")
+        XCTAssertFalse(app.buttons["recap.server"].exists)
     }
 
     @MainActor private func openDeviceTrackLibrary() throws -> XCUIApplication {
@@ -522,11 +704,7 @@ final class NocturneUITests: XCTestCase {
         }
     }
 
-    @MainActor func testListeningStatisticsPeriods() throws {
-        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone, "Статистика iPhone")
-        let app = XCUIApplication()
-        app.launchArguments = ["--demo", "-AppleLanguages", "(ru)", "-AppleLocale", "ru_RU"]
-        app.launch()
+    @MainActor private func openListeningStatistics(in app: XCUIApplication) -> XCUIElement {
         let gear = app.buttons["Настройки"].firstMatch
         let stats = app.buttons["settings.stats"]
         XCTAssertTrue(gear.waitForExistence(timeout: 12))
@@ -541,6 +719,15 @@ final class NocturneUITests: XCTestCase {
             _ = period.waitForExistence(timeout: 6)
         }
         XCTAssertTrue(period.exists, app.debugDescription)
+        return period
+    }
+
+    @MainActor func testListeningStatisticsPeriods() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone, "Статистика iPhone")
+        let app = XCUIApplication()
+        app.launchArguments = ["--demo", "-AppleLanguages", "(ru)", "-AppleLocale", "ru_RU"]
+        app.launch()
+        let period = openListeningStatistics(in: app)
         for (name, image) in [("Неделя", "Listening statistics"), ("Месяц", "Listening statistics month"), ("Всё время", "Listening statistics all time")] {
             period.tap()
             let option = app.buttons[name].firstMatch

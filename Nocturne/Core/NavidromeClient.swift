@@ -622,3 +622,139 @@ final class ResumableAudioTransfer: NSObject, URLSessionDataDelegate, @unchecked
         count = 0
     }
 }
+
+private final class RejectHTTPRedirects: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+}
+
+enum RecapTimeService {
+    static func request() -> URLRequest {
+        var address = URLComponents(string: "https://nocturne.razex.online/recap-time")!
+        address.queryItems = [URLQueryItem(name: "v", value: UUID().uuidString)]
+        var request = URLRequest(url: address.url!, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 8)
+        request.httpShouldHandleCookies = false
+        request.setValue("no-cache, no-store", forHTTPHeaderField: "Cache-Control")
+        return request
+    }
+
+    static func fetch(configuration: URLSessionConfiguration = .ephemeral) async throws -> Date {
+        configuration.urlCache = nil
+        configuration.httpCookieStorage = nil
+        configuration.httpShouldSetCookies = false
+        configuration.urlCredentialStorage = nil
+        configuration.timeoutIntervalForResource = 10
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+        let request = Self.request()
+        let (body, response) = try await session.data(for: request, delegate: RejectHTTPRedirects())
+        guard let http = response as? HTTPURLResponse, http.url == request.url, http.statusCode == 204,
+              body.isEmpty, (http.value(forHTTPHeaderField: "Age") ?? "0") == "0",
+              let header = http.value(forHTTPHeaderField: "Date"), let date = parseDate(header) else {
+            throw URLError(.badServerResponse)
+        }
+        return date
+    }
+
+    static func parseDate(_ header: String) -> Date? {
+        let format = DateFormatter()
+        format.locale = Locale(identifier: "en_US_POSIX")
+        format.calendar = ListeningYear.utcCalendar
+        format.timeZone = .gmt
+        format.dateFormat = "EEE, dd MMM yyyy HH:mm:ss 'GMT'"
+        format.isLenient = false
+        guard let date = format.date(from: header), format.string(from: date) == header else { return nil }
+        return date
+    }
+}
+
+extension NavidromeClient {
+    struct YearHistory: Codable, Sendable {
+        var events: [ServerListen]
+        var songs: [String: Song]
+    }
+
+    /// Нативный API доступен только у Navidrome 0.64+. Путь инсталляции, например /music, сохраняется.
+    func yearHistory(in span: DateInterval, known: [String: Song], now: Date = .now) async throws -> YearHistory {
+        guard try await request("ping").type?.lowercased() == "navidrome" else { throw MusicError.http(404) }
+        let policy = RejectHTTPRedirects()
+        func native(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+            let (data, response) = try await session.data(for: request, delegate: policy)
+            guard let http = response as? HTTPURLResponse else { throw MusicError.invalidResponse }
+            guard (200..<300).contains(http.statusCode) else { throw MusicError.http(http.statusCode) }
+            return (data, http)
+        }
+        let loginURL = credentials.server.appendingPathComponent("auth/login")
+        var login = URLRequest(url: loginURL)
+        login.httpMethod = "POST"
+        login.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        login.httpBody = try JSONEncoder().encode(["username": credentials.username, "password": credentials.password])
+        struct Login: Decodable { let token: String }
+        let token = try JSONDecoder().decode(Login.self, from: try await native(login).0).token
+        guard !token.isEmpty else { throw MusicError.invalidResponse }
+        let base = credentials.server.appendingPathComponent("api/scrobble")
+        let pageSize = 500
+        var offset = 0
+        var records: [ServerListen] = []
+        var ids = Set<Int64>()
+        while true {
+            try Task.checkCancellation()
+            var parts = URLComponents(url: base, resolvingAgainstBaseURL: false)!
+            parts.queryItems = ["from": String(Int64(span.start.timeIntervalSince1970)),
+                                "to": String(Int64(min(span.end.timeIntervalSince1970 - 1, now.timeIntervalSince1970))),
+                                "_start": String(offset), "_end": String(offset + pageSize),
+                                "_sort": "id", "_order": "ASC"].map { URLQueryItem(name: $0.key, value: $0.value) }
+            var pageRequest = URLRequest(url: parts.url!)
+            pageRequest.setValue("Bearer " + token, forHTTPHeaderField: "X-ND-Authorization")
+            let (data, response) = try await native(pageRequest)
+            let page = try JSONDecoder().decode([ServerListen].self, from: data)
+            guard !page.isEmpty else { break }
+            let unique = page.filter { ids.insert($0.id).inserted }
+            guard !unique.isEmpty else { throw MusicError.invalidResponse }
+            records += unique
+            offset += page.count
+            let total = response.value(forHTTPHeaderField: "X-Total-Count").flatMap(Int.init)
+            if let total, offset >= total { break }
+            if total == nil && page.count < pageSize { break }
+        }
+        var songs = known
+        var missing = Set(records.map(\.mediaFileId)).subtracting(known.keys)
+        // Большую коллекцию читаем страницами, иначе первый обзор потребует отдельного запроса на каждый трек.
+        if missing.count > 60 {
+            var songOffset = 0
+            var scanned = Set<String>()
+            while missing.count > 60 {
+                try Task.checkCancellation()
+                let params = ["query": "", "songCount": "500", "songOffset": String(songOffset), "albumCount": "0", "artistCount": "0"]
+                let batch = try await request("search3", parameters: params).searchResult3?.song ?? []
+                guard !batch.isEmpty, batch.contains(where: { !scanned.contains($0.id) }) else { break }
+                for song in batch {
+                    scanned.insert(song.id)
+                    if missing.remove(song.id) != nil { songs[song.id] = song }
+                }
+                songOffset += batch.count
+            }
+        }
+        // Удалённая из медиатеки запись остаётся в подсчёте дней и прослушиваний.
+        var iterator = missing.makeIterator()
+        while let first = iterator.next() {
+            try Task.checkCancellation()
+            var batch = [first]
+            for _ in 1..<6 { if let id = iterator.next() { batch.append(id) } }
+            try await withThrowingTaskGroup(of: Song?.self) { group in
+                for id in batch {
+                    group.addTask {
+                        do { return try await self.request("getSong", parameters: ["id": id]).song }
+                        catch MusicError.server(70) { return nil }
+                        catch MusicError.http(404) { return nil }
+                    }
+                }
+                for try await song in group { if let song { songs[song.id] = song } }
+            }
+        }
+        let used = Set(records.map(\.mediaFileId))
+        return YearHistory(events: records, songs: songs.filter { used.contains($0.key) })
+    }
+}

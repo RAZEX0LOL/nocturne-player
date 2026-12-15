@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 
 /// История и длительность реального воспроизведения остаются на устройстве.
 @MainActor @Observable
@@ -16,6 +17,7 @@ final class StatsStore {
         var account: String? = nil
         // Старые записи содержат полную длительность трека на момент скроббла.
         var counted: Bool? = nil
+        var coverArt: String? = nil
     }
 
     private(set) var plays: [Play] = []
@@ -62,7 +64,7 @@ final class StatsStore {
             let start = Date(timeIntervalSince1970: session.startedAt / 1000)
             plays.append(Play(songID: song.id, title: song.title, artist: song.artist ?? String(localized: "Неизвестный исполнитель"),
                               album: song.album ?? "", seconds: seconds, date: start, playId: session.playId,
-                              account: session.account, counted: session.submitted))
+                              account: session.account, counted: session.submitted, coverArt: song.coverArt))
             if plays.count > Self.limit { plays.removeFirst(plays.count - Self.limit) }
         }
         save()
@@ -70,8 +72,50 @@ final class StatsStore {
 
     func clear() {
         plays = []
+        try? FileManager.default.removeItem(at: historyDirectory)
         interval?.since = uptime()
         save()
+    }
+
+    private var historyDirectory: URL { url.deletingLastPathComponent().appendingPathComponent("YearHistory", isDirectory: true) }
+
+    var hasHistory: Bool {
+        !plays.isEmpty || ((try? FileManager.default.contentsOfDirectory(atPath: historyDirectory.path).isEmpty) == false)
+    }
+
+    private func historyURL(account: String, year: Int) -> URL {
+        let key = SHA256.hash(data: Data(account.utf8)).map { String(format: "%02x", $0) }.joined()
+        return historyDirectory.appendingPathComponent("\(key)-\(year).json")
+    }
+
+    func readHistory(account: String, year: Int) async -> NavidromeClient.YearHistory? {
+        let file = historyURL(account: account, year: year)
+        return await Task.detached(priority: .utility) {
+            guard let data = try? Data(contentsOf: file) else { return nil }
+            return try? JSONDecoder().decode(NavidromeClient.YearHistory.self, from: data)
+        }.value
+    }
+
+    func cacheHistory(_ history: NavidromeClient.YearHistory, account: String, year: Int) throws {
+        try FileManager.default.createDirectory(at: historyDirectory, withIntermediateDirectories: true)
+        try JSONEncoder().encode(history).write(to: historyURL(account: account, year: year),
+                                                options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+    }
+
+    func yearEvents(account: String?, known: [String: Song]) -> [ListeningYear.Event] {
+        let unknownArtist: Set<String> = [String(localized: "Неизвестный исполнитель"), "Неизвестный исполнитель", "Unknown artist"]
+        return plays.compactMap { play in
+            let local = LocalLibrary.isLocal(play.songID)
+            let legacy = play.account == nil
+            let song = known[play.songID]
+            // У старых событий нет владельца. Сверяем запись с медиатекой перед привязкой к серверу.
+            guard local || (account != nil && play.account == account) ||
+                    (legacy && song?.title == play.title && (song?.artist ?? play.artist) == play.artist) else { return nil }
+            let artist = unknownArtist.contains(play.artist) ? nil : play.artist
+            let displaySong = song ?? Song(id: play.songID, title: play.title, artist: artist, album: play.album, coverArt: play.coverArt)
+            return ListeningYear.Event.deviceRecord(song: displaySong, date: play.date, seconds: play.seconds,
+                                                     counted: play.counted, owner: play.account, activeAccount: account, local: local)
+        }
     }
 
     func plays(since date: Date) -> [Play] { plays.filter { $0.date >= date } }

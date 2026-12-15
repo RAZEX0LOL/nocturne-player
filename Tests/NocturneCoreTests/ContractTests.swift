@@ -43,6 +43,19 @@ private final class StubTransport: URLProtocol, @unchecked Sendable {
     }
 }
 
+private final class RecapTimeTransport: URLProtocol, @unchecked Sendable {
+    nonisolated(unsafe) static var status = 204
+    nonisolated(unsafe) static var headers: [String: String] = [:]
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+    override func startLoading() {
+        let response = HTTPURLResponse(url: request.url!, statusCode: Self.status, httpVersion: nil, headerFields: Self.headers)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+}
+
 final class ContractTests: XCTestCase {
     func testWebAudioAddressKeepsQueryAndCaseAndIgnoresFragment() throws {
         let text = "https://music.example/Audio.wav?part=2&v=1"
@@ -177,6 +190,132 @@ final class ContractTests: XCTestCase {
             XCTAssertEqual(accent.dark.foreground, 0)
             XCTAssertEqual(accent.light.foreground, 0xFFFFFF)
         }
+    }
+
+    func testRecapUsesUTCAndOnlyTrustsFreshMonotonicSamples() throws {
+        let clock = ContinuousClock.now
+        let dec = try XCTUnwrap(RecapTimeService.parseDate("Tue, 01 Dec 2026 00:00:00 GMT"))
+        let jan = try XCTUnwrap(RecapTimeService.parseDate("Fri, 01 Jan 2027 00:00:00 GMT"))
+        XCTAssertNil(ListeningYear.seasonYear(at: dec.addingTimeInterval(-1)))
+        XCTAssertEqual(ListeningYear.seasonYear(at: dec), 2026)
+        XCTAssertEqual(ListeningYear.seasonYear(at: jan.addingTimeInterval(-1)), 2026)
+        XCTAssertNil(ListeningYear.seasonYear(at: jan))
+
+        let sample = try XCTUnwrap(RecapTimeSample(date: dec, started: clock, received: clock + .seconds(2)))
+        XCTAssertEqual(sample.trustedDate(at: clock + .seconds(62)), dec.addingTimeInterval(60))
+        XCTAssertNil(sample.trustedDate(at: clock))
+        XCTAssertNotNil(sample.trustedDate(at: clock + .seconds(86_399)))
+        XCTAssertNil(sample.trustedDate(at: clock + .seconds(86_400)))
+        XCTAssertNil(RecapTimeSample(date: dec, started: clock, received: clock + .seconds(11)))
+        let nearNewYear = try XCTUnwrap(RecapTimeSample(date: jan.addingTimeInterval(-10), started: clock, received: clock + .seconds(3)))
+        XCTAssertNotNil(nearNewYear.trustedDate(at: clock + .seconds(8)))
+        XCTAssertNil(nearNewYear.trustedDate(at: clock + .seconds(10)))
+    }
+
+    func testRecapTimeAcceptsOnlyFreshCanonicalResponseAndAnonymousRequest() async throws {
+        let request = RecapTimeService.request()
+        let url = try XCTUnwrap(request.url)
+        XCTAssertEqual(url.scheme, "https")
+        XCTAssertEqual(url.host, "nocturne.razex.online")
+        XCTAssertEqual(url.path, "/recap-time")
+        let query = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+        XCTAssertEqual(query.map(\.name), ["v"])
+        XCTAssertNotEqual(url, RecapTimeService.request().url)
+        XCTAssertNil(request.httpBody)
+        XCTAssertNil(request.value(forHTTPHeaderField: "Authorization"))
+        XCTAssertFalse(request.httpShouldHandleCookies)
+        let date = "Tue, 01 Dec 2026 00:00:00 GMT"
+        XCTAssertNotNil(RecapTimeService.parseDate(date))
+        for value in ["", "Dec 1 2026", "Wed, 01 Dec 2026 00:00:00 GMT", date + " garbled", "Tue, 01 Dec 2026 00:00:00 PST"] {
+            XCTAssertNil(RecapTimeService.parseDate(value))
+        }
+
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [RecapTimeTransport.self]
+        for (status, header, age, succeeds) in [(204, date, "0", true), (200, date, "0", false),
+                    (302, date, "0", false), (204, date, "4", false), (204, "", "0", false)] {
+            RecapTimeTransport.status = status
+            RecapTimeTransport.headers = ["Date": header, "Age": age]
+            do {
+                let received = try await RecapTimeService.fetch(configuration: config)
+                XCTAssertTrue(succeeds)
+                XCTAssertEqual(received, RecapTimeService.parseDate(date))
+            } catch {
+                XCTAssertFalse(succeeds, error.localizedDescription)
+            }
+        }
+    }
+
+    func testListeningYearNativeContract() throws {
+        struct Sample: Decodable {
+            struct Expected: Decodable { let plays, days: Int; let rankedIds: [String]; let monthLeaders: [String: String] }
+            let year: Int
+            let events: [ServerListen]
+            let expected: Expected
+        }
+        let data = try Data(contentsOf: Self.casesFolder.appendingPathComponent("year-recap.json"))
+        let samples = try JSONDecoder().decode([String: [Sample]].self, from: data)["cases"] ?? []
+        XCTAssertFalse(samples.isEmpty)
+        let calendar = ListeningYear.calendar(timeZone: TimeZone(secondsFromGMT: 0)!)
+        for sample in samples {
+            let today = ListeningYear.interval(sample.year, calendar: calendar).end
+            let recap = ListeningYear(year: sample.year, calendar: calendar, local: [], remote: sample.events, songs: [:], now: today)
+            XCTAssertEqual(recap.count, sample.expected.plays)
+            XCTAssertEqual(recap.activeDays, sample.expected.days)
+            XCTAssertEqual(recap.tracks.map(\.id), sample.expected.rankedIds)
+            let months = Dictionary(uniqueKeysWithValues: recap.months.map { (String(calendar.component(.month, from: $0.date)), $0.track.id) })
+            XCTAssertEqual(months, sample.expected.monthLeaders)
+            XCTAssertEqual(recap.seconds, 0)
+        }
+    }
+
+    func testListeningYearKeepsTrueRepeatsAndMeasuredTime() {
+        let calendar = ListeningYear.calendar(timeZone: TimeZone(secondsFromGMT: 4 * 3600)!)
+        let first = ListeningYear.interval(2026, calendar: calendar).start
+        let now = first.addingTimeInterval(400)
+        let track = Song(id: "one", title: "Record", artist: "A")
+        let counted = ListeningYear.Event(song: track, date: first, counted: true, seconds: 45, matchesServer: true)
+        let partial = ListeningYear.Event(song: track, date: first, counted: false, seconds: 3)
+        let legacy = ListeningYear.Event(song: track, date: now, counted: true, seconds: 90, estimated: true)
+        let stamp = Int64(first.timeIntervalSince1970)
+        let native = ServerListen(id: 1, mediaFileId: "one", submissionTime: stamp)
+        let repeatListen = ServerListen(id: 2, mediaFileId: "one", submissionTime: stamp)
+        let old = ServerListen(id: 3, mediaFileId: "one", submissionTime: stamp - 1)
+        let future = ServerListen(id: 4, mediaFileId: "one", submissionTime: stamp + 600)
+        let result = ListeningYear(year: 2026, calendar: calendar, local: [partial, counted, legacy],
+                                   remote: [native, native, repeatListen, old, future], songs: [track.id: track], now: now)
+        XCTAssertEqual(result.count, 3)
+        XCTAssertEqual(result.seconds, 138)
+        XCTAssertTrue(result.estimated)
+        XCTAssertEqual(result.activeDays, 1)
+        XCTAssertEqual(result.tracks.first?.count, 3)
+        XCTAssertEqual(result.topArtist, "A")
+    }
+
+    func testOlderListenWithoutOwnerWarnsEvenAtTheSameSecond() {
+        let calendar = ListeningYear.calendar(timeZone: TimeZone(secondsFromGMT: 0)!)
+        let date = ListeningYear.interval(2026, calendar: calendar).start
+        let song = Song(id: "server-song", title: "Record")
+        let older = ListeningYear.Event.deviceRecord(song: song, date: date, seconds: 135, counted: nil,
+                                                    owner: nil, activeAccount: "A", local: false)
+        XCTAssertFalse(older.matchesServer)
+        let remote = ServerListen(id: 1, mediaFileId: song.id, submissionTime: Int64(date.timeIntervalSince1970))
+        let year = ListeningYear(year: 2026, calendar: calendar, local: [older], remote: [remote], songs: [song.id: song], now: date)
+        XCTAssertEqual(year.count, 2)
+        XCTAssertTrue(year.estimated)
+        XCTAssertTrue(year.possibleLegacyOverlap)
+    }
+
+    func testMixedYearPlaylistIsScopedForReadsAndMutations() throws {
+        let mixed = DevicePlaylist(id: "year-a", name: "2026", songIDs: ["local:one", "two"], serverAccount: "account-a")
+        let ordinary = try JSONDecoder().decode(DevicePlaylist.self, from: Data(#"{"id":"local-list","name":"Mix","songIDs":["local:one"]}"#.utf8))
+        let playlists = [mixed, ordinary]
+        for account in [nil, "account-b"] {
+            XCTAssertEqual(playlists.filter { $0.belongs(to: account) }.map(\.id), [ordinary.id])
+            XCTAssertNil(playlists.accessibleIndex(mixed.id, account: account))
+            XCTAssertEqual(playlists.accessibleIndex(ordinary.id, account: account), 1)
+        }
+        XCTAssertEqual(playlists.accessibleIndex(mixed.id, account: "account-a"), 0)
     }
 
     private static let casesFolder = URL(fileURLWithPath: #filePath)

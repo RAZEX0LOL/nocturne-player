@@ -18,6 +18,9 @@
     <!-- Для входа в Navidrome ядро разрешает HTTP только в домашней сети (shared/cases/credentials.json).
          Для прямой ссылки слушатель сам выбирает аудиофайл и действие. -->
     <application android:allowBackup="false" android:fullBackupContent="false" android:dataExtractionRules="@xml/data_extraction_rules" android:label="Nocturne Player" android:theme="@style/Theme.Nocturne" android:usesCleartextTraffic="true" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher" android:localeConfig="@xml/locales_config">
+        <provider android:name="androidx.core.content.FileProvider" android:authorities="${applicationId}.recap" android:exported="false" android:grantUriPermissions="true">
+            <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/recap_share_paths" />
+        </provider>
         <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTask">
             <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
             <intent-filter>

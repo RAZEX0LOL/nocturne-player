@@ -6,7 +6,7 @@ export function Privacy() {
     {
       id: 'collection', title: t('Какие данные мы собираем'),
       body: <p>
-        {t('Никаких. У Nocturne Player нет собственного сервера, который мог бы что-то получать: разработчик не видит ни твою медиатеку, ни то, что ты слушаешь, ни адрес твоего сервера.')}
+        {t('Приложение не отправляет разработчику твою медиатеку, историю прослушиваний или адрес твоего сервера.')}
       </p>,
     },
     {
@@ -14,7 +14,7 @@ export function Privacy() {
       body: <ul>
         <li>
           <strong>{t('Твой сервер Navidrome')}</strong>{' '}
-          {t('— адрес, логин и пароль вводишь ты. Туда уходят запросы за музыкой, обложками и плейлистами, а также отметки о прослушивании, оценки и очередь. Этим сервером распоряжаешься ты.')}
+          {t('— ты сам выбираешь сервер и вводишь данные для входа. На этот сервер уходят запросы за музыкой, обложками и плейлистами, а также отметки о прослушивании, оценки и очередь. К этим данным имеет доступ администратор сервера.')}
           {' '}{words('При сохранении очереди сервер получает случайный идентификатор установки. По нему плеер отличает свою очередь от сохранённой на другом устройстве.', 'When you save a queue, the server receives a random installation identifier. The player uses it to distinguish its own queue from one saved on another device.')}
         </li>
         <li>
@@ -44,8 +44,16 @@ export function Privacy() {
       </p>,
     },
     {
+      id: 'listening-history', title: words('История прослушиваний и итоги года', 'Listening history and Year in Music'),
+      body: <>
+        <p>{words('В течение года плеер сохраняет на устройстве, какие треки ты слушал, когда и как долго. В декабре по этим записям он составляет твои итоги. История и итоги не отправляются разработчику.', 'Throughout the year, the player keeps a record on your device of which tracks you played, when and for how long. In December it uses those records to create your recap. Your history and recap are never sent to the developer.')}</p>
+        <p>{words('Когда ты открываешь итоги, плеер при необходимости сверяет время с nocturne.razex.online. Сайт и обслуживающий его Cloudflare видят IP-адрес соединения. На нашем сервере запросы к /recap-time не записываются в журнал доступа. Плеер не передаёт названия треков, данные аккаунта или постоянный идентификатор устройства. При обычном прослушивании такая проверка не выполняется.', 'When you open your recap, the player checks the time with nocturne.razex.online if needed. The site and its provider Cloudflare see the IP address of the connection. Access logging is disabled for this endpoint on our server. The player sends no track titles, account details or persistent device identifier. Regular playback never triggers this check.')}</p>
+        <p>{words('Если ты подключил Navidrome, этот сервер получает отметки о прослушивании серверных треков. В итогах можно по своему желанию добавить историю из аккаунта на этом сервере. Карточка для отправки создаётся на устройстве. Ты сам выбираешь, с кем ею поделиться.', 'If you connect to Navidrome, that server receives playback reports for its tracks. You can choose to include listening history from your account on that server in your recap. The player creates the share card on your device, and you choose whom to share it with.')}</p>
+      </>,
+    },
+    {
       id: 'children', title: t('Дети'),
-      body: <p>{t('Приложение не предназначено специально для детей и не собирает данные ни у кого, включая детей.')}</p>,
+      body: <p>{t('Приложение рассчитано на широкую аудиторию. Оно не запрашивает возраст. Описанные здесь правила одинаковы для всех пользователей.')}</p>,
     },
     {
       id: 'changes', title: t('Изменения'),
@@ -66,5 +74,5 @@ export function Privacy() {
   ]
   return <GuideLayout page="privacy" title={t('Политика конфиденциальности')}
     lead={words('Nocturne Player хранит личную медиатеку на устройстве. За музыкой плеер обращается к твоему серверу или к выбранному тобой источнику. В приложении нет рекламы и аналитики.', 'Nocturne Player stores your personal library on your device. To play online music, it contacts your server or a source you choose. The app has no ads or analytics.')}
-    meta={<time dateTime="2026-12-04">{words('Обновлено 4 декабря 2026 года.', 'Updated 4 December 2026.')}</time>} sections={sections} />
+    meta={<time dateTime="2026-12-15">{words('Обновлено 15 декабря 2026 года.', 'Updated 15 December 2026.')}</time>} sections={sections} />
 }

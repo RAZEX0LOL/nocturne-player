@@ -36,7 +36,7 @@ private enum class SettingsPage(val title: String, val icon: ImageVector) {
     appearance("Оформление", Icons.Rounded.Palette), player("Плеер", Icons.Rounded.Album),
     sound("Звук", Icons.Rounded.Tune), lyrics("Текст песни", Icons.AutoMirrored.Rounded.Subject),
     downloads("Загрузки", Icons.Rounded.Download), connection("Сервер и язык", Icons.Rounded.Dns),
-    about("О приложении", Icons.Rounded.Info), equalizer("Эквалайзер", Icons.Rounded.GraphicEq),
+    statistics("Статистика", Icons.Rounded.BarChart), about("О приложении", Icons.Rounded.Info), equalizer("Эквалайзер", Icons.Rounded.GraphicEq),
 }
 
 private fun pageSummary(page: SettingsPage, vm: MusicViewModel): String {
@@ -48,6 +48,7 @@ private fun pageSummary(page: SettingsPage, vm: MusicViewModel): String {
         SettingsPage.lyrics -> "${NumberFormat.getPercentInstance(appLocale()).format(s.lyricsScale)} · ${tr(if (s.lyricsCenter) "По центру" else "По левому краю")}"
         SettingsPage.downloads -> tr(if (s.downloadOverWifiOnly) "Только по Wi-Fi" else "Любая сеть")
         SettingsPage.connection -> "${vm.client?.credentials?.server?.host ?: tr(if (vm.demo) "Демоверсия" else "На телефоне")} · ${tr(s.language.title)}"
+        SettingsPage.statistics -> tr("Мой год в музыке")
         SettingsPage.about -> "Nocturne Player ${BuildConfig.VERSION_NAME}"
         SettingsPage.equalizer -> tr(if (!s.equalizerEnabled) "Выключено" else Settings.EQ_PRESETS.entries.firstOrNull { it.value == s.equalizerGains }?.key ?: "Вручную")
     }
@@ -55,6 +56,9 @@ private fun pageSummary(page: SettingsPage, vm: MusicViewModel): String {
 
 @Composable internal fun SettingsStudio(vm: MusicViewModel, close: () -> Unit) {
     var page by rememberSaveable { mutableStateOf<SettingsPage?>(null) }
+    val showRecap = LocalRecapYear.current != null
+    val availablePage = page.takeUnless { !showRecap && it == SettingsPage.statistics }
+    LaunchedEffect(showRecap) { if (!showRecap && page == SettingsPage.statistics) page = null }
     var wide by remember { mutableStateOf(false) }
     val back: () -> Unit = {
         if (page == SettingsPage.equalizer) page = SettingsPage.sound
@@ -67,7 +71,7 @@ private fun pageSummary(page: SettingsPage, vm: MusicViewModel): String {
             BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
                 val split = maxWidth >= 740.dp && LocalDensity.current.fontScale < 1.65f
                 SideEffect { wide = split }
-                val detail = page ?: if (split) SettingsPage.appearance else null
+                val detail = availablePage ?: if (split) SettingsPage.appearance else null
                 val sections = rememberSaveableStateHolder()
                 Column(Modifier.fillMaxSize().imePadding()) {
                     Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
@@ -83,7 +87,7 @@ private fun pageSummary(page: SettingsPage, vm: MusicViewModel): String {
                         if (split || detail == null) sections.SaveableStateProvider("index") {
                             Column((if (split) Modifier.width(284.dp) else Modifier.fillMaxWidth()).verticalScroll(rememberScrollState()).padding(14.dp),
                                 verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                                SettingsPage.entries.filter { it != SettingsPage.equalizer }.forEach { item ->
+                                SettingsPage.entries.filter { it != SettingsPage.equalizer && (showRecap || it != SettingsPage.statistics) }.forEach { item ->
                                     val selected = split && (item == detail || item == SettingsPage.sound && detail == SettingsPage.equalizer)
                                     PageLink(tr(item.title), pageSummary(item, vm), item.icon, "settings_${item.name}", selected) { page = item }
                                 }
@@ -179,6 +183,7 @@ private fun pageSummary(page: SettingsPage, vm: MusicViewModel): String {
 @Composable private fun SettingsContent(page: SettingsPage, vm: MusicViewModel, open: (SettingsPage) -> Unit, close: () -> Unit) {
     val s = vm.settings
     when (page) {
+        SettingsPage.statistics -> RecapEntry("settings_recap_entry")
         SettingsPage.appearance -> {
             StudioGroup(tr("Внешний вид")) {
                 StylePreview(s)

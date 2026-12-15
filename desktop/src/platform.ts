@@ -188,14 +188,14 @@ export async function navidromeApi<T>(login: NavidromeLogin, method: string, pat
   if (isDesktop()) return invoke<T>('navidrome_api', { login, method, path, body })
   const base = login.server.replace(/\/$/, '')
   const auth = await fetch(`${base}/auth/login`, {
-    method: 'POST',
+    method: 'POST', redirect: 'error',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ username: login.username, password: login.password }),
   })
   if (!auth.ok) throw new Error(`Navidrome ${auth.status}`)
   const { token } = (await auth.json()) as { token: string }
   const response = await fetch(`${base}${path}`, {
-    method,
+    method, redirect: 'error',
     headers: { 'X-ND-Authorization': `Bearer ${token}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
     body: body ? JSON.stringify(body) : undefined,
   })
@@ -206,4 +206,13 @@ export async function navidromeApi<T>(login: NavidromeLogin, method: string, pat
 
 export async function unmeteredNetwork(): Promise<boolean> {
   return isDesktop() ? invoke<boolean>('network_unmetered') : false
+}
+
+export async function saveYearCard(bytes: Uint8Array, year: number) {
+  return invoke<boolean>('save_year_card', { year, bytes: Array.from(bytes) })
+}
+
+export async function recapTick(): Promise<import('./core/recap-clock').RecapTick> {
+  if (isDesktop()) return { elapsed: await invoke<number>('recap_uptime') }
+  return { elapsed: performance.now(), wall: Date.now() }
 }

@@ -27,6 +27,10 @@ import type { ReplayGainMode } from '../core/replaygain'
 import { recoverListening, claimListening, type ListeningSession, keepScrobble, orderedScrobbles, remainingScrobbles, type ScrobblePlay } from '../core/scrobbles'
 import { chooseSource, isLocalId, offlinePreparation, type Availability } from '../core/source'
 import * as platform from '../platform'
+import { ListeningHistory, readYear, cachedServerYear, cacheServerYear } from './listening-history'
+import { recapSeasonYear, yearSummary, DEVICE_HISTORY } from '../core/year-in-music'
+import { fetchRecapTime, RecapGrant } from '../core/recap-clock'
+import { fetchServerYear } from '../core/server-history'
 import { AccountRepository, SessionEpoch } from './persistence'
 import { forgetCredentials, hasSavedAccount, loadCredentials, saveCredentials } from './vault'
 
@@ -110,6 +114,7 @@ export interface Settings extends PersonalStyle {
 /** Что открыто в основной области окна. */
 export type View =
   | { kind: 'home' }
+  | { kind: 'year' }
   | { kind: 'local'; albums?: boolean }
   | { kind: 'downloads' }
   | { kind: 'albums' }
@@ -153,6 +158,9 @@ export interface State {
   notice?: string
   view: View
   history: View[]
+  recapYear?: number
+  confirmedRecapYear?: number
+  recapCheck: 'checking' | 'unavailable' | 'closed'
   recent: Album[]
   newestSongs: Song[]
   newestCheckedAt?: number
@@ -303,6 +311,7 @@ class Store {
   private currentSource?: { entryId: string; source: string }
   private loadAttempt = 0
   private listening?: ListeningSession
+  private readonly historyLog = new ListeningHistory()
   private flushing = false
   private runningDownloads = false
   private repairingDownload?: string
@@ -343,6 +352,7 @@ class Store {
     this.playlistWrites.clear()
     this.artistFilter = ''
     clearTimeout(this.queueSyncTimer)
+    this.historyLog.finish()
     this.engine.reset()
     this.deferredResume = undefined
     this.currentSource = undefined
@@ -356,7 +366,10 @@ class Store {
       albums: [], albumsComplete: false, artists: [], playlists: [], genres: [], ratings: {}, smartIds: new Set(),
       recent: [], newestSongs: [], newestCheckedAt: undefined, newestFailed: false, newestChecking: false, catalogCheckedAt: undefined, catalogRefresh: 'idle', shelves: { played: [], frequent: [], random: [], loaded: false }, starred: [], starredAlbums: undefined, starredIds: new Set(),
       downloads: {}, downloadedSongs: [], coverFiles: {}, downloading: {}, failedDownloads: [], downloadWait: undefined, activeDownload: undefined, search: undefined })
+    const device = deviceRepository.read<DeviceCollection>('localCollections') ?? { favorites: [], lists: {} }
+    const yearLists = this.repository()?.read<DeviceCollection['lists']>('yearLists') ?? {}
     this.patch({
+      deviceCollection: { ...device, lists: { ...device.lists, ...yearLists } },
       savedPlaylists: this.repository()?.read<Record<string, SavedPlaylist>>('savedPlaylists') ?? {},
       albumChecks: this.repository()?.read<Record<string, AlbumCheck>>('albumChecks') ?? {},
     })
@@ -383,6 +396,8 @@ class Store {
     serverless: false,
     view: { kind: 'home' },
     history: [],
+    recapYear: recapSeasonYear(),
+    recapCheck: 'checking',
     recent: [],
     newestSongs: [],
     catalogRefresh: 'idle',
@@ -461,6 +476,7 @@ class Store {
       return next !== null && queue.items[next]?.song.id === songID
     }
     this.engine.onTimeUpdate = (position, duration) => {
+      this.historyLog.sample(position, duration, this.engine.playing && !this.state.buffering, this.state.settings.playbackRate)
       this.patch({ position, duration })
       // Прослушивание засчитывается после половины трека или четырёх минут — как у Navidrome.
       if (!this.scrobbled && duration > 30 && position >= Math.min(duration / 2, 240)) void this.scrobble()
@@ -475,12 +491,19 @@ class Store {
       updatePositionState(position, duration)
     }
     this.engine.onStateChange = (playing, buffering) => {
+      this.historyLog.sample(this.engine.position, this.engine.duration, playing && !buffering, this.state.settings.playbackRate)
       this.patch({ playing, buffering })
       // Поставили на паузу — самое время сохранить место: дальше, скорее всего, другое устройство.
       if (!playing && !buffering) this.scheduleQueueSync(500)
       if ('mediaSession' in navigator) navigator.mediaSession.playbackState = playing ? 'playing' : 'paused'
     }
-    this.engine.onError = (message) => this.patch({ error: message })
+    this.engine.onError = (message) => {
+      this.historyLog.sample(this.engine.position, this.engine.duration, false, this.state.settings.playbackRate)
+      this.patch({ error: message })
+    }
+    window.addEventListener('pagehide', () => {
+      this.historyLog.sample(this.engine.position, this.engine.duration, false, this.state.settings.playbackRate)
+    })
     this.applySettings()
     if (platform.isDesktop()) setInterval(() => { void this.processDownloads(); void this.prepareOffline() }, 30_000)
     window.addEventListener('online', () => { this.patch({ networkAvailable: true }); void this.reconnect() })
@@ -768,19 +791,131 @@ class Store {
 
   // MARK: - Навигация
 
+  private recapGrant?: RecapGrant
+  private recapRequest?: AbortController
+  private recapTimer?: ReturnType<typeof setTimeout>
+
+  private syncRecapHint() {
+    // Календарь компьютера управляет только видимостью кнопки, никогда не доступом к данным.
+    const recapYear = this.recapGrant?.year ?? recapSeasonYear()
+    if (this.state.recapYear !== recapYear) this.patch({recapYear})
+  }
+
+  private expireRecap() {
+    const hadOpenReport = this.state.view.kind === 'year' && this.state.confirmedRecapYear !== undefined
+    clearTimeout(this.recapTimer)
+    this.recapGrant = undefined
+    const history = this.state.history.filter(view => view.kind !== 'year')
+    const change: Partial<State> = {confirmedRecapYear: undefined, recapYear: recapSeasonYear(), history}
+    if (hadOpenReport) change.view = history.pop() ?? {kind: 'home'}
+    this.patch(change)
+    if (change.view) void this.load(change.view)
+  }
+
+  async hasRecapAccess() {
+    const grant = this.recapGrant
+    if (!grant) return false
+    const tick = await platform.recapTick().catch(() => undefined)
+    if (grant !== this.recapGrant) return false
+    const remaining = tick ? grant.remaining(tick) : 0
+    if (remaining <= 0) {
+      this.expireRecap()
+      return false
+    }
+    // При пробуждении WebView может не получить focus. Локальная сверка не обращается в сеть.
+    clearTimeout(this.recapTimer)
+    this.recapTimer = setTimeout(() => { void this.hasRecapAccess() }, Math.min(remaining, 30_000))
+    return true
+  }
+
+  async checkRecapTime() {
+    const view = this.state.view
+    if (view.kind !== 'year') return
+    this.recapRequest?.abort()
+    const request = new AbortController()
+    this.recapRequest = request
+    this.patch({recapCheck: 'checking', confirmedRecapYear: undefined})
+    const active = () => this.state.view === view && this.recapRequest === request
+    const timeout = setTimeout(() => request.abort(), 8000)
+    try {
+      if (await this.hasRecapAccess()) {
+        if (active()) this.patch({confirmedRecapYear: this.recapGrant?.year})
+        return
+      }
+      if (!active()) return
+      const start = await platform.recapTick()
+      if (!active()) return
+      const serverTime = await fetchRecapTime(request.signal)
+      const received = await platform.recapTick()
+      if (!active()) return
+      const grant = RecapGrant.fromResponse(serverTime, start, received)
+      if (!grant) {
+        this.patch({recapCheck: 'closed'})
+        return
+      }
+      this.recapGrant = grant
+      this.patch({confirmedRecapYear: grant.year, recapYear: grant.year})
+      await this.hasRecapAccess()
+    } catch {
+      if (active()) this.patch({recapCheck: 'unavailable'})
+    } finally {
+      clearTimeout(timeout)
+      if (this.recapRequest === request) this.recapRequest = undefined
+    }
+  }
+
+  observeRecapSeason() {
+    let timer: ReturnType<typeof setTimeout>
+    const check = () => {
+      clearTimeout(timer)
+      this.syncRecapHint()
+      void this.hasRecapAccess()
+      const now = new Date()
+      const midnight = new Date(now)
+      midnight.setUTCHours(24, 0, 0, 0)
+      timer = setTimeout(check, midnight.getTime() - now.getTime())
+    }
+    const freeze = () => {
+      // У обычной вкладки нет системного таймера с учётом сна, при заморозке теряем подтверждение.
+      if (!platform.isDesktop()) {
+        this.recapRequest?.abort()
+        if (this.recapGrant) this.expireRecap()
+      }
+    }
+    check()
+    window.addEventListener('focus', check)
+    window.addEventListener('pageshow', check)
+    window.addEventListener('pagehide', freeze)
+    document.addEventListener('freeze', freeze)
+    document.addEventListener('visibilitychange', check)
+    return () => {
+      clearTimeout(timer)
+      clearTimeout(this.recapTimer)
+      window.removeEventListener('focus', check)
+      window.removeEventListener('pageshow', check)
+      window.removeEventListener('pagehide', freeze)
+      document.removeEventListener('freeze', freeze)
+      document.removeEventListener('visibilitychange', check)
+    }
+  }
+
   open(view: View) {
+    this.syncRecapHint()
+    if (view.kind === 'year' && this.state.recapYear === undefined) return
     this.patch({ view, history: [...this.state.history, this.state.view].slice(-30) })
     void this.load(view)
   }
 
   /** Разделы бокового меню открываются заново, без истории «назад». */
   section(view: View) {
+    this.syncRecapHint()
+    if (view.kind === 'year' && this.state.recapYear === undefined) return
     this.patch({ view: { ...view }, history: [] })
     void this.load(view)
   }
 
   back() {
-    const history = [...this.state.history]
+    const history = this.state.history.filter(view => view.kind !== 'year' || this.recapGrant)
     const view = history.pop()
     if (view) {
       this.patch({ view, history })
@@ -797,6 +932,8 @@ class Store {
   }
 
   private async load(view: View) {
+    if (view.kind === 'year') return this.checkRecapTime()
+    this.recapRequest?.abort()
     const current = this.epoch.capture()
     const commit = (change: Partial<State>) => { if (current()) this.patch(change) }
     if (view.kind === 'local' || view.kind === 'downloads') return void this.loadOnDisk()
@@ -1102,7 +1239,8 @@ class Store {
 
   private writeDeviceCollection(change: Partial<DeviceCollection>) {
     const deviceCollection = { ...this.state.deviceCollection, ...change }
-    if (!deviceRepository.write('localCollections', deviceCollection)) {
+    const lists = Object.fromEntries(Object.entries(deviceCollection.lists).filter(([id]) => !id.startsWith('year-account:')))
+    if (!deviceRepository.write('localCollections', { ...deviceCollection, lists })) {
       this.patch({ error: t('Не удалось сохранить коллекцию на устройстве.') })
       return false
     }
@@ -1112,7 +1250,18 @@ class Store {
 
   private writeDevicePlaylist(playlist: Playlist, songs: Song[]) {
     const stored = { playlist: { ...playlist, songCount: songs.length }, songs }
-    return this.writeDeviceCollection({ lists: { ...this.state.deviceCollection.lists, [playlist.id]: stored } })
+    const lists = { ...this.state.deviceCollection.lists, [playlist.id]: stored }
+    return playlist.id.startsWith('year-account:') ? this.writeYearLists(lists) : this.writeDeviceCollection({ lists })
+  }
+
+  private writeYearLists(lists: DeviceCollection['lists']) {
+    const scoped = Object.fromEntries(Object.entries(lists).filter(([id]) => id.startsWith('year-account:')))
+    if (!this.repository()?.write('yearLists', scoped)) {
+      this.patch({ error: t('Не удалось сохранить плейлист на устройстве.') })
+      return false
+    }
+    this.patch({ deviceCollection: { ...this.state.deviceCollection, lists } })
+    return true
   }
 
   createDeviceAlbum(name: string, selected: ReadonlySet<string>) {
@@ -1408,7 +1557,7 @@ class Store {
   async addToPlaylist(playlist: Playlist, songs: Song[]) {
     if (playlist.device) {
       const list = this.state.deviceCollection.lists[playlist.id]
-      const local = songs.filter((song) => isLocalId(song.id))
+      const local = playlist.id.startsWith('year-account:') ? songs.filter(song => !isRadio(song)) : songs.filter((song) => isLocalId(song.id))
       if (list && local.length && this.writeDevicePlaylist(list.playlist, [...list.songs, ...local]))
         this.showNotice(t('Добавлено в «{name}»: {n}', { name: playlist.name, n: local.length }))
       return
@@ -1495,7 +1644,7 @@ class Store {
   async deletePlaylist(playlist: Playlist) {
     if (playlist.device) {
       const { [playlist.id]: removed, ...lists } = this.state.deviceCollection.lists
-      if (removed && this.writeDeviceCollection({ lists }) && this.state.view.kind === 'playlist' && this.state.view.playlist.id === playlist.id)
+      if (removed && (playlist.id.startsWith('year-account:') ? this.writeYearLists(lists) : this.writeDeviceCollection({ lists })) && this.state.view.kind === 'playlist' && this.state.view.playlist.id === playlist.id)
         this.section({ kind: 'playlists' })
       return
     }
@@ -1514,8 +1663,66 @@ class Store {
 
   private get navidromeLogin(): platform.NavidromeLogin | undefined {
     const credentials = this.state.client?.credentials
-    if (!credentials) return undefined
+    if (!credentials || !this.state.client?.isNavidrome) return undefined
     return { server: credentials.server.toString(), username: credentials.username, password: credentials.password }
+  }
+
+  async yearInMusic(year: number, signal: AbortSignal, refreshServer = false) {
+    const grant = this.recapGrant
+    if (!await this.hasRecapAccess()) throw new DOMException('Recap season closed', 'AbortError')
+    const current = this.epoch.capture()
+    const assertCurrent = () => {
+      signal.throwIfAborted()
+      if (!current()) throw new DOMException('Account changed', 'AbortError')
+      if (!grant || grant !== this.recapGrant || year > grant.year) throw new DOMException('Recap season closed', 'AbortError')
+    }
+    assertCurrent()
+    const account = this.queueOwner ?? DEVICE_HISTORY
+    const client = this.state.client
+    const login = this.navidromeLogin
+    const eligible = !!client?.supportsListeningHistory && !!login && this.online
+    await this.historyLog.flush()
+    const local = await readYear(account, year)
+    let server = client ? await cachedServerYear(account, year) : undefined
+    let unavailable = false
+    assertCurrent()
+    if (refreshServer && eligible) {
+      const known = new Map<string, Song>()
+      for (const song of [...server?.songs ?? [], ...this.state.newestSongs, ...this.state.starred, ...this.state.downloadedSongs,
+          ...Object.values(this.state.songs).flat(), ...local.filter(play => play.scope === account).map(play => play.song)]) {
+        known.set(song.id, song)
+      }
+      try {
+        const fresh = await fetchServerYear(year, path => platform.navidromeApi(login, 'GET', path),
+          id => client.song(id, signal), known, signal, offset => client.songPage(offset, signal))
+        assertCurrent()
+        server = fresh
+        await cacheServerYear(account, year, fresh)
+      } catch {
+        assertCurrent()
+        unavailable = true
+      }
+    }
+    assertCurrent()
+    if (!await this.hasRecapAccess()) throw new DOMException('Recap season closed', 'AbortError')
+    assertCurrent()
+    const metadata = new Map(server?.songs.map(song => [song.id, song]))
+    return { ...yearSummary(year, account, local, server?.events ?? [], metadata), imported: !!server,
+      unavailable, historyError: this.historyLog.failed }
+  }
+
+  savedYearPlaylist(year: number) {
+    return this.state.deviceCollection.lists[(this.state.client ? 'year-account:' : 'year-device:') + year]?.playlist
+  }
+
+  async saveYearPlaylist(year: number, songs: Song[]) {
+    const current = this.epoch.capture()
+    if (!songs.length || !await this.hasRecapAccess() || !current() || !this.recapGrant || year > this.recapGrant.year) return
+    const id = (this.state.client ? 'year-account:' : 'year-device:') + year
+    const old = this.savedYearPlaylist(year)
+    if (old) return this.open({ kind: 'playlist', playlist: old })
+    const playlist = { id, name: t('Мой {year}', { year }), device: true }
+    if (this.writeDevicePlaylist(playlist, songs)) this.open({ kind: 'playlist', playlist })
   }
 
   /** Какие из плейлистов умные: у них есть правила. Не Navidrome (Gonic, Airsonic) — null. */
@@ -2125,6 +2332,7 @@ class Store {
     this.startedAt = restoredListening?.startedAt ?? Date.now()
     this.scrobbled = restoredListening?.submitted ?? false
     this.listening = restoredListening ?? { account: this.queueOwner ?? 'on-device', songId: song.id, playId: crypto.randomUUID(), startedAt: this.startedAt, submitted: false }
+    this.historyLog.start(this.listening, song)
     this.playbackTrace.record('track', {position: Math.round(from)})
     this.currentSource = { entryId: entry.id, source }
     await this.engine.load(url, song, this.replayGainFor(queue.position), autoplay, isWebTrack(song.id) && source === 'stream', from)
@@ -2272,6 +2480,7 @@ class Store {
   }
 
   seek(position: number) {
+    this.historyLog.seek()
     const pending = this.deferredResume
     if (pending && pending.entry === this.state.queue?.current) {
       pending.position = position

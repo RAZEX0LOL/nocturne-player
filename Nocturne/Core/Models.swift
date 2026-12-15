@@ -222,6 +222,7 @@ struct PlayQueue: Decodable, Sendable {
 struct ServerError: Decodable, Sendable { let code: Int; let message: String? }
 struct ServerResponse: Decodable, Sendable {
     let status: String
+    var type: String?
     var error: ServerError?
     var albumList2: AlbumList?
     var album: Album?
@@ -230,6 +231,7 @@ struct ServerResponse: Decodable, Sendable {
     var artists: ArtistList?
     var artist: Artist?
     var searchResult3: SearchResult?
+    var song: Song?
     var starred2: Starred?
     var topSongs: SongList?
     var randomSongs: SongList?
@@ -577,6 +579,193 @@ enum PlaylistArchive {
         } catch {
             try? FileManager.default.removeItem(at: stage)
             throw error
+        }
+    }
+}
+
+struct DevicePlaylist: Codable {
+    let id: String
+    var name: String
+    var songIDs: [String]
+    var serverAccount: String?
+    var serverTracks: [String: Song]?
+
+    func belongs(to account: String?) -> Bool { serverAccount == nil || serverAccount == account }
+}
+
+extension Array where Element == DevicePlaylist {
+    // Один и тот же индекс разрешает чтение и изменение, в том числе при открытом окне и смене аккаунта.
+    func accessibleIndex(_ id: String, account: String?) -> Int? {
+        firstIndex { $0.id == id && $0.belongs(to: account) }
+    }
+}
+
+/// Серверная запись фиксирует факт прослушивания, но не его длительность.
+struct ServerListen: Codable, Sendable {
+    let id: Int64
+    let mediaFileId: String
+    let submissionTime: Int64
+}
+
+/// Снимок живёт только в памяти. ContinuousClock учитывает сон устройства и не зависит от его календаря.
+struct RecapTimeSample: Sendable {
+    let date: Date
+    let received: ContinuousClock.Instant
+    let expires: ContinuousClock.Instant
+
+    init?(date: Date, started: ContinuousClock.Instant, received: ContinuousClock.Instant) {
+        guard started <= received, started.duration(to: received) <= .seconds(10),
+              let month = ListeningYear.utcCalendar.dateInterval(of: .month, for: date) else { return nil }
+        // Date имеет точность до секунды. Окно отсчитываем с начала запроса с запасом на округление.
+        let lifetime = min(86_400, month.end.timeIntervalSince(date) - 1)
+        let expires = started.advanced(by: .seconds(lifetime))
+        guard received < expires else { return nil }
+        self.date = date
+        self.received = received
+        self.expires = expires
+    }
+
+    func trustedDate(at instant: ContinuousClock.Instant) -> Date? {
+        guard instant >= received, instant < expires else { return nil }
+        let elapsed = received.duration(to: instant).components
+        return date.addingTimeInterval(Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18)
+    }
+}
+
+struct ListeningYear {
+    struct Event {
+        let song: Song
+        let date: Date
+        let counted: Bool
+        let seconds: Double?
+        var estimated = false
+        var matchesServer = false
+        var mayOverlapServer = false
+
+        static func deviceRecord(song: Song, date: Date, seconds: Double, counted: Bool?,
+                                 owner: String?, activeAccount: String?, local: Bool) -> Self {
+            let onServer = !local && activeAccount != nil
+            return Self(song: song, date: date, counted: counted != false, seconds: seconds,
+                        estimated: counted == nil,
+                        matchesServer: onServer && counted != nil && owner == activeAccount,
+                        mayOverlapServer: onServer && counted == nil && (owner == nil || owner == activeAccount))
+        }
+    }
+
+    struct Track: Identifiable {
+        let song: Song
+        var count: Int
+        var latest: Date
+        var id: String { song.id }
+    }
+
+    struct Month: Identifiable {
+        let date: Date
+        let count: Int
+        let track: Track
+        let artist: String?
+        var id: Date { date }
+    }
+
+    let tracks: [Track]
+    let months: [Month]
+    let count: Int
+    let artistCount: Int
+    let topArtist: String?
+    let activeDays: Int
+    let seconds: Double
+    let estimated: Bool
+    let possibleLegacyOverlap: Bool
+    let first: Date?
+    let last: Date?
+
+    static func calendar(timeZone: TimeZone = .current) -> Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        return calendar
+    }
+
+    static var utcCalendar: Calendar { calendar(timeZone: .gmt) }
+
+    static func seasonYear(at date: Date) -> Int? {
+        let parts = utcCalendar.dateComponents([.month, .year], from: date)
+        return parts.month == 12 ? parts.year : nil
+    }
+
+    static func interval(_ year: Int, calendar: Calendar) -> DateInterval {
+        let start = calendar.date(from: DateComponents(year: year, month: 1, day: 1))!
+        return DateInterval(start: start, end: calendar.date(byAdding: .year, value: 1, to: start)!)
+    }
+
+    init(year: Int, calendar: Calendar, local: [Event], remote: [ServerListen],
+         songs: [String: Song], now: Date = .now) {
+        struct Stamp: Hashable { let song: String; let second: Int64 }
+        let span = Self.interval(year, calendar: calendar)
+        func inYear(_ date: Date) -> Bool { date >= span.start && date < span.end && date <= now }
+        var events = local.filter { inYear($0.date) }
+        seconds = events.compactMap(\.seconds).filter { $0.isFinite && $0 > 0 }.reduce(0, +)
+        estimated = events.contains { $0.estimated && ($0.seconds ?? 0) > 0 }
+        // Navidrome округляет дату до секунд. Сопоставляем по одному событию, сохраняя настоящие повторы.
+        var corresponding: [Stamp: Int] = [:]
+        for event in events where event.counted && event.matchesServer {
+            corresponding[Stamp(song: event.song.id, second: Int64(floor(event.date.timeIntervalSince1970))), default: 0] += 1
+        }
+        let legacyDays = Set(events.filter { $0.counted && $0.mayOverlapServer }.map {
+            Stamp(song: $0.song.id, second: Int64(calendar.startOfDay(for: $0.date).timeIntervalSince1970))
+        })
+        var overlaps = false
+        var seen = Set<Int64>()
+        for record in remote where seen.insert(record.id).inserted {
+            let date = Date(timeIntervalSince1970: Double(record.submissionTime))
+            guard inYear(date) else { continue }
+            let key = Stamp(song: record.mediaFileId, second: record.submissionTime)
+            if let remaining = corresponding[key], remaining > 0 {
+                corresponding[key] = remaining - 1
+            } else {
+                overlaps = overlaps || legacyDays.contains(Stamp(song: record.mediaFileId, second: Int64(calendar.startOfDay(for: date).timeIntervalSince1970)))
+                let song = songs[record.mediaFileId] ?? Song(id: record.mediaFileId, title: String(localized: "Недоступный трек"))
+                events.append(Event(song: song, date: date, counted: true, seconds: nil))
+            }
+        }
+        possibleLegacyOverlap = overlaps
+        let plays = events.filter(\.counted)
+        count = plays.count
+        first = events.map(\.date).min()
+        last = events.map(\.date).max()
+        activeDays = Set(plays.map { calendar.startOfDay(for: $0.date) }).count
+        let artists = Self.artists(plays)
+        artistCount = artists.count
+        topArtist = artists.first?.key
+        tracks = Self.rank(plays)
+        months = Dictionary(grouping: plays) { calendar.dateInterval(of: .month, for: $0.date)!.start }
+            .compactMap { date, entries in
+                guard let track = Self.rank(entries).first else { return nil }
+                return Month(date: date, count: entries.count, track: track, artist: Self.artists(entries).first?.key)
+            }.sorted { $0.date < $1.date }
+    }
+
+    private static func artists(_ events: [Event]) -> [(key: String, value: [Event])] {
+        let groups = Dictionary(grouping: events.filter { !($0.song.artist?.isEmpty ?? true) }) { $0.song.artist! }
+        return groups.sorted { left, right in
+            if left.value.count != right.value.count { return left.value.count > right.value.count }
+            let a = left.value.map(\.date).max(), b = right.value.map(\.date).max()
+            if let a, let b, a != b { return a > b }
+            return left.key < right.key
+        }
+    }
+
+    private static func rank(_ events: [Event]) -> [Track] {
+        var tracks: [String: Track] = [:]
+        for event in events {
+            var item = tracks[event.song.id] ?? Track(song: event.song, count: 0, latest: event.date)
+            item.count += 1
+            item.latest = max(item.latest, event.date)
+            tracks[event.song.id] = item
+        }
+        return tracks.values.sorted {
+            if $0.count != $1.count { return $0.count > $1.count }
+            if $0.latest != $1.latest { return $0.latest > $1.latest }
+            return $0.id < $1.id
         }
     }
 }

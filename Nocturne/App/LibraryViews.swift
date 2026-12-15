@@ -47,6 +47,7 @@ struct HomeView: View {
                 Rectangle().fill(Theme.divider).frame(height: 0.5).accessibilityHidden(true)
                 ScrollView {
                     VStack(alignment: .leading, spacing: 22) {
+                        if let year = ListeningYearSeason.shared.hintYear { ListeningYearLink(year: year) }
                         if library.onDeviceOnly {
                             DeviceListeningOverview(wide: wide, openQueue: showQueue)
                         } else {
@@ -610,7 +611,7 @@ struct LibraryView: View {
                     }
                     Spacer(); Image(systemName: "chevron.right").font(.footnote).foregroundStyle(Theme.secondary)
                 }.contentShape(Rectangle())
-            }.buttonStyle(.plain)
+            }.buttonStyle(.plain).accessibilityIdentifier("library.playlist." + playlist.id)
         }
     }
 
@@ -1334,7 +1335,10 @@ struct PlaylistDetailView: View {
     private var onDevice: Bool { LocalLibrary.shared.isPlaylist(playlist.id) }
     @State private var cachedOnly = false
     private var offline: Bool { !onDevice && (library.isOffline || cachedOnly) }
-    private var playable: [Song] { offline ? songs.filter { downloads.isDownloaded($0) } : songs }
+    private func canPlay(_ song: Song) -> Bool {
+        LocalLibrary.isLocal(song.id) || !(offline || library.isOffline) || downloads.isDownloaded(song)
+    }
+    private var playable: [Song] { songs.filter(canPlay) }
     private var pinned: Bool { library.pinnedPlaylists.contains(playlist.id) }
     @State private var error: String?
     @State private var loading = true
@@ -1361,7 +1365,7 @@ struct PlaylistDetailView: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
-                    if onDevice {
+                    if onDevice && LocalLibrary.shared.canExportPlaylist(playlist.id) {
                         Button(String(localized: "Экспортировать с файлами"), systemImage: "square.and.arrow.up") {
                             exportTask = Task {
                                 defer { exportTask = nil }
@@ -1454,7 +1458,7 @@ struct PlaylistDetailView: View {
                 if let error { Text(error).foregroundStyle(Theme.secondary).listRowBackground(Color.clear) }
                 ForEach(Array(songs.enumerated()), id: \.offset) { index, song in
                     SongRow(song: song, isCurrent: isSource ? currentRow == index : nil, titleLineLimit: 2) { play(at: index) }
-                        .disabled(offline && !downloads.isDownloaded(song))
+                        .disabled(!canPlay(song))
                         .deleteDisabled(offline)
                         .listRowBackground(Color.clear).listRowSeparator(.hidden)
                         .accessibilityIdentifier("playlist.track.\(index)")
@@ -1509,9 +1513,9 @@ struct PlaylistDetailView: View {
 
     private func play(at index: Int) {
         guard songs.indices.contains(index) else { return }
-        if offline {
-            guard downloads.isDownloaded(songs[index]) else { return }
-            let position = songs.prefix(index).filter { downloads.isDownloaded($0) }.count
+        if offline || library.isOffline {
+            guard canPlay(songs[index]) else { return }
+            let position = songs.prefix(index).filter(canPlay).count
             player.play(playable, at: position, client: library.client, playlistID: playlist.id)
         } else { player.play(songs, at: index, client: library.client, playlistID: playlist.id) }
     }

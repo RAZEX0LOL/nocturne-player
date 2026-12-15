@@ -1,9 +1,9 @@
-//! Собственный API Navidrome (не Subsonic): нужен для правил умных плейлистов.
+//! Собственный API Navidrome: правила умных плейлистов и история прослушиваний.
 //!
 //! Вход — `POST /auth/login` с логином и паролем, дальше запросы с заголовком
 //! `X-ND-Authorization: Bearer <токен>`. Запросы идут отсюда, а не из окна: Navidrome не обязан
 //! разрешать странице приложения ходить в свой API (CORS), а из Rust ограничений нет.
-//! Ради безопасности окно может спросить только раздел плейлистов.
+//! Ради безопасности окно может спросить раздел плейлистов и свою историю прослушиваний.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -26,8 +26,11 @@ fn base(server: &str) -> String {
     server.trim_end_matches('/').to_string()
 }
 
-/// Только плейлисты: `/api/playlist` и `/api/playlist/<id>`, без выхода за пределы пути.
-pub fn allowed(path: &str) -> bool {
+/// История доступна только на чтение; изменение разрешено лишь для плейлистов.
+pub fn allowed(method: &str, path: &str) -> bool {
+    if path.split('?').next() == Some("/api/scrobble") {
+        return method == "GET";
+    }
     let Some(rest) = path.strip_prefix("/api/playlist") else { return false };
     let rest = rest.split('?').next().unwrap_or_default();
     rest.is_empty() || (rest.starts_with('/') && rest[1..].chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'))
@@ -49,11 +52,14 @@ async fn login(http: &reqwest::Client, login: &Login) -> Result<String, String> 
 
 #[tauri::command]
 pub async fn navidrome_api(login: Login, method: String, path: String, body: Option<Value>) -> Result<Value, String> {
-    if !allowed(&path) {
+    if !allowed(&method, &path) {
         return Err(format!("путь не разрешён: {path}"));
     }
     let method = Method::from_bytes(method.as_bytes()).map_err(|e| e.to_string())?;
-    let http = reqwest::Client::new();
+    let http = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(30))
+        .build().map_err(|e| e.to_string())?;
     let key = format!("{}|{}", base(&login.server), login.username);
     for attempt in 0..2 {
         let cached = TOKENS.lock().ok().and_then(|tokens| tokens.as_ref().and_then(|t| t.get(&key).cloned()));
@@ -92,14 +98,31 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_playlists_are_reachable() {
-        assert!(allowed("/api/playlist"));
-        assert!(allowed("/api/playlist/abc-123"));
-        assert!(allowed("/api/playlist?_start=0&_end=50"));
-        assert!(!allowed("/api/user"));
-        assert!(!allowed("/api/playlist/../user"));
-        assert!(!allowed("/api/playlistX"));
-        assert!(!allowed("/auth/login"));
+    fn playlists_and_read_only_history_are_reachable() {
+        assert!(allowed("GET", "/api/playlist"));
+        assert!(allowed("GET", "/api/playlist/abc-123"));
+        assert!(allowed("GET", "/api/playlist?_start=0&_end=50"));
+        assert!(allowed("GET", "/api/scrobble?from=1&to=2"));
+        assert!(!allowed("POST", "/api/scrobble"));
+        assert!(!allowed("GET", "/api/scrobble/../user"));
+        assert!(!allowed("GET", "/api/user"));
+        assert!(!allowed("GET", "/api/playlist/../user"));
+        assert!(!allowed("GET", "/api/playlistX"));
+        assert!(!allowed("GET", "/auth/login"));
+    }
+
+    #[test]
+    #[ignore]
+    fn reads_scrobble_history_from_mock() {
+        let server = std::env::var("NOCTURNE_MOCK").unwrap_or_else(|_| "http://127.0.0.1:4533/recap-desktop".into());
+        let login = Login { server, username: "test".into(), password: "demo".into() };
+        tauri::async_runtime::block_on(async {
+            let path = "/api/scrobble?from=1767225600&to=1798761599&_start=0&_end=2&_sort=id&_order=ASC";
+            let page = navidrome_api(login, "GET".into(), path.into(), None).await.unwrap();
+            let rows = page.as_array().unwrap();
+            assert_eq!(rows.len(), 2);
+            assert!(rows.iter().all(|row| row["mediaFileId"].is_string() && row["submissionTime"].is_number()));
+        });
     }
 
     /// Живая проверка против mock-сервера (`shared/mock-server`): вход, создание с правилами, чтение.

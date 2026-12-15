@@ -15,6 +15,7 @@ import androidx.media3.session.MediaSessionService
 class PlaybackService : MediaSessionService() {
     private var removeRouteListener: (() -> Unit)? = null
     private var session: MediaSession? = null
+    private var recap: RecapRecorder? = null
     private var effects: AudioEffects? = null
     private var settingsStore: SharedPreferences? = null
     private var settingsWatcher: SharedPreferences.OnSharedPreferenceChangeListener? = null
@@ -26,6 +27,7 @@ class PlaybackService : MediaSessionService() {
             setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), true)
             setHandleAudioBecomingNoisy(true)
         }
+        recap = RecapRecorder(RecapJournal.get(this), player).also(player::addListener)
         val openApp = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         session = MediaSession.Builder(this, player).setSessionActivity(openApp).build()
 
@@ -78,6 +80,7 @@ class PlaybackService : MediaSessionService() {
     override fun onDestroy() {
         removeRouteListener?.invoke()
         settingsWatcher?.let { settingsStore?.unregisterOnSharedPreferenceChangeListener(it) }
+        recap?.close()
         effects?.release()
         session?.run { player.release(); release() }
         session = null

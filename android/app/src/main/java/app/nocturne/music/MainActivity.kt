@@ -45,11 +45,15 @@ class MainActivity : ComponentActivity() {
             val coverHue = rememberCoverHue(vm.playback.current?.coverArt, vm.client, vm.coverFiles, vm.settings.accent == AccentTheme.cover)
             NocturneTheme(vm.settings.accent, vm.settings.theme, coverHue, vm.settings.corners, vm.settings.customAccent,
                 vm.settings.surfacePalette, vm.settings.highContrast) {
-                CompositionLocalProvider(LocalCoverFiles provides vm.coverFiles) { NocturneApp(vm) { cancelled ->
-                    vm.sharedAudioLink = null
-                    handledShare = true
-                    if (cancelled) moveTaskToBack(true)
-                } }
+                CompositionLocalProvider(LocalCoverFiles provides vm.coverFiles) {
+                    RecapSeasonProvider(vm) {
+                        NocturneApp(vm) { cancelled ->
+                            vm.sharedAudioLink = null
+                            handledShare = true
+                            if (cancelled) moveTaskToBack(true)
+                        }
+                    }
+                }
             }
             val playing = vm.playback.playing
             androidx.compose.runtime.LaunchedEffect(playing) { if (playing) requestNotificationsIfNeeded() }

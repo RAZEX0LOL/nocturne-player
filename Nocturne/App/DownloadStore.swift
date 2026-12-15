@@ -60,6 +60,7 @@ final class DownloadStore {
         }
     }
 
+    var clientAccount: String? { client?.credentials.account }
     var songs: [Song] { items.values.sorted { $0.date > $1.date }.map(\.song) }
     var totalSize: Int { items.values.reduce(0) { $0 + $1.size } }
 

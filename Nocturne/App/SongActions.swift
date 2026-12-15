@@ -136,11 +136,18 @@ struct PlaylistPicker: View {
     var onClose: (() -> Void)?
     private func close() { if let onClose { onClose() } else { dismiss() } }
 
+    private var destinations: [MusicPlaylist] {
+        let local = LocalLibrary.shared
+        if songs.allSatisfy({ LocalLibrary.isLocal($0.id) }) { return local.playlists }
+        let mixed = local.playlists.filter { local.acceptsServerSongs($0.id) }
+        return songs.contains(where: { LocalLibrary.isLocal($0.id) }) ? mixed : mixed + library.playlists
+    }
+
     var body: some View {
         NavigationStack {
             List {
                 Button { creating = true } label: { Label(String(localized: "Новый плейлист"), systemImage: "plus") }
-                ForEach(songs.allSatisfy { LocalLibrary.isLocal($0.id) } ? LocalLibrary.shared.playlists : library.playlists) { playlist in
+                ForEach(destinations) { playlist in
                     Button {
                         run(String(localized: "Добавлено в «\(playlist.name)»")) { try await library.add(songs, to: playlist) }
                     } label: {

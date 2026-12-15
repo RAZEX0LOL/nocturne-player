@@ -31,6 +31,7 @@ import {
   PlaylistView,
   SearchView,
 } from './ui/Views'
+import { YearEntry, YearDestination } from './ui/YearInMusic'
 import { t } from './i18n'
 import { isMac, modKey } from './native'
 
@@ -39,6 +40,7 @@ import { sectionsFor, LOCAL, HOME, SEARCH } from './ui/sections'
 /** Раздел, к которому относится открытая страница: по нему подсвечивается пункт меню. */
 const sectionOf: Record<View['kind'], View['kind']> = {
   home: 'home',
+  year: 'home',
   local: 'local',
   downloads: 'downloads',
   search: 'search',
@@ -56,9 +58,10 @@ const sectionOf: Record<View['kind'], View['kind']> = {
   smart: 'playlists',
 }
 
-function Content({ view, onQueue }: { view: View; onQueue: () => void }) {
+function Content({ view, recapYear, onQueue }: { view: View; recapYear?: number; onQueue: () => void }) {
   switch (view.kind) {
-    case 'home': return <HomeView onQueue={onQueue} />
+    case 'home': return <>{recapYear !== undefined && <YearEntry key={recapYear} year={recapYear} />}<HomeView onQueue={onQueue} /></>
+    case 'year': return <YearDestination />
     case 'local': return <LocalView />
     case 'downloads': return <DownloadsView />
     case 'search': return <SearchView />
@@ -83,7 +86,7 @@ function isTyping(target: EventTarget | null) {
 }
 
 export function App() {
-  const { status, error, notice, view, history, serverless, offline, dragging, settings } = useStore()
+  const { status, error, notice, view, history, serverless, offline, dragging, settings, recapYear } = useStore()
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [panel, setPanel] = useState<Panel>(null)
   const [nowPlaying, setNowPlaying] = useState(false)
@@ -100,6 +103,8 @@ export function App() {
       offset: anchor ? anchor.getBoundingClientRect().top - main.current.getBoundingClientRect().top : previous?.offset,
     })
   }
+
+  useEffect(() => store.observeRecapSeason(), [])
 
   useEffect(() => {
     void store.restore()
@@ -269,7 +274,7 @@ export function App() {
             key={settingsOpen ? 'settings' : JSON.stringify(view)}
             className="page-enter mx-auto max-w-[1400px] space-y-4 px-9 pb-8 pt-7"
           >
-            {settingsOpen ? <SettingsView /> : <Content view={view} onQueue={() => setPanel('queue')} />}
+            {settingsOpen ? <SettingsView /> : <Content view={view} recapYear={recapYear} onQueue={() => setPanel('queue')} />}
           </div>
         </main>
 

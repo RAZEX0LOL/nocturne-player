@@ -3,6 +3,7 @@
 import hashlib, io, json, math, os, struct, sys, time, wave, zlib
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from itertools import count
+from pathlib import Path
 from urllib.parse import urlparse, parse_qs
 
 TRACK_SECONDS = float(sys.argv[1]) if len(sys.argv) > 1 else 8
@@ -38,7 +39,10 @@ PLAYLIST_NUMBERS = count(1)
 RATINGS = {}
 UNAVAILABLE_ROUTES = {}
 EXPANDED_ALBUM_ROUTES = set()
-NATIVE_TOKEN = "mock-native-token"
+NATIVE_ACCOUNTS = {}
+RECAP_SAMPLE = json.loads((Path(__file__).resolve().parents[1] / "cases/year-recap.json").read_text())["cases"][0]["events"]
+SCROBBLES = {}
+SCROBBLE_NUMBERS = count(1 + max(row["id"] for row in RECAP_SAMPLE))
 PLAY_QUEUES = {}
 STARRED = {"t0"}
 ALBUM = {"id": "al-1", "name": "Mock Album", "artist": "Mock Artist", "artistId": "ar-1", "coverArt": "al-1", "songCount": 3, "year": 2026}
@@ -97,17 +101,31 @@ class Handler(BaseHTTPRequestHandler):
     def do_OPTIONS(self):
         self.send_response(204); self.cors(); self.send_header("Content-Length", "0"); self.end_headers()
 
-    # Собственный API Navidrome (не Subsonic): вход по JSON и плейлисты с правилами умных.
+    # Native API работает и для серверов в подпути. Токен привязан к нему и к пользователю.
     def native(self, method):
         url = urlparse(self.path)
         length = int(self.headers.get("Content-Length") or 0)
         body = json.loads(self.rfile.read(length) or b"{}") if length else {}
-        if url.path == "/auth/login" and method == "POST":
+        if url.path.endswith("/auth/login") and method == "POST":
             if body.get("password") != PASSWORD: return self.reply(b'{"error":"Invalid credentials"}', status=401)
-            return self.reply(json.dumps({"id": "u1", "name": body.get("username"), "token": NATIVE_TOKEN}).encode())
-        if self.headers.get("X-ND-Authorization") != f"Bearer {NATIVE_TOKEN}": return self.reply(b"{}", status=401)
-        parts = url.path.rstrip("/").split("/")
-        if url.path.rstrip("/") == "/api/playlist":
+            owner = (url.path.removesuffix("/auth/login"), body.get("username"))
+            token = hashlib.sha256(json.dumps(owner).encode()).hexdigest()
+            NATIVE_ACCOUNTS["Bearer " + token] = owner
+            return self.reply(json.dumps({"id": "u1", "name": owner[1], "token": token}).encode())
+        mount, _, resource = url.path.rstrip("/").rpartition("/api/")
+        owner = NATIVE_ACCOUNTS.get(self.headers.get("X-ND-Authorization", ""))
+        if not owner or owner[0] != mount: return self.reply(b"{}", status=401)
+        if resource == "scrobble" and method == "GET" and not mount.startswith("/legacy-"):
+            query = {k: v[0] for k, v in parse_qs(url.query).items()}
+            seeds = RECAP_SAMPLE if owner[1] == "test" else []
+            rows = seeds + SCROBBLES.get(owner, [])
+            lower, upper = int(query.get("from", 0)), int(query.get("to", sys.maxsize))
+            rows = [r for r in rows if lower <= r["submissionTime"] <= upper]
+            key = "submissionTime" if query.get("_sort") in ("submissionTime", "submission_time") else "id"
+            rows.sort(key=lambda r: r[key], reverse=query.get("_order", "ASC").upper() == "DESC")
+            return self.reply(json.dumps(rows[int(query.get("_start", 0)):int(query.get("_end", len(rows)))]).encode())
+        parts = ("/api/" + resource).split("/")
+        if resource == "playlist":
             if method == "GET":
                 return self.reply(json.dumps([{"id": pid, "name": p["name"], "rules": p.get("rules")} for pid, p in PLAYLISTS.items()]).encode())
             if method == "POST":
@@ -152,7 +170,8 @@ class Handler(BaseHTTPRequestHandler):
                     entries = [{**song, "duration": TRACK_SECONDS + 100} if song["id"] == "t0" else song
                                for song in payload[group][field]]
                     payload[group] = {**payload[group], field: entries}
-        self.reply(json.dumps({"subsonic-response": {"status": "ok", "version": "1.16.1", **payload}}).encode())
+        self.reply(json.dumps({"subsonic-response": {"status": "ok", "version": "1.16.1", "type": "navidrome",
+                              "serverVersion": "0.58.0" if self.path.startswith("/legacy-") else "0.64.0", **payload}}).encode())
 
     def failed(self, code, message):
         # Subsonic отвечает кодом 200 даже на ошибку: важен status внутри тела.
@@ -173,7 +192,7 @@ class Handler(BaseHTTPRequestHandler):
         if UNAVAILABLE_ROUTES.get(route) in ("*", endpoint):
             return self.reply(b"offline", "text/plain", status=503)
         # Интернет-радио — чужой поток без подписи Subsonic и без CORS, как у настоящих станций.
-        if url.path.startswith("/api/"): return self.native("GET")
+        if "/api/" in url.path: return self.native("GET")
         if url.path in ("/web-resume-fixture", "/web-resume-audio", "/web-resume-status"):
             run = q.get("run", "")
             if not (run.isascii() and run.isalnum() and len(run) <= 16):
@@ -263,6 +282,9 @@ class Handler(BaseHTTPRequestHandler):
         extra = {k: q[k] for k in ("id", "query", "size", "format", "maxBitRate", "offset", "type", "submission", "name", "genre", "playlistId", "songIdToAdd", "songIndexToRemove") if k in q}
         print(time.strftime("%H:%M:%S"), endpoint, extra, "range=" + self.headers.get("Range", "-"), flush=True)
         if endpoint == "ping": return self.ok()
+        if endpoint == "getSong":
+            song = SONG_BY_ID.get(q.get("id"))
+            return self.ok(song=song) if song else self.failed(70, "Song not found")
         large_collection = route.startswith("collection-")
         albums = COLLECTION_ALBUMS if large_collection else [ALBUM]
         library_songs = COLLECTION_SONGS if large_collection else SONGS
@@ -354,7 +376,13 @@ class Handler(BaseHTTPRequestHandler):
         if endpoint == "getInternetRadioStations":
             return self.ok(internetRadioStations={"internetRadioStation": [{"id": "rd1", "name": "Тестовое радио", "streamUrl": f"http://127.0.0.1:{self.server.server_port}/radio"}]})
         if endpoint == "setRating": RATINGS[q.get("id")] = int(q.get("rating", 0)); return self.ok()
-        if endpoint == "scrobble": return self.ok()
+        if endpoint == "scrobble":
+            song_id = q.get("id")
+            if song_id in SONG_BY_ID and q.get("submission", "true") == "true":
+                owner = (url.path.rpartition("/rest/")[0], q.get("u"))
+                started = int(q["time"]) // 1000 if "time" in q else int(time.time())
+                SCROBBLES.setdefault(owner, []).append({"id": next(SCROBBLE_NUMBERS), "mediaFileId": song_id, "submissionTime": started})
+            return self.ok()
         if endpoint == "getCoverArt": return self.reply(png(140, 90, 200, min(int(q.get("size", 64)), 256)), "image/png")
         if endpoint == "stream":
             sid = q.get("id")
